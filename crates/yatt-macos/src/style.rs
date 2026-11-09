@@ -40,23 +40,23 @@ type Rgb = (u8, u8, u8);
 
 /// (fill, text) as sRGB. The original six indices stay stable for saved tasks.
 const HUES: [(Rgb, Rgb); 15] = [
-    ((0x6E, 0xA4, 0xFF), (0x1C, 0x33, 0x70)),
-    ((0xFF, 0x7E, 0x9E), (0x6E, 0x1A, 0x30)),
-    ((0xC0, 0x84, 0xFF), (0x42, 0x16, 0x6E)),
-    // Lemon yellow (the reference's), not lime.
-    ((0xF5, 0xEA, 0x3C), (0x4A, 0x52, 0x10)),
-    ((0x6C, 0xCF, 0xB2), (0x14, 0x52, 0x42)),
-    // The "white" card: a light neutral grey, so it reads as a card of its own.
-    ((0xF2, 0xF2, 0xF5), (0x2E, 0x2E, 0x34)),
-    ((0xFF, 0x86, 0x6A), (0x72, 0x25, 0x1C)),
-    ((0xFF, 0xB2, 0x66), (0x6E, 0x3B, 0x0D)),
-    ((0xFF, 0xC2, 0x28), (0x65, 0x49, 0x08)),
-    ((0x96, 0xB5, 0xA0), (0x25, 0x3F, 0x2E)),
-    ((0x4D, 0xC2, 0xA6), (0x05, 0x55, 0x47)),
-    ((0x00, 0xB8, 0xE8), (0x05, 0x4E, 0x68)),
-    ((0xB8, 0x99, 0x75), (0x4F, 0x38, 0x23)),
-    ((0x6C, 0x7B, 0xFF), (0x22, 0x2A, 0x78)),
-    ((0xC8, 0x5C, 0xF2), (0x50, 0x16, 0x6E)),
+    // Each colour is the reference's hue and lightness at full HSL saturation.
+    ((0x51, 0x91, 0xFF), (0x1C, 0x33, 0x70)), // 0 blue
+    ((0xFF, 0x5F, 0x7B), (0x6E, 0x1A, 0x30)), // 1 coral-pink
+    ((0xBC, 0x67, 0xFF), (0x42, 0x16, 0x6E)), // 2 violet
+    ((0xFD, 0xFE, 0x4B), (0x4A, 0x52, 0x10)), // 3 lemon yellow
+    ((0x4D, 0xFF, 0xBE), (0x14, 0x52, 0x42)), // 4 green-teal (mint)
+    // The "white" card: clear glass, a light neutral grey for the swatch.
+    ((0xF2, 0xF2, 0xF5), (0x2E, 0x2E, 0x34)), // 5 white
+    ((0xFF, 0x5F, 0x7B), (0x72, 0x25, 0x1C)), // 6 coral (as coral-pink)
+    ((0xFF, 0xC3, 0x78), (0x6E, 0x3B, 0x0D)), // 7 orange
+    ((0xFF, 0xC3, 0x78), (0x65, 0x49, 0x08)), // 8 amber (as orange)
+    ((0x96, 0xB5, 0xA0), (0x25, 0x3F, 0x2E)), // 9 sage, muted
+    ((0x4D, 0xFF, 0xBE), (0x05, 0x55, 0x47)), // 10 green-teal
+    ((0x79, 0xAB, 0xFF), (0x05, 0x4E, 0x68)), // 11 light blue
+    ((0xB8, 0x99, 0x75), (0x4F, 0x38, 0x23)), // 12 sand, muted
+    ((0x51, 0x91, 0xFF), (0x22, 0x2A, 0x78)), // 13 indigo (as blue)
+    ((0xA6, 0x4D, 0xFF), (0x50, 0x16, 0x6E)), // 14 purple
 ];
 
 /// The same colours for the dark appearance: deep tints of each hue, the text a
@@ -356,11 +356,9 @@ pub fn tint_glass(view: &NSView, hue: usize) {
             // The white card is clear glass, no tint at all.
             glass.setTintColor(None);
         } else {
-            // A vivid, translucent colour: the palette's hue at mid lightness and
-            // as much chroma as sRGB allows (no white mixed in); how strongly it
-            // shows is the glass's own call.
-            let l = if dark() { TINT_L_DARK } else { TINT_L_LIGHT };
-            glass.setTintColor(Some(&rgb(vivid(HUES[hue % HUES.len()].0, l), tint_alpha())));
+            // The palette's colour, translucent: its alpha is how much of it the
+            // glass takes.
+            glass.setTintColor(Some(&rgb(HUES[hue % HUES.len()].0, tint_alpha())));
         }
     }
 }
@@ -370,12 +368,12 @@ pub fn tint_glass(view: &NSView, hue: usize) {
 /// card's is a light grey, not the dark one of the deep dark-mode tints).
 /// A swatch's colour as 0..1 components.
 pub fn swatch_rgb(hue: usize) -> (f64, f64, f64) {
-    let (r, g, b) = vivid_swatch(hue);
+    let (r, g, b) = HUES[hue % HUES.len()].0;
     (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
 }
 
 pub fn swatch(hue: usize) -> Retained<NSColor> {
-    rgb(vivid_swatch(hue), 1.0)
+    rgb(HUES[hue % HUES.len()].0, 1.0)
 }
 
 /// The card tint's colour: the palette of the appearance (deep in the dark).
@@ -414,104 +412,11 @@ const EDITOR_BG_DARK: Rgb = (0x30, 0x30, 0x30);
 const TAG_CONTRAST: f64 = 4.5;
 
 
-// ---- vivid colours (OKLCH) ----
-
-/// Lightness change (OKLCH L) of the glass tints in each appearance, and of the swatches.
-const TINT_L_LIGHT: f64 = 0.0;
-const TINT_L_DARK: f64 = -0.08;
-const SWATCH_L: f64 = 0.0;
-/// The most chroma asked for; less where sRGB cannot hold it at that lightness.
-const VIVID_C_MAX: f64 = 0.32;
-// PALETTE TUNING (all the card colours come from the table `HUES` above through
-// `vivid`, so these few numbers and the table are all there is to tweak):
-// the lightness range the most saturated version of a hue is looked for in, and
-// how much of the tint the glass takes (`YATT_TINT_ALPHA` tries other values).
-const VIVID_L_MIN: f64 = 0.58;
-const VIVID_L_MAX: f64 = 0.74;
-const VIVID_L_MAX_YELLOW: f64 = 0.90;
-const TINT_ALPHA_DEFAULT: f64 = 0.72;
-
-fn to_oklch((r, g, b): Rgb) -> (f64, f64, f64) {
-    let lin = |v: u8| {
-        let v = v as f64 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let (r, g, b) = (lin(r), lin(g), lin(b));
-    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
-    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
-    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
-    let ll = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-    let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
-    let bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-    (ll, (a * a + bb * bb).sqrt(), bb.atan2(a).to_degrees().rem_euclid(360.0))
-}
-
-fn from_oklch(ll: f64, c: f64, h: f64) -> Option<Rgb> {
-    let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
-    let l = (ll + 0.3963377774 * a + 0.2158037573 * b).powi(3);
-    let m = (ll - 0.1055613458 * a - 0.0638541728 * b).powi(3);
-    let s = (ll - 0.0894841775 * a - 1.2914855480 * b).powi(3);
-    let r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-    let g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    let bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
-    if ![r, g, bl].iter().all(|v| (-0.0005..=1.0005).contains(v)) {
-        return None;
-    }
-    let enc = |v: f64| {
-        let v = v.clamp(0.0, 1.0);
-        let v = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-        (v * 255.0).round() as u8
-    };
-    Some((enc(r), enc(g), enc(bl)))
-}
-
-/// The colour made vivid: its own hue and lightness (kept between 0.62 and 0.84,
-/// so a bright yellow or lime stays bright instead of turning olive), `dl` added
-/// to it, and as much chroma as sRGB allows (up to [`VIVID_C_MAX`]). A muted colour
-/// (sage, tan) keeps its own chroma, and a colourless one (the white card) is left
-/// as it is.
-pub fn vivid(c: Rgb, dl: f64) -> Rgb {
-    let (_, chroma, h) = to_oklch(c);
-    if chroma < 0.02 {
-        return c;
-    }
-    let (l0, _, _) = to_oklch(c);
-    if chroma < 0.08 {
-        // Muted on purpose (sage, tan): its own lightness and chroma.
-        return c;
-    }
-    // The lightness, between 0.60 and 0.86, where this hue holds the most chroma
-    // in sRGB (its cusp): the most saturated version of it that still is the same
-    // colour. `dl` shifts it (the dark appearance's tint).
-    let max_chroma = |l: f64| {
-        let mut k = VIVID_C_MAX;
-        while k > 0.0 {
-            if from_oklch(l, k, h).is_some() {
-                return k;
-            }
-            k -= 0.005;
-        }
-        0.0
-    };
-    // Yellows and limes are only vivid when light; the rest stay deeper.
-    let upper = if (80.0..=130.0).contains(&h) { VIVID_L_MAX_YELLOW } else { VIVID_L_MAX };
-    let mut best = (l0.clamp(VIVID_L_MIN, upper), 0.0);
-    let mut l = VIVID_L_MIN;
-    while l <= upper {
-        let k = max_chroma(l);
-        if k > best.1 + 1e-9 {
-            best = (l, k);
-        }
-        l += 0.02;
-    }
-    let l = (best.0 + dl).clamp(0.5, 0.9);
-    from_oklch(l, max_chroma(l), h).unwrap_or(c)
-}
-
-/// A palette colour as its swatch: the vivid one (the white card's stays white).
-pub fn vivid_swatch(hue: usize) -> Rgb {
-    vivid(HUES[hue % HUES.len()].0, SWATCH_L)
-}
+// ---- the palette's tuning ----
+// The card colours are the table `HUES` above in plain hex (swatches, tag dots and
+// the glass tint are all its first column); this is how much of the tint the glass
+// takes (`YATT_TINT_ALPHA` tries other values).
+const TINT_ALPHA_DEFAULT: f64 = 0.62;
 
 fn luminance((r, g, b): Rgb) -> f64 {
     let lin = |v: u8| {
@@ -585,7 +490,7 @@ pub fn tag_text_rgb(swatch: Rgb, dark: bool) -> Rgb {
 
 /// A tag's text colour in the current appearance.
 pub fn tag_ink(name: &str) -> Rgb {
-    tag_text_rgb(vivid_swatch(tag_hue(name)), dark())
+    tag_text_rgb(HUES[tag_hue(name) % HUES.len()].0, dark())
 }
 
 /// A tag's text colour as an NSColor.
@@ -1330,19 +1235,6 @@ pub fn glass(mtm: MainThreadMarker, radius: f64) -> (Retained<NSView>, Retained<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn vivid_table() {
-        for (i, (c, _)) in HUES.iter().enumerate() {
-            let before = to_oklch(*c);
-            let out = vivid(*c, SWATCH_L);
-            let after = to_oklch(out);
-            eprintln!(
-                "vivid hue {i:2}: OKLCH {:.2} {:.3} {:5.1}° -> {:.2} {:.3} {:5.1}°, {:?} -> {:?}",
-                before.0, before.1, before.2, after.0, after.1, after.2, c, out
-            );
-        }
-    }
 
     #[test]
     fn tag_text_reaches_its_contrast_in_both_appearances() {
