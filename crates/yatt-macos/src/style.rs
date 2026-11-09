@@ -337,6 +337,18 @@ pub fn fill(hue: usize) -> Retained<NSColor> {
 /// is the glass's own call, so it follows the system's Liquid Glass setting
 /// (Clear or Tinted) and Reduce Transparency like the system's own glass. The
 /// neutral card has no tint at all: plain system glass.
+/// How much of the tint the glass takes: the tint colour's own alpha (a solid
+/// colour makes the card opaque). `YATT_TINT_ALPHA` tries other values.
+fn tint_alpha() -> f64 {
+    thread_local! {
+        static A: f64 = std::env::var("YATT_TINT_ALPHA")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.5);
+    }
+    A.with(|a| *a)
+}
+
 pub fn tint_glass(view: &NSView, hue: usize) {
     if let Some(glass) = view.downcast_ref::<NSGlassEffectView>() {
         if hue % HUES.len() == NEUTRAL_HUE {
@@ -347,7 +359,7 @@ pub fn tint_glass(view: &NSView, hue: usize) {
             // as much chroma as sRGB allows (no white mixed in); how strongly it
             // shows is the glass's own call.
             let l = if dark() { TINT_L_DARK } else { TINT_L_LIGHT };
-            glass.setTintColor(Some(&rgb(vivid(HUES[hue % HUES.len()].0, l), 1.0)));
+            glass.setTintColor(Some(&rgb(vivid(HUES[hue % HUES.len()].0, l), tint_alpha())));
         }
     }
 }
