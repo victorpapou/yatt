@@ -340,10 +340,11 @@ pub fn fill(hue: usize) -> Retained<NSColor> {
 pub fn tint_glass(view: &NSView, hue: usize) {
     if let Some(glass) = view.downcast_ref::<NSGlassEffectView>() {
         // Every card, the grey one included, is tinted the same way: the palette's
-        // hue and as much of its chroma as fits, all at one CIELAB lightness, so no
-        // card reads denser than another through the glass; how strongly the tint
-        // shows is the glass's own call.
-        let soft = rgb(tint_rgb(palette()[hue % HUES.len()].0, dark()), 1.0);
+        // colour, a touch softened toward white, solid; how strongly it shows is
+        // the glass's own call. Same transparency for all, only the hue differs.
+        let soft = deep_swatch(hue)
+            .blendedColorWithFraction_ofColor(0.15, &NSColor::whiteColor())
+            .unwrap_or_else(|| deep_swatch(hue));
         glass.setTintColor(Some(&soft));
     }
 }
@@ -395,65 +396,6 @@ const EDITOR_BG_LIGHT: Rgb = (0xE4, 0xE4, 0xE4);
 const EDITOR_BG_DARK: Rgb = (0x30, 0x30, 0x30);
 /// The least contrast tag text may have against its background.
 const TAG_CONTRAST: f64 = 4.5;
-
-
-// ---- CIELAB, for tints of one lightness ----
-
-fn srgb_to_lin(v: u8) -> f64 {
-    let v = v as f64 / 255.0;
-    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-}
-
-fn lin_to_srgb(v: f64) -> f64 {
-    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-}
-
-/// sRGB (D65) to CIELAB.
-pub fn to_lab((r, g, b): Rgb) -> (f64, f64, f64) {
-    let (r, g, b) = (srgb_to_lin(r), srgb_to_lin(g), srgb_to_lin(b));
-    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
-    let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
-    let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
-    let f = |t: f64| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 };
-    let (fx, fy, fz) = (f(x / 0.95047), f(y), f(z / 1.08883));
-    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
-}
-
-/// CIELAB to sRGB; `None` when the colour is outside the sRGB gamut.
-fn from_lab(l: f64, a: f64, b: f64) -> Option<Rgb> {
-    let fy = (l + 16.0) / 116.0;
-    let (fx, fz) = (fy + a / 500.0, fy - b / 200.0);
-    let finv = |t: f64| if t * t * t > 216.0 / 24389.0 { t * t * t } else { (116.0 * t - 16.0) / (24389.0 / 27.0) };
-    let (x, y, z) = (finv(fx) * 0.95047, finv(fy), finv(fz) * 1.08883);
-    let r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
-    let g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z;
-    let bl = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
-    let ok = |v: f64| (-0.0005..=1.0005).contains(&v);
-    if !(ok(r) && ok(g) && ok(bl)) {
-        return None;
-    }
-    let q = |v: f64| (lin_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
-    Some((q(r), q(g), q(bl)))
-}
-
-/// The lightness (CIELAB L*) every card tint has, per appearance.
-const TINT_L_LIGHT: f64 = 82.0;
-const TINT_L_DARK: f64 = 34.0;
-
-/// A palette colour at the common lightness, its hue kept and as much of its
-/// chroma as fits the gamut at that lightness.
-pub fn tint_rgb(c: Rgb, dark: bool) -> Rgb {
-    let (_, a, b) = to_lab(c);
-    let l = if dark { TINT_L_DARK } else { TINT_L_LIGHT };
-    let mut k = 1.0;
-    while k > 0.0 {
-        if let Some(out) = from_lab(l, a * k, b * k) {
-            return out;
-        }
-        k -= 0.02;
-    }
-    from_lab(l, 0.0, 0.0).unwrap_or(c)
-}
 
 fn luminance((r, g, b): Rgb) -> f64 {
     let lin = |v: u8| {
@@ -1272,24 +1214,6 @@ pub fn glass(mtm: MainThreadMarker, radius: f64) -> (Retained<NSView>, Retained<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn card_tints_share_one_lightness() {
-        for (name, table, dark) in [("light", &HUES, false), ("dark", &HUES_DARK, true)] {
-            for (i, (tint, _)) in table.iter().enumerate() {
-                let before = to_lab(*tint);
-                let out = tint_rgb(*tint, dark);
-                let after = to_lab(out);
-                let chroma = |(_, a, b): (f64, f64, f64)| (a * a + b * b).sqrt();
-                eprintln!(
-                    "tint {name} hue {i:2}: L* {:5.1} -> {:5.1}, chroma {:5.1} -> {:5.1}, {:?} -> {:?}",
-                    before.0, after.0, chroma(before), chroma(after), tint, out
-                );
-                let want = if dark { TINT_L_DARK } else { TINT_L_LIGHT };
-                assert!((after.0 - want).abs() < 1.5, "{name} hue {i}: L {}", after.0);
-            }
-        }
-    }
 
     #[test]
     fn tag_text_reaches_its_contrast_in_both_appearances() {
