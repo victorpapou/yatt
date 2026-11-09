@@ -769,8 +769,10 @@ impl MainWindow {
         );
         let palette_button = {
             let b = NSButton::new(mtm);
-            // No border or hover disc round the colour circle.
-            b.setBordered(false);
+            // The native hover: a circular bezel that shows only under the pointer.
+            b.setBordered(true);
+            b.setBezelStyle(objc2_app_kit::NSBezelStyle::Circular);
+            b.setShowsBorderOnlyWhileMouseInside(true);
             b.setImage(symbol("circle.fill", "Цвет новой задачи").as_deref());
             b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             b.setToolTip(Some(ns_string!("Цвет новой задачи")));

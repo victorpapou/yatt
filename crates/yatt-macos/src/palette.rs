@@ -70,7 +70,7 @@ impl SwatchView {
             dot.setCornerRadius((D - 6.0) / 2.0);
             dot.setBackgroundColor(Some(&style::swatch(hue).CGColor()));
             layer.addSublayer(&dot);
-            // ...and the chosen one carries the SF Symbol checkmark (light), dark on
+            // ...and the chosen one carries the SF Symbol checkmark (semibold), dark on
             // a light colour and white on a dark one, by the colour's luminance.
             let (r, g, b) = style::swatch_rgb(hue);
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -89,7 +89,7 @@ impl SwatchView {
             ) {
                 let weight = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
                     6.5,
-                    unsafe { objc2_app_kit::NSFontWeightLight },
+                    unsafe { objc2_app_kit::NSFontWeightSemibold },
                 );
                 let colour = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(
                     &objc2_foundation::NSArray::from_retained_slice(&[ink]),
