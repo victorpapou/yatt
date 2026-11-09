@@ -29,10 +29,10 @@ const STATUS_Y: f64 = PAD + SWATCH_CELL * 2.0 + 18.0;
 const SEARCH_Y: f64 = STATUS_Y + 42.0;
 const SYMBOLS_Y: f64 = SEARCH_Y + 48.0;
 const ICONS_Y: f64 = SYMBOLS_Y + 22.0;
-/// The swatches the pickers show: the seven colours (blue, violet, green, yellow,
-/// orange, coral, white). The other slots of the palette are the older, finer
+/// The swatches the pickers show: the seven colours (orange, coral, yellow, green,
+/// blue, violet, white). The other slots of the palette are the older, finer
 /// colours folded into these (see `HUES`); cards that have them keep their family.
-pub(crate) const HUE_SWATCH_ORDER: [usize; 7] = [0, 2, 10, 3, 7, 1, 5];
+pub(crate) const HUE_SWATCH_ORDER: [usize; 7] = [7, 1, 3, 10, 0, 2, 5];
 
 fn icon_at(slot: usize, y0: f64) -> NSPoint {
     let inner_width = PAD * 2.0 + SWATCH_CELL * SWATCH_PER_ROW as f64 - 2.0 * PAD;

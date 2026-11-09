@@ -420,7 +420,7 @@ const TAG_CONTRAST: f64 = 4.5;
 // The card colours are the table `HUES` above in plain hex (swatches, tag dots and
 // the glass tint are all its first column); this is how much of the tint the glass
 // takes (`YATT_TINT_ALPHA` tries other values).
-const TINT_ALPHA_DEFAULT: f64 = 0.85;
+const TINT_ALPHA_DEFAULT: f64 = 1.0;
 
 fn luminance((r, g, b): Rgb) -> f64 {
     let lin = |v: u8| {
