@@ -43,7 +43,8 @@ const HUES: [(Rgb, Rgb); 15] = [
     ((0x6E, 0xA4, 0xFF), (0x1C, 0x33, 0x70)),
     ((0xFF, 0x7E, 0x9E), (0x6E, 0x1A, 0x30)),
     ((0xC0, 0x84, 0xFF), (0x42, 0x16, 0x6E)),
-    ((0xE2, 0xF2, 0x5C), (0x4A, 0x52, 0x10)),
+    // Lemon yellow (the reference's), not lime.
+    ((0xF5, 0xEA, 0x3C), (0x4A, 0x52, 0x10)),
     ((0x6C, 0xCF, 0xB2), (0x14, 0x52, 0x42)),
     // The "white" card: a light neutral grey, so it reads as a card of its own.
     ((0xF2, 0xF2, 0xF5), (0x2E, 0x2E, 0x34)),
@@ -344,7 +345,7 @@ fn tint_alpha() -> f64 {
         static A: f64 = std::env::var("YATT_TINT_ALPHA")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(0.5);
+            .unwrap_or(TINT_ALPHA_DEFAULT);
     }
     A.with(|a| *a)
 }
@@ -420,7 +421,15 @@ const TINT_L_LIGHT: f64 = 0.0;
 const TINT_L_DARK: f64 = -0.08;
 const SWATCH_L: f64 = 0.0;
 /// The most chroma asked for; less where sRGB cannot hold it at that lightness.
-const VIVID_C_MAX: f64 = 0.20;
+const VIVID_C_MAX: f64 = 0.32;
+// PALETTE TUNING (all the card colours come from the table `HUES` above through
+// `vivid`, so these few numbers and the table are all there is to tweak):
+// the lightness range the most saturated version of a hue is looked for in, and
+// how much of the tint the glass takes (`YATT_TINT_ALPHA` tries other values).
+const VIVID_L_MIN: f64 = 0.58;
+const VIVID_L_MAX: f64 = 0.74;
+const VIVID_L_MAX_YELLOW: f64 = 0.90;
+const TINT_ALPHA_DEFAULT: f64 = 0.72;
 
 fn to_oklch((r, g, b): Rgb) -> (f64, f64, f64) {
     let lin = |v: u8| {
@@ -456,25 +465,47 @@ fn from_oklch(ll: f64, c: f64, h: f64) -> Option<Rgb> {
     Some((enc(r), enc(g), enc(bl)))
 }
 
-/// The colour made vivid: its own hue and lightness (kept between 0.66 and 0.90,
+/// The colour made vivid: its own hue and lightness (kept between 0.62 and 0.84,
 /// so a bright yellow or lime stays bright instead of turning olive), `dl` added
 /// to it, and as much chroma as sRGB allows (up to [`VIVID_C_MAX`]). A muted colour
 /// (sage, tan) keeps its own chroma, and a colourless one (the white card) is left
 /// as it is.
 pub fn vivid(c: Rgb, dl: f64) -> Rgb {
-    let (l0, chroma, h) = to_oklch(c);
+    let (_, chroma, h) = to_oklch(c);
     if chroma < 0.02 {
         return c;
     }
-    let l = (l0.clamp(0.66, 0.90) + dl).clamp(0.55, 0.92);
-    let mut k = if chroma < 0.08 { chroma } else { VIVID_C_MAX };
-    while k > 0.0 {
-        if let Some(out) = from_oklch(l, k, h) {
-            return out;
-        }
-        k -= 0.005;
+    let (l0, _, _) = to_oklch(c);
+    if chroma < 0.08 {
+        // Muted on purpose (sage, tan): its own lightness and chroma.
+        return c;
     }
-    c
+    // The lightness, between 0.60 and 0.86, where this hue holds the most chroma
+    // in sRGB (its cusp): the most saturated version of it that still is the same
+    // colour. `dl` shifts it (the dark appearance's tint).
+    let max_chroma = |l: f64| {
+        let mut k = VIVID_C_MAX;
+        while k > 0.0 {
+            if from_oklch(l, k, h).is_some() {
+                return k;
+            }
+            k -= 0.005;
+        }
+        0.0
+    };
+    // Yellows and limes are only vivid when light; the rest stay deeper.
+    let upper = if (80.0..=130.0).contains(&h) { VIVID_L_MAX_YELLOW } else { VIVID_L_MAX };
+    let mut best = (l0.clamp(VIVID_L_MIN, upper), 0.0);
+    let mut l = VIVID_L_MIN;
+    while l <= upper {
+        let k = max_chroma(l);
+        if k > best.1 + 1e-9 {
+            best = (l, k);
+        }
+        l += 0.02;
+    }
+    let l = (best.0 + dl).clamp(0.5, 0.9);
+    from_oklch(l, max_chroma(l), h).unwrap_or(c)
 }
 
 /// A palette colour as its swatch: the vivid one (the white card's stays white).
