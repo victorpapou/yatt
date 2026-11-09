@@ -3470,7 +3470,7 @@ pub(crate) fn set_card_timer(label: &NSTextField, text: Option<String>) {
 /// a third line) steps down in size, one step at a time; the tags are never cut.
 pub(crate) fn place_dots(title: &NSTextField, dots: &objc2_app_kit::NSImageView, has_tags: bool) {
     dots.setHidden(!has_tags);
-    let (width, gap) = (CARD_W - 2.0 * TEXT_X, 4.0);
+    let (width, gap) = (CARD_W - 2.0 * TEXT_X, 7.0);
     // The dots' width (the image carries a 1 pt margin).
     let dots_w = dots.image().map_or(0.0, |i| i.size().width);
     let sizes: &[f64] = if has_tags { &[15.0, 14.0, 13.0] } else { &[15.0] };
@@ -3558,7 +3558,7 @@ pub(crate) fn set_tag_dots(view: &objc2_app_kit::NSImageView, tags: &[String], h
     const STEP: f64 = 8.0;
     let colors: Vec<Retained<objc2_app_kit::NSColor>> =
         tags.iter().take(6).map(|t| style::swatch(style::tag_hue(t))).collect();
-    let rim = style::text(hue).colorWithAlphaComponent(0.35);
+    let rim = style::text(hue).colorWithAlphaComponent(0.15);
     let n = colors.len();
     let width = D + STEP * (n as f64 - 1.0);
     let block = block2::RcBlock::new(move |_rect: NSRect| {
