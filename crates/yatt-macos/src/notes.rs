@@ -893,9 +893,7 @@ fn restyle(st: &Rc<State>) {
             Kind::Tag(name) => {
                 // Only the text takes the tag's colour (medium), no fill.
                 let (r, g, b) = colors.get(&name).copied().unwrap_or_else(|| {
-                    let c = style::swatch(style::tag_hue(&name));
-                    let (r, g, b, _) = rgba(&c);
-                    (r, g, b)
+                    style::tag_ink(&name)
                 });
                 let c = NSColor::colorWithSRGBRed_green_blue_alpha(
                     r as f64 / 255.0,

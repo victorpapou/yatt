@@ -113,7 +113,8 @@ pub fn badge(mtm: MainThreadMarker, name: &str) -> Retained<FlippedView> {
     label.setFont(Some(&NSFont::systemFontOfSize_weight(BADGE_FONT, unsafe {
         NSFontWeightMedium
     })));
-    label.setTextColor(Some(&style::swatch(hue)));
+    let _ = hue;
+    label.setTextColor(Some(&style::tag_ink_color(name)));
     let size = label.fittingSize();
     let w = (size.width.ceil() - 4.0 + 2.0 * CAPSULE_PAD).max(0.0).min(240.0);
     let view = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(w, CAPSULE_H)));

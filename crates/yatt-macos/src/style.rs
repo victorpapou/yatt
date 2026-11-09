@@ -386,9 +386,95 @@ pub fn column_color(i: usize) -> Retained<NSColor> {
 
 /// A tag's capsule colour as CSS, for the notes editor.
 pub fn tag_css(name: &str) -> String {
-    // The vivid swatch, as the dots on the cards: one colour everywhere.
-    let (r, g, b) = HUES[tag_hue(name) % HUES.len()].0;
+    let (r, g, b) = tag_ink(name);
     format!("{r},{g},{b}")
+}
+
+/// The editor's background in each appearance, worst case for the text on it: the
+/// darkest light one and the lightest dark one it shows over.
+const EDITOR_BG_LIGHT: Rgb = (0xE4, 0xE4, 0xE4);
+const EDITOR_BG_DARK: Rgb = (0x30, 0x30, 0x30);
+/// The least contrast tag text may have against its background.
+const TAG_CONTRAST: f64 = 4.5;
+
+fn luminance((r, g, b): Rgb) -> f64 {
+    let lin = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/// WCAG contrast ratio of two colours.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn to_hsl((r, g, b): Rgb) -> (f64, f64, f64) {
+    let (r, g, b) = (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    if (mx - mn).abs() < 1e-9 {
+        return (0.0, 0.0, l);
+    }
+    let d = mx - mn;
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, s, l)
+}
+
+fn from_hsl(h: f64, s: f64, l: f64) -> Rgb {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0).floor() as i32 % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let q = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    (q(r), q(g), q(b))
+}
+
+/// A swatch as tag text on the editor's background: the same hue, its lightness
+/// moved (darker in the light appearance, lighter in the dark) until the contrast
+/// reaches [`TAG_CONTRAST`]. Bright swatches stay as they are where they already do.
+pub fn tag_text_rgb(swatch: Rgb, dark: bool) -> Rgb {
+    let bg = if dark { EDITOR_BG_DARK } else { EDITOR_BG_LIGHT };
+    if contrast(swatch, bg) >= TAG_CONTRAST {
+        return swatch;
+    }
+    let (h, s, mut l) = to_hsl(swatch);
+    let step = if dark { 0.01 } else { -0.01 };
+    let mut out = swatch;
+    for _ in 0..100 {
+        l = (l + step).clamp(0.0, 1.0);
+        out = from_hsl(h, s, l);
+        if contrast(out, bg) >= TAG_CONTRAST {
+            break;
+        }
+    }
+    out
+}
+
+/// A tag's text colour in the current appearance.
+pub fn tag_ink(name: &str) -> Rgb {
+    tag_text_rgb(HUES[tag_hue(name) % HUES.len()].0, dark())
+}
+
+/// A tag's text colour as an NSColor.
+pub fn tag_ink_color(name: &str) -> Retained<NSColor> {
+    rgb(tag_ink(name), 1.0)
 }
 
 /// The notes editor's ink on the window's own background: near-black in light,
@@ -1128,6 +1214,19 @@ pub fn glass(mtm: MainThreadMarker, radius: f64) -> (Retained<NSView>, Retained<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_text_reaches_its_contrast_in_both_appearances() {
+        for (i, (swatch, _)) in HUES.iter().enumerate() {
+            for dark in [false, true] {
+                let bg = if dark { EDITOR_BG_DARK } else { EDITOR_BG_LIGHT };
+                let ink = tag_text_rgb(*swatch, dark);
+                let c = super::contrast(ink, bg);
+                eprintln!("hue {i} {} swatch {:?} -> {:?} contrast {c:.2}", if dark { "dark " } else { "light" }, swatch, ink);
+                assert!(c >= TAG_CONTRAST - 0.05, "hue {i} dark={dark}: {c}");
+            }
+        }
+    }
 
     /// The light palette as it was before the dark appearance came in.
     const LIGHT_BEFORE_DARK: [(Rgb, Rgb); 6] = [
