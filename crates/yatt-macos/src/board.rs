@@ -1094,6 +1094,49 @@ impl Board {
         }
     }
 
+    /// Development aid: runs fixed steps until every card is at rest on its place
+    /// and every stack has finished opening or folding; returns the seconds it took
+    /// and the highest card speed (pt/s) met on the way.
+    pub fn demo_settle_time(self: &Rc<Self>) -> (f64, f64) {
+        self.demo_manual();
+        let (mut t, mut fastest) = (0.0, 0.0_f64);
+        let dt = 1.0 / 240.0;
+        {
+            let cards = self.cards.borrow();
+            let far = cards
+                .values()
+                .map(|c| (c.body.y - c.body.ty).abs().max((c.body.x - c.body.tx).abs()))
+                .fold(0.0_f64, f64::max);
+            let in_stack = cards.values().filter(|c| c.stack.is_some()).count();
+            eprintln!("demo_settle_time: farthest card {far:.0} pt from its place, {in_stack} cards in stacks, window {:.0} pt", self.height.get());
+        }
+        while t < 4.0 {
+            self.demo_step(dt);
+            t += dt;
+            let done = {
+                let cards = self.cards.borrow();
+                for c in cards.values() {
+                    fastest = fastest.max(c.body.vx.hypot(c.body.vy));
+                }
+                let opening = self.opening.get();
+                let still = (0..COLS).all(|ci| opening[ci].at == self.open_goal(ci) && opening[ci].v == 0.0);
+                still
+                    && cards.values().all(|c| {
+                        // Settled to the eye: within a point, and nearly still.
+                        c.culled
+                            || (c.parked.get() && c.view.isHidden())
+                            || ((c.body.x - c.body.tx).abs() < 1.0
+                                && (c.body.y - c.body.ty).abs() < 1.0
+                                && c.body.vx.hypot(c.body.vy) < 30.0)
+                    })
+            };
+            if done {
+                break;
+            }
+        }
+        (t, fastest)
+    }
+
     /// Development aid: one fixed step of `dt` seconds.
     pub fn demo_step(self: &Rc<Self>, dt: f64) {
         self.fixed_dt.set(Some(dt));
@@ -1519,6 +1562,11 @@ impl Board {
         let mut cards = self.cards.borrow_mut();
         let (w, h) = (CARD_W, CARD_H);
         // Only the cards laid out in a stack below keep a stack place.
+        let was_stacked: HashSet<TaskId> = cards
+            .iter()
+            .filter(|(_, c)| c.stack.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         for card in cards.values_mut() {
             card.stack = None;
             card.stack_q = None;
@@ -1598,7 +1646,22 @@ impl Board {
                             pile_text: i == 0,
                         };
                         let (to, c) = place.at(q);
+                        let entering = !was_stacked.contains(id);
                         self.send_home(card, Space::Canvas, to);
+                        // A card coming into a stack from far down or up a long list
+                        // starts no further out than the window and a margin, so what
+                        // it travels is bounded by the window, not by the list
+                        // (the stack law takes the same time however near).
+                        if entering {
+                            let (lo, hi) = (
+                                -physics::OFFSCREEN_MARGIN,
+                                self.height.get() + physics::OFFSCREEN_MARGIN,
+                            );
+                            if card.body.y < lo || card.body.y > hi {
+                                card.body.y = card.body.y.clamp(lo, hi);
+                                card.body.vy = 0.0;
+                            }
+                        }
                         card.body.fall_to(to, c);
                         card.body.folding = goal < q;
                         card.stack = Some(place);
@@ -1667,9 +1730,12 @@ impl Board {
                         self.send_home(card, Space::Doc(ci), (x, y, 0.0));
                         // Rows far out of sight jump to their slot: only what can be
                         // seen animates, however long the list.
-                        if card.space == Space::Doc(ci)
+                        let leaving_pile_unseen =
+                            was_stacked.contains(id) && i >= STACK_SHOWN && !self.row_near(ci, y);
+                        if (card.space == Space::Doc(ci)
                             && !self.row_near(ci, y)
-                            && !self.row_near(ci, card.body.y)
+                            && !self.row_near(ci, card.body.y))
+                            || leaving_pile_unseen
                         {
                             card.body.settle();
                         }
@@ -1986,11 +2052,8 @@ impl Board {
         let mut opening = self.opening.get();
         let mut opened = [false; COLS];
         for (ci, o) in opening.iter_mut().enumerate() {
-            // Held: the fingers set it (`on_scroll`); the cards follow.
-            if held[ci].is_some() {
-                opened[ci] = true;
-                continue;
-            }
+            // The fingers move the goal (`on_scroll`), the openness follows it on
+            // its spring: never frozen by the fingers, never waiting for them.
             let goal = self.open_goal(ci);
             if o.at != goal || o.v != 0.0 {
                 if reduce {
@@ -2671,6 +2734,14 @@ impl Board {
             self.let_go();
         }
         let col = self.column_at(s.at.x);
+        // A sideways scroll is the board's own, whatever lies under the pointer
+        // (a stack or a fan included): at once, before anything else.
+        if let Some(event) = s.event.as_deref()
+            && event.scrollingDeltaX().abs() > event.scrollingDeltaY().abs()
+        {
+            self.forward(col, Some(event));
+            return;
+        }
         if let Some(ci) = col
             && matches!(self.layouts.get()[ci], Layout::Stack { .. })
         {
@@ -2694,31 +2765,28 @@ impl Board {
         self.forward(col, s.event.as_deref());
     }
 
-    /// The fingers move a stack `down` points.
+    /// The fingers move a stack `down` points: its goal follows them one for one
+    /// (stretching a little past the ends), and the stack's own spring follows the
+    /// goal, so the fan moves with the fingers without ever being held still by
+    /// them, and a new scroll is taken up at once.
     fn hold(self: &Rc<Self>, ci: usize, down: f64) {
         let now = CACurrentMediaTime();
-        let mut opening = self.opening.get();
+        let opening = self.opening.get();
         let mut held = self.held.get();
         let h = held[ci].get_or_insert(Held {
-            start: opening[ci].at,
+            start: self.open_p.get()[ci].max(opening[ci].at.min(1.0)),
             down: 0.0,
             swipe: physics::Swipe::default(),
         });
         h.down += down;
         h.swipe.feed(down, now);
-        let at = physics::fan_pull(h.start, h.down);
-        opening[ci] = physics::Opening {
-            at,
-            v: h.swipe.speed(now) / physics::FAN_SCRUB,
-            past: 0.0,
-        };
+        let at = physics::fan_pull(h.start, h.down).clamp(0.0, 1.0);
         self.held.set(held);
-        self.opening.set(opening);
         let mut layouts = self.layouts.get();
         layouts[ci] = Layout::Stack { fanned: false };
         self.layouts.set(layouts);
         let mut ps = self.open_p.get();
-        ps[ci] = at.clamp(0.0, 1.0);
+        ps[ci] = at;
         self.open_p.set(ps);
         let mut t = self.scrubbed.get();
         t[ci] = now;

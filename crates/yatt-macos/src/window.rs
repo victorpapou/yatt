@@ -1097,6 +1097,11 @@ impl MainWindow {
 
     /// Development aid: one fixed board step of `dt` seconds, then the window
     /// lays out and draws, as a display cycle would.
+    /// Development aid: see `Board::demo_settle_time`.
+    pub fn demo_settle_time(&self) -> (f64, f64) {
+        self.ui.cards.demo_settle_time()
+    }
+
     pub fn demo_step(&self, dt: f64) {
         self.ui.cards.demo_step(dt);
         if let Some(content) = self.ui.window.contentView() {

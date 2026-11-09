@@ -94,6 +94,38 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             eprintln!("windows: {} open after closing one", window.demo_extra_report().len());
             return;
         }
+        if std::env::var_os("YATT_DEMO_LONGSTACK").is_some() {
+            // A long backlog scrolled to its middle, stacked and unstacked, and the
+            // stack fanned: how long until everything has settled, and how fast
+            // any card went.
+            let n: usize = std::env::var("YATT_DEMO_LONGSTACK").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+            for i in 0..n {
+                sink(UiEvent::NewTask { color: None, title: format!("Задача {}", i + 1), status: Status::Backlog });
+            }
+            wait(1200).await;
+            window.demo_scroll(0, 900.0);
+            wait(400).await;
+            window.demo_toggle_stack();
+            let (t, v) = window.demo_settle_time();
+            eprintln!("longstack: list -> stack settled in {t:.2} s, fastest card {v:.0} pt/s");
+            window.demo_toggle_stack();
+            let (t, v) = window.demo_settle_time();
+            eprintln!("longstack: stack -> list settled in {t:.2} s, fastest card {v:.0} pt/s");
+            // Ten quick toggles, 100 ms apart, then rest.
+            let mut fastest = 0.0_f64;
+            for k in 0..10 {
+                eprintln!("longstack: quick toggle {k}");
+                window.demo_toggle_stack();
+                for _ in 0..24 {
+                    window.demo_step(1.0 / 240.0);
+                }
+                let (_, v) = (0.0, 0.0_f64);
+                fastest = fastest.max(v);
+            }
+            let (t, v) = window.demo_settle_time();
+            eprintln!("longstack: 10 quick toggles, then settled in {t:.2} s, fastest after {v:.0} pt/s");
+            return;
+        }
         if std::env::var_os("YATT_DEMO_PALETTE").is_some() {
             for sel in [5usize, 3, 0] {
                 eprintln!("demo: palette {sel}: {}", window.demo_palette_png(sel, &format!("{dir}/palette-{sel}.png")));
