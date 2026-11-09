@@ -356,14 +356,17 @@ fn tint_alpha() -> f64 {
 
 pub fn tint_glass(view: &NSView, hue: usize) {
     if let Some(glass) = view.downcast_ref::<NSGlassEffectView>() {
-        if hue % HUES.len() == NEUTRAL_HUE {
-            // The white card is clear glass, no tint at all.
-            glass.setTintColor(None);
+        // Every card, the white one included, is tinted the same way: its palette
+        // colour at the one tint alpha (the white card's is a light grey), so all
+        // have the same density; how it shows is the glass's own call.
+        let colour = if hue % HUES.len() == NEUTRAL_HUE {
+            // The white card's tint: the reference's light grey in the light
+            // appearance, a matching mid grey in the dark (so it does not glow).
+            if dark() { NEUTRAL_TINT_DARK } else { NEUTRAL_TINT_LIGHT }
         } else {
-            // The palette's colour, translucent: its alpha is how much of it the
-            // glass takes.
-            glass.setTintColor(Some(&rgb(HUES[hue % HUES.len()].0, tint_alpha())));
-        }
+            HUES[hue % HUES.len()].0
+        };
+        glass.setTintColor(Some(&rgb(colour, tint_alpha())));
     }
 }
 
@@ -421,6 +424,9 @@ const TAG_CONTRAST: f64 = 4.5;
 // the glass tint are all its first column); this is how much of the tint the glass
 // takes (`YATT_TINT_ALPHA` tries other values).
 const TINT_ALPHA_DEFAULT: f64 = 1.0;
+/// The white card's glass tint in each appearance (its swatch stays as in `HUES`).
+const NEUTRAL_TINT_LIGHT: Rgb = (0xF2, 0xF2, 0xF4);
+const NEUTRAL_TINT_DARK: Rgb = (0x5A, 0x5A, 0x60);
 
 fn luminance((r, g, b): Rgb) -> f64 {
     let lin = |v: u8| {
