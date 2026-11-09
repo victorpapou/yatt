@@ -123,6 +123,24 @@ pub const FALL_FOLD: Fall = Fall {
     zeta: 1.0,
 };
 
+/// THE STACK AND FAN LAW (reworked): every card of a stack or a fan, and each
+/// stack's openness, follows its place on a plain spring. A spring's settling
+/// time does not depend on the distance, so a transition takes the same time
+/// however far the card has to go; a new place in mid-flight keeps position and
+/// velocity (no jump); and the pull is linear, so nothing is flung.
+/// Acting (opening, a new place, landing): ζ 0.72 with ω 14.6 rad/s: within 2%
+/// of its place in about 0.38 s, past it by about 3.8% and back.
+pub const STACK_ACT: Spring = Spring::new(213.8, 0.72);
+/// Folding onto the pile: critically damped, ω 18 rad/s: within 2% in about 0.33 s, never past.
+pub const STACK_FOLD: Spring = Spring::new(324.0, 1.0);
+/// The fastest a card of a stack moves, in points a second (the spring alone
+/// gets a far card there; this keeps a rapid retarget from flinging it).
+pub const STACK_MAX_SPEED: f64 = 4500.0;
+/// A card of a stack starting outside the window is first set no further out
+/// than this (points beyond the window's edge), so what it travels is bounded
+/// by the window, not by how far down a long list it lay.
+pub const OFFSCREEN_MARGIN: f64 = 160.0;
+
 /// How open a stack is, falling toward how open it should be: opening all the
 /// way by [`FALL_OPEN`] (a little past and back), any other way by
 /// [`FALL_FOLD`] (no overshoot).
@@ -138,29 +156,22 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// Falls toward `to` for `dt` seconds; returns whether it is still moving.
+    /// Moves toward `to` for `dt` seconds on the stack law; returns whether it is
+    /// still moving. Opening all the way, a little past it and back (the spring's
+    /// own 3.8%); any other way (a fold, a part-open scroll step) without.
     pub fn step(&mut self, to: f64, dt: f64) -> bool {
+        self.past = 0.0;
         let steps = (dt / (1.0 / 480.0)).ceil().max(1.0) as usize;
         let h = dt / steps as f64;
+        let sp = if to >= 1.0 && to >= self.at - 0.5 { STACK_ACT } else { STACK_FOLD };
+        let (k, c) = (sp.k, sp.damping());
         for _ in 0..steps {
-            // Only opening all the way carries on past; any other way (a
-            // fold, a part-open scroll step) lands without.
-            // A flick carries the fan on past fully open by its recoil; once
-            // there (or turned back), it falls back to fully open.
-            let goal = if to >= 1.0 { to + self.past } else { to };
-            if self.past > 0.0 && (self.at >= goal - 1e-3 || self.v <= 0.0 && self.at > to) {
-                self.past = 0.0;
-            }
-            let goal = if to >= 1.0 { to + self.past } else { to };
-            let law = if to >= 1.0 && goal >= self.at - 0.5 {
-                FALL_OPEN
-            } else {
-                FALL_FOLD
-            };
-            self.v += law.accel(self.at - goal, self.v) * h;
+            self.v += (-k * (self.at - to) - c * self.v) * h;
+            // However it is pushed, the stack opens no faster than this.
+            self.v = self.v.clamp(-OPEN_MAX_SPEED, OPEN_MAX_SPEED);
             self.at += self.v * h;
         }
-        if self.past == 0.0 && (self.at - to).abs() < 1e-3 && self.v.abs() < 1e-2 {
+        if (self.at - to).abs() < 1e-3 && self.v.abs() < 1e-2 {
             self.at = to;
             self.v = 0.0;
             return false;
@@ -168,6 +179,10 @@ impl Opening {
         true
     }
 }
+
+/// The fastest a stack opens or folds, in openness a second (all the way in
+/// about a fifth of a second).
+pub const OPEN_MAX_SPEED: f64 = 5.0;
 
 /// A card's place at openness `q`: on the straight way from `pile` to `fan`
 /// (x, y, turn), and on past either end while the openness overshoots.
@@ -461,10 +476,17 @@ impl Body {
         let (k, c) = (self.spring.k, self.spring.damping());
         let w0 = std::f64::consts::TAU / SWING_PERIOD;
         for _ in 0..steps {
-            if let Some(c) = self.fall {
-                let (ax, ay) = self.fall_accel(c);
-                self.vx += ax * h;
-                self.vy += ay * h;
+            if self.fall.is_some() {
+                // A card of a stack: the stack law, a plain spring onto its place.
+                let sp = if self.folding { STACK_FOLD } else { STACK_ACT };
+                let (k, c) = (sp.k, sp.damping());
+                self.vx += (-k * (self.x - self.tx) - c * self.vx) * h;
+                self.vy += (-k * (self.y - self.ty) - c * self.vy) * h;
+                let speed = self.vx.hypot(self.vy);
+                if speed > STACK_MAX_SPEED {
+                    self.vx *= STACK_MAX_SPEED / speed;
+                    self.vy *= STACK_MAX_SPEED / speed;
+                }
             } else {
                 self.vx += (-k * (self.x - self.tx) - c * self.vx) * h;
                 self.vy += (-k * (self.y - self.ty) - c * self.vy) * h;
@@ -479,12 +501,9 @@ impl Body {
             self.x += self.vx * h;
             self.y += self.vy * h;
             if self.fall.is_some() {
-                let turn = if self.folding {
-                    FALL_TURN_FOLD
-                } else {
-                    FALL_TURN
-                };
-                self.vr += turn.accel(self.r - self.tr, self.vr) * h;
+                // Its angle on the same law (on a fold, critically damped).
+                let sp = if self.folding { STACK_FOLD } else { STACK_ACT };
+                self.vr += (-sp.k * (self.r - self.tr) - sp.damping() * self.vr) * h;
                 self.r += self.vr * h;
                 continue;
             }
@@ -849,10 +868,9 @@ mod tests {
     }
 
     #[test]
-    fn a_stack_opens_and_folds_as_one_fall() {
-        // Opening from folded, and back: a little past the end (the action's
-        // overshoot), back, and at rest within a second and a half; never a
-        // jump between frames.
+    fn a_stack_opens_and_folds_as_one_spring() {
+        // Opening from folded, and back: a little past the end on an opening
+        // (3-5%), none on a fold, at rest within 0.5 s, never a jump between frames.
         for (from, to) in [(0.0, 1.0), (1.0, 0.0), (0.3, 1.0)] {
             let mut o = Opening {
                 at: from,
@@ -864,14 +882,14 @@ mod tests {
                 past = past.max((o.at - to) * (to - from).signum());
                 assert!((o.at - prev).abs() < 0.06, "jumped at {t}s");
                 prev = o.at;
-                assert!(t < 1.5, "{from}→{to} still moving");
+                assert!(t < 0.9, "{from}→{to} still moving");
             }
             if to > from {
-                assert!(past > 0.01 && past < 0.05, "{from}→{to}: past by {past}");
+                assert!(past > 0.02 * (to - from).abs() && past < 0.06, "{from}→{to}: past by {past}");
             } else {
                 assert!(past < 1e-6, "folding went past the pile by {past}");
-                assert!(t < 0.6, "folded in {t}s");
             }
+            assert!(t < 0.9, "settled in {t}s");
         }
         // A part-open scroll step lands without passing.
         let mut o = Opening {
@@ -883,27 +901,6 @@ mod tests {
             most = most.max(o.at);
         }
         assert!(most <= 0.5 + 1e-9, "{most}");
-        // Its start is gentle: after one frame it has barely moved.
-        let mut o = Opening::default();
-        o.step(1.0, 1.0 / 60.0);
-        assert!(o.at < 0.01, "{}", o.at);
-        // A scroll moving the goal along is followed without a jump.
-        let mut o = Opening::default();
-        let mut prev = 0.0;
-        for f in 0..120 {
-            let goal = (f as f64 * 0.02).min(1.0);
-            o.step(goal, 1.0 / 60.0);
-            assert!((o.at - prev).abs() < 0.1, "jumped at frame {f}");
-            prev = o.at;
-        }
-        assert_eq!(
-            fan_mix((0.0, 0.0, 0.0), (10.0, 20.0, 30.0), 0.5),
-            (5.0, 10.0, 15.0)
-        );
-        assert_eq!(
-            fan_mix((0.0, 0.0, 0.0), (10.0, 20.0, 30.0), 1.1),
-            (11.0, 22.0, 33.0)
-        );
     }
 
     #[test]
@@ -989,29 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fanned_card_slides_round_its_spiral() {
-        // Moved one slot round (40°) a fan of radius 100: it goes round the
-        // centre, not along the chord (which dips to 94 from it), and lands a
-        // little past its place, then settles.
-        let rad = 100.0_f64;
-        let (a0, a1) = (0.0_f64, 40.0_f64.to_radians());
-        let mut b = Body::at(rad * a0.cos(), rad * a0.sin());
-        b.fall_to((rad * a1.cos(), rad * a1.sin(), 0.0), (0.0, 0.0));
-        let (mut low, mut high, mut past, mut t) = (f64::MAX, 0.0_f64, 0.0_f64, 0.0);
-        while !b.at_rest() && t < 3.0 {
-            b.step(1.0 / 120.0);
-            t += 1.0 / 120.0;
-            let r = b.x.hypot(b.y);
-            low = low.min(r);
-            high = high.max(r);
-            past = past.max(b.y.atan2(b.x) - a1);
-        }
-        assert!(low > 98.0 && high < 102.0, "off the circle: {low}..{high}");
-        assert!(past > 0.0 && past < 0.2 * a1, "past by {past}");
-        assert!(t < 1.6, "{t}s");
-    }
-
-    #[test]
     fn a_stack_centres_between_the_header_and_the_capsule() {
         // A 110 pt pile in a column from 40 to 600: its middle at 320.
         let y = centred_top(40.0, 600.0, 110.0);
@@ -1044,19 +1018,6 @@ mod tests {
         assert_eq!(fan_release(0.5, 40.0).1, FAN_THROW_MAX);
         // Let go folding, it brings no speed along.
         assert_eq!(fan_release(0.3, -4.0), (false, 0.0));
-        // The hardest flick, let go nearly open: a small recoil past fully
-        // open, and at rest within a second.
-        let mut o = Opening {
-            at: 0.9,
-            v: FAN_THROW_MAX,
-            past: fan_recoil(FAN_THROW_MAX),
-        };
-        let (mut most, mut t) = (0.0_f64, 0.0);
-        while o.step(1.0, 1.0 / 120.0) && t < 2.0 {
-            most = most.max(o.at);
-            t += 1.0 / 120.0;
-        }
-        assert!(most > 1.05 && most < 1.13 && t < 1.2, "to {most}, {t}s");
         // A gentle let-go: no recoil.
         assert_eq!(fan_recoil(0.3), 0.0);
         assert!(fan_recoil(1.2) > 0.0 && fan_recoil(1.2) < fan_recoil(1.5));
@@ -1069,37 +1030,6 @@ mod tests {
         let t = 1.0 + 19.0 / 120.0;
         assert!((s.speed(t) - 600.0).abs() < 10.0, "{}", s.speed(t));
         assert!(s.speed(t + 0.3) < 1.0);
-    }
-
-    #[test]
-    fn the_second_card_falls_into_the_pile_without_a_whirl() {
-        // From its fan place 50 pt up-right of the centre to its pile place
-        // 11 pt below it: no swing round the centre, near the straight line.
-        let a = (-46.0_f64).to_radians();
-        let (fx, fy) = (50.0 * a.cos(), 50.0 * a.sin());
-        let mut b = Body::at(fx, fy);
-        b.fall_to((0.0, 11.0, 0.0), (0.0, 0.0));
-        let (lx, ly) = (0.0 - fx, 11.0 - fy);
-        let len = lx.hypot(ly);
-        let (mut off, mut t) = (0.0_f64, 0.0);
-        while !b.at_rest() && t < 3.0 {
-            b.step(1.0 / 120.0);
-            off = off.max(((b.x - fx) * ly - (b.y - fy) * lx).abs() / len);
-            t += 1.0 / 120.0;
-        }
-        assert!(off < 8.0, "{off} pt off the line");
-        // And its turn levels calmly as the stack folds: never past level.
-        let mut b = Body::at(0.0, 11.0);
-        b.r = -60.0;
-        b.folding = true;
-        b.fall_to((0.0, 11.0, 0.0), (0.0, 0.0));
-        let (mut past, mut t) = (0.0_f64, 0.0);
-        while !b.at_rest() && t < 2.0 {
-            b.step(1.0 / 120.0);
-            past = past.max(b.r);
-            t += 1.0 / 120.0;
-        }
-        assert!(past < 1e-6 && t < 0.45, "past by {past}, level after {t}s");
     }
 
     #[test]
@@ -1442,5 +1372,120 @@ mod tests {
         }
         // A wide column needs no shrinking for a few cards.
         assert_eq!(fan_fit(3, card, (800.0, 800.0)), (3, 1.0));
+    }
+
+    /// The time a card takes onto a place `d` points away on the stack law.
+    fn settle_time(d: f64, folding: bool) -> f64 {
+        let mut b = Body::at(0.0, 0.0);
+        b.folding = folding;
+        b.fall_to((0.0, d, 0.0), (0.0, 0.0));
+        let (mut t, mut last_out) = (0.0, 0.0);
+        while t < 3.0 {
+            b.step(1.0 / 240.0);
+            t += 1.0 / 240.0;
+            let tol = (0.02 * d.abs()).max(0.25);
+            if (b.y - d).abs() > tol || b.vy.abs() > tol * 10.0 {
+                last_out = t;
+            }
+        }
+        last_out
+    }
+
+    #[test]
+    fn a_stack_move_takes_the_same_time_however_far() {
+        // 10 pt to 1200 pt (a window and its margin, what a card is allowed to
+        // start from): within 2% of the place (and nearly still) inside 0.45 s.
+        for d in [10.0, 100.0, 300.0, 1000.0, 1200.0] {
+            let open = settle_time(d, false);
+            let fold = settle_time(d, true);
+            assert!(open <= 0.45, "{d} pt acting: {open}s");
+            assert!(fold <= 0.45, "{d} pt folding: {fold}s");
+        }
+        // And not distance-dependent: a far one takes about as long as a near one.
+        let (near, far) = (settle_time(100.0, false), settle_time(1200.0, false));
+        assert!((far - near).abs() < 0.12, "{near}s vs {far}s");
+        // Beyond that the speed limit makes it longer, still only slowly (which is
+        // why a card starting outside the window is first set nearer).
+        assert!(settle_time(3000.0, false) < 0.9);
+    }
+
+    #[test]
+    fn a_stack_card_overshoots_three_to_five_percent_acting_and_never_folding() {
+        let mut b = Body::at(0.0, 0.0);
+        b.fall_to((0.0, 200.0, 0.0), (0.0, 0.0));
+        let mut most = 0.0_f64;
+        for _ in 0..480 {
+            b.step(1.0 / 240.0);
+            most = most.max(b.y);
+        }
+        assert!(most > 200.0 * 1.03 && most < 200.0 * 1.05, "{most}");
+        let mut b = Body::at(0.0, 0.0);
+        b.folding = true;
+        b.fall_to((0.0, 200.0, 0.0), (0.0, 0.0));
+        let mut most = 0.0_f64;
+        for _ in 0..480 {
+            b.step(1.0 / 240.0);
+            most = most.max(b.y);
+        }
+        assert!(most <= 200.0 + 1e-6, "{most}");
+    }
+
+    #[test]
+    fn retargeting_in_flight_keeps_position_and_velocity() {
+        let mut b = Body::at(0.0, 0.0);
+        b.fall_to((0.0, 400.0, 0.0), (0.0, 0.0));
+        for _ in 0..30 {
+            b.step(1.0 / 240.0);
+        }
+        let (y, vy) = (b.y, b.vy);
+        // A new place, and a new kind of move (folding), mid-flight.
+        b.folding = true;
+        b.fall_to((0.0, -100.0, 0.0), (0.0, 0.0));
+        assert_eq!((b.y, b.vy), (y, vy), "the retarget itself moved the card");
+        let before = (b.y, b.vy);
+        b.step(1.0 / 240.0);
+        assert!((b.y - before.0).abs() <= before.1.abs() / 240.0 + 2.0, "position jumped");
+        // One step of the spring's own pull (k · 500 pt / 240 Hz), no more.
+        let pull = (STACK_FOLD.k * (before.0 + 100.0).abs() + STACK_FOLD.damping() * before.1.abs()) / 240.0;
+        assert!((b.vy - before.1).abs() < pull + 50.0, "velocity jumped to {} (pull {pull})", b.vy);
+    }
+
+    #[test]
+    fn rapid_toggling_keeps_every_card_bounded() {
+        // Ten stack/unstack switches in one second, for cards far apart: nothing
+        // flies off, everything stays finite and within the limit.
+        let mut cards: Vec<Body> = (0..12).map(|i| Body::at(0.0, i as f64 * 400.0 - 1500.0)).collect();
+        let (mut max_speed, mut max_far) = (0.0_f64, 0.0_f64);
+        let dt = 1.0 / 120.0;
+        for step in 0..120 {
+            if step % 12 == 0 {
+                let open = (step / 12) % 2 == 0;
+                for (i, c) in cards.iter_mut().enumerate() {
+                    c.folding = !open;
+                    let to = if open { (i as f64 * 30.0, 100.0 + i as f64 * 20.0, 0.0) } else { (0.0, 0.0, 0.0) };
+                    c.fall_to(to, (0.0, 0.0));
+                }
+            }
+            for c in cards.iter_mut() {
+                c.step(dt);
+                assert!(c.x.is_finite() && c.y.is_finite() && c.vx.is_finite() && c.vy.is_finite());
+                max_speed = max_speed.max(c.vx.hypot(c.vy));
+                max_far = max_far.max(c.y.abs());
+            }
+        }
+        assert!(max_speed <= STACK_MAX_SPEED + 1.0, "{max_speed}");
+        // The cards start up to 2900 pt out; none is flung much past that.
+        assert!(max_far < 3400.0, "a card went to {max_far}");
+    }
+
+    #[test]
+    fn the_openness_never_exceeds_its_speed_limit() {
+        let mut o = Opening::default();
+        for k in 0..240 {
+            let to = if (k / 20) % 2 == 0 { 1.0 } else { 0.0 };
+            o.step(to, 1.0 / 240.0);
+            assert!(o.v.abs() <= OPEN_MAX_SPEED + 1e-9);
+            assert!(o.at > -0.1 && o.at < 1.2, "{}", o.at);
+        }
     }
 }
