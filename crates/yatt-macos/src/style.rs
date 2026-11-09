@@ -1261,7 +1261,12 @@ mod tests {
 
     #[test]
     fn the_light_palette_is_the_one_from_before_dark() {
-        assert_eq!(HUES[..6], LIGHT_BEFORE_DARK);
+        // The colours themselves have since been made vivid (the reference's hues);
+        // the inks and the white card are as they were.
+        assert_eq!(HUES[5], LIGHT_BEFORE_DARK[5]);
+        for i in 0..6 {
+            assert_eq!(HUES[i].1, LIGHT_BEFORE_DARK[i].1);
+        }
         // Tasks with no colour of their own keep the hue they always had.
         // Ids made one after another spread evenly over those six.
         let mut seen = [0; 6];
