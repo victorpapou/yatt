@@ -2,7 +2,18 @@ use rusqlite_migration::{M, Migrations};
 
 /// Timestamps are UTC milliseconds (INTEGER), ids are hyphenated UUIDv7 (TEXT).
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![
+    Migrations::new(migration_list())
+}
+
+/// How many migrations this build knows. A database whose `PRAGMA user_version`
+/// is higher was written by a newer build and must not be migrated.
+pub fn migration_count() -> usize {
+    migration_list().len()
+}
+
+// Append only. Never edit, reorder, or remove existing migrations.
+fn migration_list() -> Vec<M<'static>> {
+    vec![
         M::up(
             r#"
 CREATE TABLE projects (
@@ -130,5 +141,5 @@ CREATE TABLE kv (
         ),
         // Where a task was before it went to Done.
         M::up("ALTER TABLE tasks ADD COLUMN status_before_done TEXT;"),
-    ])
+    ]
 }

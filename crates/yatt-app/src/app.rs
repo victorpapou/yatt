@@ -9,7 +9,7 @@ use futures::channel::mpsc;
 use gpui::{App, AppContext, Application, KeyBinding, Menu, MenuItem, OsAction, actions};
 use yatt_engine::Engine;
 use yatt_macos::{MainThreadMarker, MainWindow, UiEvent};
-use yatt_store::Store;
+use yatt_store::{Store, StoreError};
 
 use crate::demo;
 use crate::workspace::Workspace;
@@ -64,7 +64,7 @@ fn lock_instance(db: &std::path::Path) -> anyhow::Result<std::fs::File> {
 fn open_board() -> anyhow::Result<(std::fs::File, Engine)> {
     let path = data_path();
     let lock = lock_instance(&path)?;
-    let store = Store::open(&path)?;
+    let store = open_store(&path)?;
     let mut engine = Engine::load(store)?;
     engine.on_phase_finished = Some(Box::new(|phase, next| {
         use yatt_core::Phase;
@@ -78,6 +78,51 @@ fn open_board() -> anyhow::Result<(std::fs::File, Engine)> {
         yatt_macos::MacNotifier.notify(title, body);
     }));
     Ok((lock, engine))
+}
+
+/// Opens the store, and when the database turns out to be from a newer build,
+/// offers to set it aside (renamed to a timestamped backup, never deleted) and
+/// start fresh.
+fn open_store(path: &std::path::Path) -> anyhow::Result<Store> {
+    match Store::open(path) {
+        Ok(store) => Ok(store),
+        Err(StoreError::DatabaseTooNew {
+            db_version,
+            app_version,
+        }) => {
+            eprintln!(
+                "yatt: refusing database at version {db_version}, this build knows {app_version}"
+            );
+            let text = format!(
+                "Эта база данных создана более новой версией yatt \
+                 (версия базы {db_version}, эта сборка знает {app_version}).\n\n\
+                 Обновите приложение. Если обновиться нельзя, можно сбросить \
+                 локальные данные: старая база будет переименована в резервную \
+                 копию рядом, а не удалена."
+            );
+            let reset = MainThreadMarker::new()
+                .map(|mtm| {
+                    yatt_macos::confirm(
+                        mtm,
+                        "База данных от новой версии",
+                        &text,
+                        "Сбросить локальные данные",
+                        "Закрыть",
+                    )
+                })
+                .unwrap_or(false);
+            if !reset {
+                anyhow::bail!(
+                    "база данных создана более новой версией yatt \
+                     (db {db_version} > app {app_version}); обновите приложение"
+                );
+            }
+            let moved = yatt_store::move_database_aside(path)?;
+            eprintln!("yatt: moved newer database aside: {moved:?}");
+            Store::open(path).map_err(Into::into)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn run() -> anyhow::Result<()> {

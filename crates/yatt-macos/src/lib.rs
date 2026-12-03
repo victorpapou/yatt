@@ -39,7 +39,7 @@ mod style;
 mod window;
 
 #[cfg(target_os = "macos")]
-pub use alert::alert;
+pub use alert::{alert, confirm};
 pub use model::{
     CardSnap, ColumnSnap, LogEntry, Snapshot, TimerSnap, UiEvent, format_clock, format_duration, moves_into,
 };

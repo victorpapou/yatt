@@ -5,7 +5,7 @@
 
 mod schema;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -22,6 +22,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("corrupt row: {0}")]
     Corrupt(String),
+    #[error("database was written by a newer version of yatt (db version {db_version}, this build knows {app_version})")]
+    DatabaseTooNew { db_version: i64, app_version: usize },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -81,6 +83,7 @@ impl Store {
                 )));
             }
             backup_daily(&conn, path)?;
+            backup_pending_migrations(&conn, path)?;
         }
         Self::init(conn)
     }
@@ -91,6 +94,18 @@ impl Store {
 
     fn init(mut conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let db_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let app_version = schema::migration_count() as i64;
+        if db_version > app_version {
+            eprintln!(
+                "yatt: database user_version {db_version} is ahead of this build's {} migrations",
+                schema::migration_count()
+            );
+            return Err(StoreError::DatabaseTooNew {
+                db_version,
+                app_version: schema::migration_count(),
+            });
+        }
         schema::migrations().to_latest(&mut conn)?;
         Ok(Self { conn })
     }
@@ -415,6 +430,62 @@ fn backup_daily(conn: &Connection, db: &Path) -> Result<()> {
         let _ = std::fs::remove_file(old);
     }
     Ok(())
+}
+
+/// When migrations are pending, keeps one more timestamped copy first, so a
+/// bad migration can be undone by hand even between the daily backups.
+fn backup_pending_migrations(conn: &Connection, db: &Path) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= schema::migration_count() as i64 {
+        return Ok(());
+    }
+    let dir = backup_dir(db);
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let stem = db.file_stem().and_then(|s| s.to_str()).unwrap_or("yatt");
+    let target = dir.join(format!("{stem}-premigrate-{}.sqlite", stamp()));
+    let tmp = target.with_extension("sqlite-tmp");
+    let _ = std::fs::remove_file(&tmp);
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+    std::fs::rename(&tmp, &target).map_err(io)?;
+    Ok(())
+}
+
+/// UTC timestamp for backup file names: `20261203-143052`.
+fn stamp() -> String {
+    Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .strftime("%Y%m%d-%H%M%S")
+        .to_string()
+}
+
+/// Renames the database and its `-wal` / `-shm` sidecars to timestamped names
+/// in the same directory. Nothing is deleted: the old data stays as
+/// `<name>-reset-<stamp>.sqlite` and can be moved back or inspected. The
+/// caller must have closed the database first.
+pub fn move_database_aside(db: &Path) -> Result<Vec<PathBuf>> {
+    let dir = db.parent().unwrap_or_else(|| Path::new("."));
+    let stem = db.file_stem().and_then(|s| s.to_str()).unwrap_or("yatt");
+    let ext = db.extension().and_then(|s| s.to_str()).unwrap_or("sqlite");
+    let base = format!("{stem}.{ext}");
+    let stamp = stamp();
+    let mut moved = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let from = dir.join(format!("{base}{suffix}"));
+        if !from.exists() {
+            continue;
+        }
+        // Same-second repeats get a counter so nothing is overwritten.
+        let mut to = dir.join(format!("{stem}-reset-{stamp}.{ext}{suffix}"));
+        for n in 1.. {
+            if !to.exists() {
+                break;
+            }
+            to = dir.join(format!("{stem}-reset-{stamp}-{n}.{ext}{suffix}"));
+        }
+        std::fs::rename(&from, &to).map_err(io)?;
+        moved.push(to);
+    }
+    Ok(moved)
 }
 
 fn io(e: std::io::Error) -> StoreError {
@@ -831,5 +902,81 @@ mod tests {
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap();
         assert_eq!(ok, "ok");
+    }
+
+    #[test]
+    fn migrations_validate() {
+        schema::migrations().validate().unwrap();
+    }
+
+    #[test]
+    fn migration_count_never_shrinks() {
+        // Migrations are append only: the count may grow, never shrink.
+        // Bump this floor together with the list in schema.rs.
+        const MIN_MIGRATIONS: usize = 6;
+        assert!(schema::migration_count() >= MIN_MIGRATIONS);
+    }
+
+    #[test]
+    fn database_from_a_newer_build_is_an_error() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        schema::migrations().to_latest(&mut conn).unwrap();
+        conn.pragma_update(None, "user_version", 999).unwrap();
+        let err = match Store::init(conn) {
+            Ok(_) => panic!("a newer database must not open"),
+            Err(e) => e,
+        };
+        assert!(matches!(
+            err,
+            StoreError::DatabaseTooNew {
+                db_version: 999,
+                app_version
+            } if app_version == schema::migration_count()
+        ));
+    }
+
+    #[test]
+    fn pending_migrations_leave_a_timestamped_backup() {
+        let dir = std::env::temp_dir().join(format!("yatt-store-{}", Uuid::now_v7()));
+        let db = dir.join("yatt.sqlite");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let mut conn = rusqlite::Connection::open(&db).unwrap();
+            schema::migrations().to_version(&mut conn, 3).unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        drop(store);
+        let premigrate: Vec<_> = std::fs::read_dir(backup_dir(&db))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("-premigrate-"))
+            .collect();
+        assert_eq!(premigrate.len(), 1, "backups: {premigrate:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_database_aside_renames_db_and_sidecars() {
+        let dir = std::env::temp_dir().join(format!("yatt-store-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("yatt.sqlite");
+        std::fs::write(&db, b"db").unwrap();
+        std::fs::write(dir.join("yatt.sqlite-wal"), b"wal").unwrap();
+        std::fs::write(dir.join("yatt.sqlite-shm"), b"shm").unwrap();
+
+        let moved = move_database_aside(&db).unwrap();
+        assert_eq!(moved.len(), 3);
+        assert!(!db.exists());
+        assert!(!dir.join("yatt.sqlite-wal").exists());
+        for path in &moved {
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with("yatt-reset-"), "{name}");
+            assert!(path.exists());
+        }
+        assert_eq!(std::fs::read(&moved[0]).unwrap(), b"db");
+        // A second call finds nothing to move.
+        assert!(move_database_aside(&db).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
