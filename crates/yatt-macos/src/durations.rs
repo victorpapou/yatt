@@ -1,5 +1,6 @@
-//! The pomodoro's lengths, in a native popover off the 🍅 button (hold it):
-//! work and break minutes with steppers, and three presets.
+//! The pomodoro's lengths, in the menu under the 🍅's chevron in the toolbar: the
+//! usual work/break pairs, the lengths one by one, and «Настройки помидора…»
+//! (the settings' own tab). The menu and the settings follow each other.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -7,140 +8,177 @@ use std::rc::Rc;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{
-    NSButton, NSFont, NSFontWeightRegular, NSPopover, NSPopoverBehavior, NSStepper, NSTextField,
-    NSView, NSViewController,
-};
-use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+use objc2_app_kit::{NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem};
+use objc2_foundation::{NSString, ns_string};
+use objc2::MainThreadOnly;
 
-use crate::classes::{ActionTarget, FlippedView};
-use crate::model::UiEvent;
+use crate::classes::ActionTarget;
+use crate::model::{TimerSnap, UiEvent};
 use crate::window::Sink;
 
 /// Work / break minutes one click away.
 pub const PRESETS: [(u32, u32); 3] = [(25, 5), (40, 10), (50, 15)];
+const WORK: [u32; 7] = [15, 20, 25, 30, 45, 50, 60];
+const BREAK: [u32; 4] = [3, 5, 10, 15];
+const LONG: [u32; 4] = [10, 15, 20, 30];
+
+/// Work, break, long break, every N, auto-start breaks, auto-start work.
+type Prefs = (u32, u32, u32, u32, bool, bool);
 
 pub struct Durations {
-    popover: Retained<NSPopover>,
-    work: (Retained<NSStepper>, Retained<NSTextField>),
-    rest: (Retained<NSStepper>, Retained<NSTextField>),
-    now: Rc<Cell<(u32, u32)>>,
+    now: Rc<Cell<Prefs>>,
+    menu: Retained<NSMenu>,
+    presets: Vec<(Retained<NSMenuItem>, (u32, u32))>,
+    work: Vec<(Retained<NSMenuItem>, u32)>,
+    breaks: Vec<(Retained<NSMenuItem>, u32)>,
+    long: Vec<(Retained<NSMenuItem>, u32)>,
     _retained: Vec<Retained<AnyObject>>,
 }
 
-fn minutes(n: u32) -> Retained<NSString> {
-    NSString::from_str(&format!("{n} мин"))
+fn state(on: bool) -> isize {
+    if on { NSControlStateValueOn } else { NSControlStateValueOff }
 }
 
 impl Durations {
     pub fn new(mtm: MainThreadMarker, sink: &Sink) -> Self {
-        let (w, h) = (236.0, 128.0);
-        let view = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(w, h)));
-        let now: Rc<Cell<(u32, u32)>> = Rc::new(Cell::new((25, 5)));
+        let menu = NSMenu::new(mtm);
         let mut retained: Vec<Retained<AnyObject>> = Vec::new();
-        let send = {
-            let sink = sink.clone();
-            let now = now.clone();
-            move |(work_min, break_min): (u32, u32)| {
-                now.set((work_min, break_min));
-                sink(UiEvent::SetDurations {
-                    work_min,
-                    break_min,
-                });
-            }
-        };
-        let row = |y: f64, title: &str, max: f64| {
-            let name = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-            name.setFrame(NSRect::new(
-                NSPoint::new(12.0, y + 3.0),
-                NSSize::new(80.0, 18.0),
-            ));
-            let value = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-            value.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-                13.0,
-                unsafe { NSFontWeightRegular },
-            )));
-            value.setFrame(NSRect::new(
-                NSPoint::new(100.0, y + 3.0),
-                NSSize::new(80.0, 18.0),
-            ));
-            let stepper = NSStepper::new(mtm);
-            stepper.setMinValue(1.0);
-            stepper.setMaxValue(max);
-            stepper.setIncrement(5.0);
-            stepper.setFrame(NSRect::new(
-                NSPoint::new(w - 32.0, y),
-                NSSize::new(19.0, 24.0),
-            ));
-            view.addSubview(&name);
-            view.addSubview(&value);
-            view.addSubview(&stepper);
-            (stepper, value)
-        };
-        let work = row(12.0, "Работа", 240.0);
-        let rest = row(42.0, "Перерыв", 120.0);
-        for (i, (stepper, _)) in [&work, &rest].into_iter().enumerate() {
-            let (send, field) = (send.clone(), stepper.clone());
-            let now = now.clone();
-            let t = ActionTarget::new(mtm, move || {
-                let v = field.intValue().max(1) as u32;
-                let (a, b) = now.get();
-                send(if i == 0 { (v, b) } else { (a, v) });
-            });
-            unsafe {
-                stepper.setTarget(Some(&t));
-                stepper.setAction(Some(ActionTarget::sel()));
-            }
-            retained.push(Retained::into_super(Retained::into_super(t)));
-        }
-        let bw = (w - 24.0 - 2.0 * 6.0) / 3.0;
-        for (i, preset) in PRESETS.into_iter().enumerate() {
-            let send = send.clone();
-            let t = ActionTarget::new(mtm, move || send(preset));
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(&format!("{}/{}", preset.0, preset.1)),
-                    Some(&t),
+        // The lengths in force (work, break, long), to send the others unchanged.
+        let now: Rc<Cell<Prefs>> = Rc::new(Cell::new((25, 5, 15, 4, true, false)));
+        let item = |title: &str, f: Box<dyn Fn()>, retained: &mut Vec<Retained<AnyObject>>| {
+            let t = ActionTarget::new(mtm, move || f());
+            let it = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
                     Some(ActionTarget::sel()),
-                    mtm,
+                    ns_string!(""),
                 )
             };
-            b.setFrame(NSRect::new(
-                NSPoint::new(12.0 + i as f64 * (bw + 6.0), 80.0),
-                NSSize::new(bw, 28.0),
-            ));
-            view.addSubview(&b);
+            unsafe { it.setTarget(Some(&t)) };
             retained.push(Retained::into_super(Retained::into_super(t)));
+            it
+        };
+        let send_work_break = {
+            let sink = sink.clone();
+            move |w: u32, b: u32| {
+                sink(UiEvent::SetDurations {
+                    work_min: w,
+                    break_min: b,
+                })
+            }
+        };
+        let mut presets = Vec::new();
+        for (w, b) in PRESETS {
+            let send = send_work_break.clone();
+            let it = item(
+                &format!("{w} мин работы, {b} мин перерыва"),
+                Box::new(move || send(w, b)),
+                &mut retained,
+            );
+            menu.addItem(&it);
+            presets.push((it, (w, b)));
         }
-        let controller = NSViewController::new(mtm);
-        controller.setView(&view);
-        let popover = NSPopover::new(mtm);
-        popover.setContentViewController(Some(&controller));
-        popover.setBehavior(NSPopoverBehavior::Transient);
-        popover.setContentSize(NSSize::new(w, h));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let sub = |title: &str, menu: &NSMenu| -> Retained<NSMenu> {
+            let parent = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    None,
+                    ns_string!(""),
+                )
+            };
+            let sub = NSMenu::new(mtm);
+            parent.setSubmenu(Some(&sub));
+            menu.addItem(&parent);
+            sub
+        };
+        let work_menu = sub("Работа", &menu);
+        let mut work = Vec::new();
+        for m in WORK {
+            let (send, now) = (send_work_break.clone(), now.clone());
+            let it = item(
+                &format!("{m} мин"),
+                Box::new(move || send(m, now.get().1)),
+                &mut retained,
+            );
+            work_menu.addItem(&it);
+            work.push((it, m));
+        }
+        let break_menu = sub("Перерыв", &menu);
+        let mut breaks = Vec::new();
+        for m in BREAK {
+            let (send, now) = (send_work_break.clone(), now.clone());
+            let it = item(
+                &format!("{m} мин"),
+                Box::new(move || send(now.get().0, m)),
+                &mut retained,
+            );
+            break_menu.addItem(&it);
+            breaks.push((it, m));
+        }
+        let long_menu = sub("Длинный перерыв", &menu);
+        let mut long = Vec::new();
+        for m in LONG {
+            let (sink, now) = (sink.clone(), now.clone());
+            let it = item(
+                &format!("{m} мин"),
+                Box::new(move || {
+                    let p = now.get();
+                    sink(UiEvent::SetCycle {
+                        long_min: m,
+                        every: p.3,
+                        auto_breaks: p.4,
+                        auto_work: p.5,
+                    });
+                }),
+                &mut retained,
+            );
+            long_menu.addItem(&it);
+            long.push((it, m));
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let open = {
+            let sink = sink.clone();
+            item(
+                "Настройки помидора…",
+                Box::new(move || sink(UiEvent::OpenSettings(2))),
+                &mut retained,
+            )
+        };
+        menu.addItem(&open);
+        // Kept for `show_values`.
         Self {
-            popover,
-            work,
-            rest,
             now,
+            menu,
+            presets,
+            work,
+            breaks,
+            long,
             _retained: retained,
         }
     }
 
-    /// The lengths now set (from the snapshot).
-    pub fn show_values(&self, work_min: u32, break_min: u32) {
-        self.now.set((work_min, break_min));
-        self.work.0.setIntValue(work_min as i32);
-        self.work.1.setStringValue(&minutes(work_min));
-        self.rest.0.setIntValue(break_min as i32);
-        self.rest.1.setStringValue(&minutes(break_min));
+    /// The menu under the 🍅's chevron.
+    pub fn menu(&self) -> &NSMenu {
+        &self.menu
     }
 
-    pub fn open(&self, anchor: &NSView) {
-        self.popover.showRelativeToRect_ofView_preferredEdge(
-            anchor.bounds(),
-            anchor,
-            NSRectEdge::MaxY,
-        );
+    /// The settings now in force (from the snapshot): ticks the lengths.
+    pub fn show_values(&self, t: &TimerSnap) {
+        self.now.set((t.work_min, t.break_min, t.long_min, t.every, t.auto_breaks, t.auto_work));
+        for (it, (w, b)) in &self.presets {
+            it.setState(state((*w, *b) == (t.work_min, t.break_min)));
+        }
+        for (it, m) in &self.work {
+            it.setState(state(*m == t.work_min));
+        }
+        for (it, m) in &self.breaks {
+            it.setState(state(*m == t.break_min));
+        }
+        for (it, m) in &self.long {
+            it.setState(state(*m == t.long_min));
+        }
     }
 }

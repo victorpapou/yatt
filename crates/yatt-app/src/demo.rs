@@ -55,12 +55,131 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
         };
 
         wait(600).await;
+        if std::env::var_os("YATT_DEMO_WINDOWS").is_some() {
+            // Three tasks: one in the inspector, two in windows of their own; each
+            // window's editor typed into and undone separately.
+            for title in ["Первая", "Вторая", "Третья"] {
+                sink(UiEvent::NewTask { color: None, title: title.into(), status: Status::Backlog });
+                wait(200).await;
+            }
+            let ids = ids(cx, 0);
+            sink(UiEvent::OpenTask(ids[0]));
+            wait(900).await;
+            sink(UiEvent::OpenInWindow(ids[1]));
+            wait(600).await;
+            sink(UiEvent::OpenInWindow(ids[2]));
+            wait(600).await;
+            // Opening one already open focuses it, adds no window.
+            sink(UiEvent::OpenInWindow(ids[1]));
+            wait(400).await;
+            eprintln!("windows: {} open besides the inspector", window.demo_extra_report().len());
+            window.demo_extra_type(ids[1], "Вторая", "заметка-второй");
+            window.demo_extra_type(ids[2], "Третья", "заметка-третьей");
+            wait(300).await;
+            let mut rep = window.demo_extra_report();
+            rep.sort_by_key(|(i, _)| ids.iter().position(|x| x == i));
+            for (id, text) in &rep {
+                eprintln!("windows: editor of {:?}: {text:?}", ids.iter().position(|x| x == id));
+            }
+            // Undo in the second window's editor leaves the third's alone.
+            eprintln!("windows: undo in 2nd: {}", window.demo_extra_undo(ids[1]));
+            wait(200).await;
+            let mut rep = window.demo_extra_report();
+            rep.sort_by_key(|(i, _)| ids.iter().position(|x| x == i));
+            for (id, text) in &rep {
+                eprintln!("windows: after undo, editor of {:?}: {text:?}", ids.iter().position(|x| x == id));
+            }
+            sink(UiEvent::CloseWindow(ids[1]));
+            wait(400).await;
+            eprintln!("windows: {} open after closing one", window.demo_extra_report().len());
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_LONGSTACK").is_some() {
+            // A long backlog scrolled to its middle, stacked and unstacked, and the
+            // stack fanned: how long until everything has settled, and how fast
+            // any card went.
+            let n: usize = std::env::var("YATT_DEMO_LONGSTACK").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+            for i in 0..n {
+                sink(UiEvent::NewTask { color: None, title: format!("Задача {}", i + 1), status: Status::Backlog });
+            }
+            wait(1200).await;
+            window.demo_scroll(0, 900.0);
+            wait(400).await;
+            window.demo_toggle_stack();
+            let (t, v) = window.demo_settle_time();
+            eprintln!("longstack: list -> stack settled in {t:.2} s, fastest card {v:.0} pt/s");
+            window.demo_toggle_stack();
+            let (t, v) = window.demo_settle_time();
+            eprintln!("longstack: stack -> list settled in {t:.2} s, fastest card {v:.0} pt/s");
+            // Ten quick toggles, 100 ms apart, then rest.
+            let mut fastest = 0.0_f64;
+            for k in 0..10 {
+                eprintln!("longstack: quick toggle {k}");
+                window.demo_toggle_stack();
+                for _ in 0..24 {
+                    window.demo_step(1.0 / 240.0);
+                }
+                let (_, v) = (0.0, 0.0_f64);
+                fastest = fastest.max(v);
+            }
+            let (t, v) = window.demo_settle_time();
+            eprintln!("longstack: 10 quick toggles, then settled in {t:.2} s, fastest after {v:.0} pt/s");
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_PALETTE").is_some() {
+            for sel in [5usize, 3, 0] {
+                eprintln!("demo: palette {sel}: {}", window.demo_palette_png(sel, &format!("{dir}/palette-{sel}.png")));
+            }
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_EDGE").is_some() {
+            window.demo_dump_toolbar_edge();
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_TIMEEDIT").is_some() {
+            eprintln!("demo: time editor png: {}", window.demo_time_editor_png(&format!("{dir}/timeedit.png")));
+            return;
+        }
+        // `YATT_DEMO_CAPGROW=1`: lines typed into the capsule one by one, the
+        // capsule sampled every 8 ms for 450 ms after each.
+        if std::env::var_os("YATT_DEMO_CAPGROW").is_some() {
+            window.demo_capsule_text("");
+            for line in 0..6 {
+                match line {
+                    0..=3 => {
+                        if line > 0 {
+                            window.demo_capsule_key("", true);
+                        }
+                        window.demo_capsule_key(&format!("строка {line}"), false);
+                    }
+                    // A long line that wraps, then several lines pasted at once.
+                    4 => window.demo_capsule_type(&"длинное слово ".repeat(20)),
+                    _ => window.demo_capsule_type("\nа\nб\nв"),
+                }
+                for f in 0..56 {
+                    eprintln!("capgrow,{line},{f},{}", window.demo_capsule_probe());
+                    wait(8).await;
+                }
+            }
+            // Then lines deleted with the backspace key: the capsule shrinks.
+            for chunk in 0..8 {
+                for _ in 0..12 {
+                    window.demo_capsule_key("\u{8}", false);
+                }
+                for f in 0..56 {
+                    eprintln!("capshrink,{chunk},{f},{}", window.demo_capsule_probe());
+                    wait(8).await;
+                }
+            }
+            return;
+        }
         if std::env::var_os("YATT_DEMO_COMPARE").is_some() {
             // The reference clip's actions, frame by frame at a fixed 1/60 s:
             // each action 50 frames, a layer capture and a CSV line per frame
             // (the lead card's centre, angle and scale).
             for i in 0..6 {
                 sink(UiEvent::NewTask {
+ color: None,
                     title: format!("Задача {}", i + 1),
                     status: Status::Backlog,
                 });
@@ -96,6 +215,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             // A new card dropped into the open fan: the old top card (now the
             // second) and a deeper one, as the fan re-lays itself out.
             sink(UiEvent::NewTask {
+ color: None,
                 title: "Новая".into(),
                 status: Status::Backlog,
             });
@@ -160,6 +280,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             // One stack of `n` cards, fanned open, for a look at the fan.
             for i in 0..n {
                 sink(UiEvent::NewTask {
+ color: None,
                     title: format!("Задача {}", i + 1),
                     status: Status::Backlog,
                 });
@@ -181,16 +302,345 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             eprintln!("demo: finished");
             return;
         }
+        if std::env::var_os("YATT_DEMO_SAVE").is_some() {
+            // A task renamed and its notes typed, then quit at once, inside the
+            // notes' debounce: both must be in the database afterwards.
+            sink(UiEvent::NewTask {
+ color: None,
+                title: "Задача".into(),
+                status: Status::Backlog,
+            });
+            wait(500).await;
+            let id = ids(cx, 0)[0];
+            sink(UiEvent::ToggleExpand(id));
+            wait(1200).await;
+            window.demo_type("Переименована", "заметка перед выходом");
+            // `YATT_DEMO_SAVE=late`: past the debounce, to check the typing itself.
+            let late = std::env::var("YATT_DEMO_SAVE").as_deref() == Ok("late");
+            wait(if late { 1000 } else { 30 }).await;
+            eprintln!("demo: quitting");
+            let sink = sink.clone();
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_STICKY").is_some() {
+            // A long backlog in two tag groups, scrolled: the group title sticks.
+            let n: usize = std::env::var("YATT_DEMO_STICKY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(14);
+            for i in 0..n {
+                sink(UiEvent::NewTask {
+                    color: None,
+                    title: format!("Задача {}", i + 1),
+                    status: Status::Backlog,
+                });
+            }
+            wait(600).await;
+            let backlog = ids(cx, 0);
+            for (i, id) in backlog.iter().enumerate() {
+                let tag = if i % 2 == 0 { "motion" } else { "маркетинг" };
+                sink(UiEvent::SetTags {
+                    id: *id,
+                    tags: vec![tag.into()],
+                });
+            }
+            wait(600).await;
+            // The stacks setting is remembered between runs: make it a list.
+            if window.demo_is_stacked() {
+                window.demo_toggle_stack();
+            }
+            wait(900).await;
+            shot("s0-top");
+            window.demo_scroll_to(0, 300.0);
+            wait(500).await;
+            shot("s1-scrolled");
+            window.demo_scroll_to(0, 760.0);
+            wait(500).await;
+            shot("s2-push-before");
+            window.demo_scroll_to(0, 800.0);
+            wait(500).await;
+            shot("s3-push-during");
+            window.demo_scroll_to(0, 900.0);
+            wait(500).await;
+            shot("s4-after");
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_TAGS").is_some() {
+            // Short, two-line and long titles with one, three and five tags.
+            let tags = ["design", "motion", "маркетинг", "код", "срочно"];
+            let titles = [
+                "Коротко",
+                "Название подлиннее, на две строки текста",
+                "Очень длинное название задачи, которое точно не поместится в две строки карточки",
+            ];
+            let mut i = 0;
+            for title in titles {
+                for n in [1usize, 3, 5] {
+                    let notes = tags[..n].iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
+                    sink(UiEvent::NewTaskNotes {
+                        title: title.to_string(),
+                        notes,
+                        status: [Status::Backlog, Status::InProgress, Status::Review][i % 3],
+                        color: Some(if i % 2 == 0 { 8 } else { 5 }),
+                    });
+                    i += 1;
+                    wait(150).await;
+                }
+            }
+            wait(900).await;
+            shot("tags");
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_ALLCOLORS").is_some() {
+            // One task per swatch, in the order the pickers show them, spread over
+            // the columns: the cards' tints against the swatches' hues.
+            let order = [6u8, 7, 8, 3, 10, 11, 0, 13, 2, 1, 12, 9, 5];
+            let statuses = [Status::Backlog, Status::InProgress, Status::Review, Status::Done];
+            for (i, hue) in order.iter().enumerate() {
+                sink(UiEvent::NewTaskNotes {
+                    title: format!("{} · цвет {}", i + 1, hue),
+                    notes: String::new(),
+                    status: statuses[i % 4],
+                    color: Some(*hue),
+                });
+                wait(120).await;
+            }
+            wait(900).await;
+            shot("allcolors");
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_MODAL").is_some() {
+            // A card in a fan opened into the panel and closed again, the panel's
+            // frame and alphas every frame and a layer capture every other.
+            for i in 0..5 {
+                sink(UiEvent::NewTask {
+ color: None,
+                    title: format!("Задача {}", i + 1),
+                    status: Status::Backlog,
+                });
+            }
+            wait(500).await;
+            let backlog = ids(cx, 0);
+            sink(UiEvent::SetNotes(
+                backlog[0],
+                std::env::var("YATT_DEMO_NOTES").map(|n| n.replace("\\n", "\n")).unwrap_or_else(|_| format!("{}\n\n- [x] Макеты\n- [ ] Сверстать\n- [ ] Проверить на трекпаде", notes(0))),
+            ));
+            sink(UiEvent::SetTags {
+                id: backlog[0],
+                tags: vec!["motion".into(), "маркетинг".into()],
+            });
+            // `YATT_DEMO_MODAL=flat`: from a card in the list, upright, so the
+            // corners can be compared pixel by pixel.
+            if std::env::var("YATT_DEMO_MODAL").as_deref() != Ok("flat") {
+                window.demo_toggle_stack();
+                wait(700).await;
+                window.demo_scroll_at(centre(backlog[0]), 60.0);
+            }
+            wait(900).await;
+            let record = |phase: &str, f: usize| {
+                let (r, deg, p, [dim, panel, controls, card]) = window.demo_modal_state();
+                eprintln!(
+                    "modal,{phase},{f},{:.1},{:.1},{:.1},{:.1},{deg:.1},{p:.3},{dim:.2},{panel:.2},{controls:.2},{card:.2}",
+                    r.origin.x, r.origin.y, r.size.width, r.size.height
+                );
+                if f.is_multiple_of(2) {
+                    window.capture_layers_png(&format!("{dir}/modal-{phase}-{f:02}.png"));
+                }
+            };
+            if let Some((x, y, r, s)) = window.demo_card_state(backlog[0]) {
+                eprintln!("card,before,{x:.1},{y:.1},{r:.1},{s:.3}");
+            }
+            sink(UiEvent::ToggleExpand(backlog[0]));
+            for f in 0..40 {
+                record("open", f);
+                wait(16).await;
+            }
+            window.demo_editor_geometry();
+            wait(300).await;
+            if let Ok(text) = std::env::var("YATT_DEMO_CAPSULE") {
+                window.demo_capsule_text(&text.replace("\\n", "\n"));
+                wait(500).await;
+            }
+            if std::env::var_os("YATT_DEMO_SWITCH").is_some() {
+                eprintln!("editor: {}", window.demo_editor_self_test());
+            }
+            // `YATT_DEMO_CLICK=k,k:shift,…`: clicks on checkboxes, as the mouse would.
+            if let Ok(clicks) = std::env::var("YATT_DEMO_CLICK") {
+                for c in clicks.split(',') {
+                    let (k, shift) = match c.split_once(':') {
+                        Some((k, _)) => (k, true),
+                        None => (c, false),
+                    };
+                    if let Ok(k) = k.parse::<usize>() {
+                        window.demo_click_box(k, shift);
+                        wait(300).await;
+                    }
+                }
+                window.debug_print_editor();
+            }
+            shot("modal-open");
+            sink(UiEvent::ToggleExpand(backlog[0]));
+            for f in 0..36 {
+                // Every frame of the close, for the hand-over at the end.
+                window.capture_layers_png(&format!("{dir}/modal-close-{f:02}.png"));
+                record("close", f);
+                if let Some((x, y, r, s)) = window.demo_card_state(backlog[0]) {
+                    eprintln!("card,close,{f},{x:.1},{y:.1},{r:.1},{s:.3}");
+                }
+                wait(16).await;
+            }
+            eprintln!("demo: finished");
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_SPAWN").is_some() {
+            // Tasks typed into the capsule (↩ and ⌘↩): every few ms from the
+            // submit, where the new card's view is. It must stay on the way
+            // from the capsule to its slot, never at the board's corner.
+            sink(UiEvent::NewTask {
+ color: None,
+                title: "Старая".into(),
+                status: Status::Backlog,
+            });
+            wait(600).await;
+            for (col, in_progress) in [(0, false), (1, true)] {
+                let before = ids(cx, col);
+                window.demo_new_task("Новая из капсулы", in_progress);
+                let mut path = Vec::new();
+                for _ in 0..60 {
+                    wait(4).await;
+                    if let Some(id) = ids(cx, col).into_iter().find(|id| !before.contains(id))
+                        && let Some(c) = window.demo_view_center(id)
+                    {
+                        path.push(c);
+                    }
+                }
+                // A card-sized view left at the origin has its centre here.
+                let corner = path
+                    .iter()
+                    .filter(|(x, y)| (x - 115.0).abs() < 3.0 && (y - 50.5).abs() < 3.0)
+                    .count();
+                eprintln!(
+                    "demo: new card from the capsule, column {col}: {} samples, first {:?}, last {:?}, {}",
+                    path.len(),
+                    path.first(),
+                    path.last(),
+                    if corner == 0 { "never at the corner".to_string() } else { format!("{corner} AT THE CORNER (wrong)") }
+                );
+            }
+            // Thirty tasks as fast as they can be typed: the fade stays on top.
+            let mut ok = true;
+            for k in 0..30 {
+                window.demo_new_task(&format!("Быстрая {k}"), k % 2 == 1);
+                wait(15).await;
+                ok &= window.demo_fade_on_top();
+            }
+            wait(600).await;
+            ok &= window.demo_fade_on_top();
+            eprintln!(
+                "demo: thirty quick tasks: the bottom fade {}",
+                if ok { "stayed on top" } else { "WENT UNDER (wrong)" }
+            );
+            eprintln!("demo: finished");
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_FLIP").is_some() {
+            // Cards made in the dark appearance, then the system turns light (and
+            // back): every card must be in the light colours, as if made there.
+            window.demo_appearance(true);
+            for i in 0..6 {
+                sink(UiEvent::NewTask {
+ color: None,
+                    title: format!("Задача {}", i + 1),
+                    status: [Status::Backlog, Status::InProgress][i % 2],
+                });
+            }
+            wait(900).await;
+            shot("flip-dark");
+            window.demo_appearance(false);
+            wait(600).await;
+            shot("flip-light");
+            window.demo_appearance(true);
+            wait(600).await;
+            shot("flip-dark-again");
+            eprintln!("demo: finished");
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_SCROLL").is_some() {
+            // Long columns scrolled under the toolbar: the content must go under
+            // it and the scroller must start below it.
+            for i in 0..9 {
+                sink(UiEvent::NewTask {
+ color: None,
+                    title: format!("Задача {}", i + 1),
+                    status: Status::Backlog,
+                });
+            }
+            wait(500).await;
+            window.demo_toggle_stack();
+            wait(1500).await;
+            shot("scroll-top");
+            window.demo_scroll(0, 260.0);
+            wait(700).await;
+            shot("scroll-mid");
+            eprintln!("demo: finished");
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_SPLIT").is_some() {
+            // Long lists in all three columns, scrolled under the toolbar.
+            for i in 0..27 {
+                sink(UiEvent::NewTask {
+ color: None,
+                    title: format!("Задача {}", i + 1),
+                    status: [Status::Backlog, Status::InProgress, Status::Done][i % 3],
+                });
+            }
+            wait(1500).await;
+            shot("split-top");
+            for c in 0..3 {
+                window.demo_scroll(c, 160.0);
+            }
+            wait(700).await;
+            shot("split-scrolled");
+            eprintln!("demo: layer capture {}", window.capture_layers_png(&format!("{dir}/split-layers.png")));
+            eprintln!("demo: finished");
+            return;
+        }
         if std::env::var_os("YATT_DEMO_TOOLBAR").is_some() {
             // Just the window as it opens, for a look at the toolbar.
             for i in 0..4 {
                 sink(UiEvent::NewTask {
+ color: None,
                     title: format!("Задача {}", i + 1),
                     status: Status::Backlog,
                 });
             }
             wait(900).await;
             shot("toolbar");
+            for (i, (chip, middle)) in window.demo_chips().iter().enumerate() {
+                eprintln!(
+                    "demo: chip {i}: {:.1}x{:.1} at {:.1},{:.1}, centre {:.1}, column middle {middle:.1}",
+                    chip.size.width,
+                    chip.size.height,
+                    chip.origin.x,
+                    chip.origin.y,
+                    chip.origin.x + chip.size.width / 2.0
+                );
+            }
+            // The clock stands in the toolbar's middle at any width.
+            for w in [900.0, 1200.0, 1600.0] {
+                window.demo_resize(w, 700.0);
+                wait(400).await;
+                let (clock, middle, digit, colon) = window.demo_timer_center();
+                eprintln!(
+                    "demo: window {w}: clock centre {clock:.1}, window centre {middle:.1} ({}); digit {digit:.1}, colon {colon:.1}",
+                    if (clock - middle).abs() <= 1.0 { "centred" } else { "OFF CENTRE (wrong)" }
+                );
+                shot(&format!("toolbar-{w}"));
+            }
             eprintln!(
                 "demo: layer capture {}",
                 window.capture_layers_png(&format!("{dir}/toolbar-layers.png"))
@@ -205,6 +655,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             let n: usize = n.parse().unwrap_or(100);
             for i in 0..n {
                 sink(UiEvent::NewTask {
+ color: None,
                     title: format!("Задача {}", i + 1),
                     status: [Status::Backlog, Status::InProgress, Status::Done][i % 3],
                 });
@@ -263,6 +714,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             "Сверстать доску",
         ] {
             sink(UiEvent::NewTask {
+ color: None,
                 title: title.into(),
                 status: Status::Backlog,
             });
@@ -380,6 +832,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
         let mut k = 0;
         while ids(cx, 0).len() < 11 && k < 12 {
             sink(UiEvent::NewTask {
+ color: None,
                 title: format!("Задача {}", k + 1),
                 status: Status::Backlog,
             });

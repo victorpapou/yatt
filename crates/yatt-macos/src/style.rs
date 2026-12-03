@@ -30,7 +30,7 @@ use crate::classes::FlippedView;
 /// Card size; the height keeps the clip's 2.27 : 1 proportion.
 pub const CARD_W: f64 = 230.0;
 pub const CARD_H: f64 = 101.0;
-pub const CARD_RADIUS: f64 = 20.0;
+pub const CARD_RADIUS: f64 = 18.0;
 /// Blur of what shows through a card, in points.
 pub const CARD_BLUR: f64 = 4.0;
 /// Saturation boost of what shows through a card.
@@ -38,28 +38,55 @@ pub const CARD_SATURATE: f64 = 1.5;
 
 type Rgb = (u8, u8, u8);
 
-/// (fill, text) as sRGB: the clip's blue, pink, purple, yellow and green with a
-/// quarter more saturation, and white.
-const HUES: [(Rgb, Rgb); 6] = [
-    ((0x62, 0x86, 0xF5), (0x22, 0x31, 0x6B)),
-    ((0xF2, 0x71, 0x85), (0x6B, 0x1E, 0x2A)),
-    ((0xA5, 0x3A, 0xF0), (0x3E, 0x11, 0x60)),
-    ((0xEC, 0xF5, 0x72), (0x4F, 0x54, 0x1A)),
-    ((0x7F, 0xD0, 0x96), (0x22, 0x54, 0x3A)),
-    // The "white" card: a light neutral grey, so it reads as a card of its own.
-    ((0xE4, 0xE4, 0xE8), (0x2E, 0x2E, 0x34)),
+/// (fill, text) as sRGB. The original six indices stay stable for saved tasks.
+const HUES: [(Rgb, Rgb); 15] = [
+    // Seven colours, the ones Тима picked (sampled from their swatches); the
+    // fifteen slots are the older, finer palette folded into them, so a card stays
+    // in its colour family: 0 blue, 1 coral, 2 violet, 3 yellow, 4 green, 5 white
+    // (clear glass), 6 coral, 7 orange, 8 orange, 9 green, 10 green, 11 blue,
+    // 12 orange, 13 violet, 14 violet. The second colour of each pair is the ink.
+    ((0x9F, 0xBC, 0xF7), (0x1C, 0x33, 0x70)),
+    ((0xF0, 0x99, 0xA9), (0x6E, 0x1A, 0x30)),
+    ((0xCC, 0xA0, 0xF9), (0x42, 0x16, 0x6E)),
+    ((0xEB, 0xF1, 0x7E), (0x4A, 0x52, 0x10)),
+    ((0x9B, 0xDD, 0xC2), (0x14, 0x52, 0x42)),
+    // The "white" card: clear glass, a light neutral grey for the swatch.
+    ((0xF2, 0xF2, 0xF5), (0x2E, 0x2E, 0x34)),
+    ((0xF0, 0x99, 0xA9), (0x6E, 0x1A, 0x30)),
+    ((0xF3, 0xB2, 0x5F), (0x6E, 0x3B, 0x0D)),
+    ((0xF3, 0xB2, 0x5F), (0x6E, 0x3B, 0x0D)),
+    ((0x9B, 0xDD, 0xC2), (0x14, 0x52, 0x42)),
+    ((0x9B, 0xDD, 0xC2), (0x14, 0x52, 0x42)),
+    ((0x9F, 0xBC, 0xF7), (0x1C, 0x33, 0x70)),
+    ((0xF3, 0xB2, 0x5F), (0x6E, 0x3B, 0x0D)),
+    ((0xCC, 0xA0, 0xF9), (0x42, 0x16, 0x6E)),
+    ((0xCC, 0xA0, 0xF9), (0x42, 0x16, 0x6E)),
 ];
 
 /// The same colours for the dark appearance: deep tints of each hue, the text a
 /// pale version of it, so a card reads as the same colour on a dark board.
-const HUES_DARK: [(Rgb, Rgb); 6] = [
+const HUES_DARK: [(Rgb, Rgb); 15] = [
     ((0x2C, 0x45, 0x9C), (0xD6, 0xE0, 0xFF)),
     ((0x9C, 0x33, 0x48), (0xFF, 0xD9, 0xE0)),
     ((0x63, 0x24, 0x9A), (0xEC, 0xD9, 0xFF)),
     ((0x7A, 0x80, 0x22), (0xF7, 0xFA, 0xCF)),
     ((0x2F, 0x78, 0x4A), (0xD5, 0xF5, 0xDF)),
     ((0x3A, 0x3A, 0x40), (0xEC, 0xEC, 0xF0)),
+    ((0x9C, 0x33, 0x48), (0xFF, 0xD9, 0xE0)),
+    ((0xA6, 0x5F, 0x21), (0xFF, 0xE7, 0xCB)),
+    ((0xA6, 0x5F, 0x21), (0xFF, 0xE7, 0xCB)),
+    ((0x2F, 0x78, 0x4A), (0xD5, 0xF5, 0xDF)),
+    ((0x2F, 0x78, 0x4A), (0xD5, 0xF5, 0xDF)),
+    ((0x2C, 0x45, 0x9C), (0xD6, 0xE0, 0xFF)),
+    ((0xA6, 0x5F, 0x21), (0xFF, 0xE7, 0xCB)),
+    ((0x63, 0x24, 0x9A), (0xEC, 0xD9, 0xFF)),
+    ((0x63, 0x24, 0x9A), (0xEC, 0xD9, 0xFF)),
 ];
+
+const NEUTRAL_HUE: usize = 5;
+/// A task with no colour of its own takes one of the original six from its id,
+/// so the colours added later never repaint old cards.
+const AUTO_HUES: usize = 6;
 
 thread_local! {
     static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -74,7 +101,21 @@ pub fn set_dark(on: bool) {
     DARK.with(|d| d.set(on));
 }
 
-fn palette() -> &'static [(Rgb, Rgb); 6] {
+thread_local! {
+    /// The window is not the key one: coloured cards' ink goes grey, as the grey
+    /// card's does.
+    static INACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn set_inactive(on: bool) {
+    INACTIVE.with(|i| i.set(on));
+}
+
+fn inactive() -> bool {
+    INACTIVE.with(|i| i.get())
+}
+
+fn palette() -> &'static [(Rgb, Rgb); 15] {
     if dark() { &HUES_DARK } else { &HUES }
 }
 
@@ -90,7 +131,7 @@ const GLYPHS: [&str; 6] = [
 
 /// Every icon a card can wear, for the picker: the six picked from the id
 /// first.
-pub const ICONS: [&str; 24] = [
+pub const ICONS: [&str; 48] = [
     "paperplane.fill",
     "flag.fill",
     "bubble.left.fill",
@@ -115,6 +156,30 @@ pub const ICONS: [&str; 24] = [
     "graduationcap.fill",
     "music.note",
     "gamecontroller.fill",
+    "car.fill",
+    "bus.fill",
+    "tram.fill",
+    "bicycle",
+    "fuelpump.fill",
+    "binoculars.fill",
+    "map.fill",
+    "figure.walk",
+    "figure.walk.motion",
+    "location.north.circle.fill",
+    "arrow.up.and.down.and.arrow.left.and.right",
+    "arrow.turn.up.right",
+    "arrow.uturn.right",
+    "waveform",
+    "applewatch",
+    "laptopcomputer",
+    "keyboard.fill",
+    "printer.fill",
+    "server.rack",
+    "display",
+    "headphones",
+    "ear.fill",
+    "hifispeaker.fill",
+    "airpodspro",
 ];
 
 /// How many colours a card can be.
@@ -143,21 +208,102 @@ pub fn set_look(id: TaskId, color: Option<u8>, icon: Option<&str>) {
     });
 }
 
+/// The icon a task chose (`None`: the one from its id).
+pub fn icon_of(id: TaskId) -> Option<&'static str> {
+    look(id).1
+}
+
 fn look(id: TaskId) -> Look {
     LOOKS.with(|l| l.borrow().get(&id).copied().unwrap_or_default())
 }
 
-/// A task's colour index: its own, or a stable one from its id.
+thread_local! {
+    /// Each task's first tag, from the snapshot.
+    static FIRST_TAGS: std::cell::RefCell<std::collections::HashMap<TaskId, String>> =
+        Default::default();
+    /// The setting: cards take the colour of their first tag.
+    static RECOLOR_BY_TAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Records the task's first tag (`None`: it has none).
+pub fn set_first_tag(id: TaskId, tag: Option<&str>) {
+    FIRST_TAGS.with(|t| {
+        let mut t = t.borrow_mut();
+        match tag {
+            Some(tag) => {
+                t.insert(id, tag.to_string());
+            }
+            None => {
+                t.remove(&id);
+            }
+        }
+    });
+}
+
+pub fn recolor_by_tag() -> bool {
+    RECOLOR_BY_TAG.with(|r| r.get())
+}
+
+pub fn set_recolor_by_tag(on: bool) {
+    RECOLOR_BY_TAG.with(|r| r.set(on));
+}
+
+thread_local! {
+    /// Colours picked for tags in the settings (name to palette index).
+    static TAG_COLORS: std::cell::RefCell<std::collections::HashMap<String, usize>> =
+        Default::default();
+}
+
+/// Sets the colours picked for tags; the rest keep the one from their name.
+pub fn set_tag_colors(map: std::collections::HashMap<String, usize>) {
+    TAG_COLORS.with(|t| *t.borrow_mut() = map);
+}
+
+/// A tag's colour: the one picked in the settings, else one from its name (the
+/// same name always gives the same one, never the grey).
+pub fn tag_hue(name: &str) -> usize {
+    if let Some(h) = TAG_COLORS.with(|t| t.borrow().get(name).copied()) {
+        return h % HUES.len();
+    }
+    auto_tag_hue(name)
+}
+
+/// The colour a tag has from its name alone.
+pub fn auto_tag_hue(name: &str) -> usize {
+    const TAG_HUES: [usize; 6] = [0, 1, 2, 3, 7, 10];
+    let h = name
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    TAG_HUES[(mix(h) % TAG_HUES.len() as u64) as usize]
+}
+
+/// A task's colour index: its first tag's when the setting is on, else its
+/// own, or a stable one from its id.
 pub fn hue_of(id: TaskId) -> usize {
+    if recolor_by_tag()
+        && let Some(hue) = FIRST_TAGS.with(|t| t.borrow().get(&id).map(|n| tag_hue(n)))
+    {
+        return hue;
+    }
     look(id)
         .0
-        .unwrap_or((fold(id) % HUES.len() as u64) as usize)
+        .unwrap_or((mix(fold(id)) % AUTO_HUES as u64) as usize)
 }
 
 pub fn glyph_of(id: TaskId) -> &'static str {
     look(id)
         .1
         .unwrap_or(GLYPHS[((fold(id) / 7) % GLYPHS.len() as u64) as usize])
+}
+
+/// Spreads every bit of `x` over the result (SplitMix64's finaliser): the low
+/// bits of a UUIDv7's tail are a counter, the same for ids made close together,
+/// so taken plainly they would give most new tasks the same few colours.
+fn mix(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
 }
 
 fn fold(id: TaskId) -> u64 {
@@ -181,15 +327,8 @@ pub fn fill(hue: usize) -> Retained<NSColor> {
     // Dense enough that text behind is only a soft patch under the light blur.
     // Over the system's glass the tint is lighter, so less of the frost shows
     // through as colour mud; over the plain blur it is denser.
-    let white = hue % HUES.len() == HUES.len() - 1;
-    // The grey card is denser than the colours: a pale, thin grey over other
-    // cards reads as a white halo round the card in front, not as a card.
-    let alpha = match (real_glass(), white) {
-        (true, true) => 0.75,
-        (true, false) => 0.45,
-        (false, true) => 0.85,
-        (false, false) => 0.55,
-    };
+    // The same for every card, the grey one too: only the hue differs.
+    let alpha = if real_glass() { 0.45 } else { 0.55 };
     let alpha: f64 = if dark() {
         (alpha + 0.2_f64).min(0.9)
     } else {
@@ -198,12 +337,60 @@ pub fn fill(hue: usize) -> Retained<NSColor> {
     rgb(palette()[hue % HUES.len()].0, alpha)
 }
 
-/// A card colour, solid: for the colour picker.
+/// Tints a card's backdrop (as made by [`card_blur`]) with the card's colour,
+/// when it is the system glass. The colour goes in solid: how strongly it shows
+/// is the glass's own call, so it follows the system's Liquid Glass setting
+/// (Clear or Tinted) and Reduce Transparency like the system's own glass. The
+/// neutral card has no tint at all: plain system glass.
+/// How much of the tint the glass takes: the tint colour's own alpha (a solid
+/// colour makes the card opaque). `YATT_TINT_ALPHA` tries other values.
+fn tint_alpha() -> f64 {
+    thread_local! {
+        static A: f64 = std::env::var("YATT_TINT_ALPHA")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(TINT_ALPHA_DEFAULT);
+    }
+    A.with(|a| *a)
+}
+
+pub fn tint_glass(view: &NSView, hue: usize) {
+    if let Some(glass) = view.downcast_ref::<NSGlassEffectView>() {
+        // Every card, the white one included, is tinted the same way: its palette
+        // colour at the one tint alpha (the white card's is a light grey), so all
+        // have the same density; how it shows is the glass's own call.
+        let colour = if hue % HUES.len() == NEUTRAL_HUE {
+            // The white card's tint: the reference's light grey in the light
+            // appearance, a matching mid grey in the dark (so it does not glow).
+            if dark() { NEUTRAL_TINT_DARK } else { NEUTRAL_TINT_LIGHT }
+        } else {
+            HUES[hue % HUES.len()].0
+        };
+        glass.setTintColor(Some(&rgb(colour, tint_alpha())));
+    }
+}
+
+/// A card colour as it stands on a picker or in text: the vivid one, the same in
+/// both appearances (so a swatch always shows the colour it picks, and the grey
+/// card's is a light grey, not the dark one of the deep dark-mode tints).
+/// A swatch's colour as 0..1 components.
+pub fn swatch_rgb(hue: usize) -> (f64, f64, f64) {
+    let (r, g, b) = HUES[hue % HUES.len()].0;
+    (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
+
 pub fn swatch(hue: usize) -> Retained<NSColor> {
+    rgb(HUES[hue % HUES.len()].0, 1.0)
+}
+
+/// The card tint's colour: the palette of the appearance (deep in the dark).
+pub fn deep_swatch(hue: usize) -> Retained<NSColor> {
     rgb(palette()[hue % HUES.len()].0, 1.0)
 }
 
 pub fn text(hue: usize) -> Retained<NSColor> {
+    // In an inactive window every card's ink is the grey card's.
+    let hue = if inactive() { NEUTRAL_HUE } else { hue };
     rgb(palette()[hue % HUES.len()].1, 1.0)
 }
 
@@ -211,10 +398,120 @@ pub fn text(hue: usize) -> Retained<NSColor> {
 pub fn column_color(i: usize) -> Retained<NSColor> {
     match i {
         0 => NSColor::systemGrayColor(),
-        // «В работе»: yellow, a shade deep enough for its text to read.
-        1 => NSColor::colorWithSRGBRed_green_blue_alpha(0.86, 0.62, 0.0, 1.0),
+        // «В работе» red, «На ревью» yellow.
+        1 => NSColor::systemRedColor(),
+        2 => NSColor::systemYellowColor(),
         _ => NSColor::systemGreenColor(),
     }
+}
+
+/// A tag's capsule colour as CSS, for the notes editor.
+pub fn tag_css(name: &str) -> String {
+    let (r, g, b) = tag_ink(name);
+    format!("{r},{g},{b}")
+}
+
+/// The editor's background in each appearance, worst case for the text on it: the
+/// darkest light one and the lightest dark one it shows over.
+const EDITOR_BG_LIGHT: Rgb = (0xE4, 0xE4, 0xE4);
+const EDITOR_BG_DARK: Rgb = (0x30, 0x30, 0x30);
+/// The least contrast tag text may have against its background.
+const TAG_CONTRAST: f64 = 4.5;
+
+
+// ---- the palette's tuning ----
+// The card colours are the table `HUES` above in plain hex (swatches, tag dots and
+// the glass tint are all its first column); this is how much of the tint the glass
+// takes (`YATT_TINT_ALPHA` tries other values).
+const TINT_ALPHA_DEFAULT: f64 = 1.0;
+/// The white card's glass tint in each appearance (its swatch stays as in `HUES`).
+const NEUTRAL_TINT_LIGHT: Rgb = (0xF2, 0xF2, 0xF4);
+const NEUTRAL_TINT_DARK: Rgb = (0x5A, 0x5A, 0x60);
+
+fn luminance((r, g, b): Rgb) -> f64 {
+    let lin = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/// WCAG contrast ratio of two colours.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn to_hsl((r, g, b): Rgb) -> (f64, f64, f64) {
+    let (r, g, b) = (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    if (mx - mn).abs() < 1e-9 {
+        return (0.0, 0.0, l);
+    }
+    let d = mx - mn;
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, s, l)
+}
+
+fn from_hsl(h: f64, s: f64, l: f64) -> Rgb {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0).floor() as i32 % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let q = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    (q(r), q(g), q(b))
+}
+
+/// A swatch as tag text on the editor's background: the same hue, its lightness
+/// moved (darker in the light appearance, lighter in the dark) until the contrast
+/// reaches [`TAG_CONTRAST`]. Bright swatches stay as they are where they already do.
+pub fn tag_text_rgb(swatch: Rgb, dark: bool) -> Rgb {
+    let bg = if dark { EDITOR_BG_DARK } else { EDITOR_BG_LIGHT };
+    if contrast(swatch, bg) >= TAG_CONTRAST {
+        return swatch;
+    }
+    let (h, s, mut l) = to_hsl(swatch);
+    let step = if dark { 0.01 } else { -0.01 };
+    let mut out = swatch;
+    for _ in 0..100 {
+        l = (l + step).clamp(0.0, 1.0);
+        out = from_hsl(h, s, l);
+        if contrast(out, bg) >= TAG_CONTRAST {
+            break;
+        }
+    }
+    out
+}
+
+/// A tag's text colour in the current appearance.
+pub fn tag_ink(name: &str) -> Rgb {
+    tag_text_rgb(HUES[tag_hue(name) % HUES.len()].0, dark())
+}
+
+/// A tag's text colour as an NSColor.
+pub fn tag_ink_color(name: &str) -> Retained<NSColor> {
+    rgb(tag_ink(name), 1.0)
+}
+
+/// The notes editor's ink on the window's own background: near-black in light,
+/// near-white in dark, so the text reads at full contrast.
+pub fn editor_ink_css() -> String {
+    if dark() { "#f5f5f7" } else { "#1d1d1f" }.to_string()
 }
 
 /// The card's text colour as CSS, for the notes editor.
@@ -230,28 +527,24 @@ pub fn text_css(hue: usize) -> String {
 /// a system within-window blur where those are missing.
 pub fn card_blur(mtm: MainThreadMarker) -> Retained<NSView> {
     if real_glass() {
+        // The system's Liquid Glass as it is: its own edge, highlight and
+        // shadow, coloured only through its tint. Nothing of ours over or under it.
         let glass = NSGlassEffectView::new(mtm);
         glass.setCornerRadius(CARD_RADIUS);
-        // The public style with the least frost.
-        glass.setStyle(NSGlassEffectViewStyle::Clear);
+        let style = match std::env::var("YATT_GLASS_STYLE").as_deref() {
+            Ok("clear") => NSGlassEffectViewStyle::Clear,
+            _ => NSGlassEffectViewStyle::Regular,
+        };
+        glass.setStyle(style);
         tune_glass(&glass);
-        // The glass has no saturation of its own: under it, a backdrop that only
-        // saturates (no blur), so it shows the same 1.2 boost as the plain path.
-        let holder = FlippedView::new(mtm, NSRect::ZERO);
-        let fill = NSAutoresizingMaskOptions::ViewWidthSizable
-            | NSAutoresizingMaskOptions::ViewHeightSizable;
-        if let Some(layer) = backdrop_layer(0.0) {
-            round(&layer, CARD_RADIUS);
-            layer.setMasksToBounds(true);
-            let saturate = FlippedView::new(mtm, NSRect::ZERO);
-            saturate.setLayer(Some(&layer));
-            saturate.setWantsLayer(true);
-            saturate.setAutoresizingMask(fill);
-            holder.addSubview(&saturate);
+        if std::env::var_os("YATT_DUMP").is_some() {
+            eprintln!("card_blur: NSGlassEffectView path");
+            dump_tree(&glass, 0);
         }
-        glass.setAutoresizingMask(fill);
-        holder.addSubview(&glass);
-        return Retained::into_super(holder);
+        return Retained::into_super(glass);
+    }
+    if std::env::var_os("YATT_DUMP").is_some() {
+        eprintln!("card_blur: fallback path (no NSGlassEffectView)");
     }
     if let Some(layer) = backdrop_layer(CARD_BLUR) {
         round(&layer, CARD_RADIUS);
@@ -275,15 +568,90 @@ pub fn card_blur(mtm: MainThreadMarker) -> Retained<NSView> {
 }
 
 /// The cards' backdrop: a plain backdrop blur of exactly [`CARD_BLUR`] points
-/// with the saturation boost, the lightest frost there is. `YATT_GLASS=1` puts
-/// the system's Liquid Glass (`NSGlassEffectView`) there instead, where the
-/// system has it; it has no blur radius to turn down, so it stays an option.
+/// with the saturation boost, the lightest frost there is. The system's Liquid Glass
+/// (`NSGlassEffectView`) is used where the system has it; `YATT_GLASS=0` falls
+/// back to the plain backdrop blur.
 pub fn real_glass() -> bool {
     thread_local! {
-        static ON: bool = std::env::var_os("YATT_GLASS").is_some_and(|v| v != "0")
+        static ON: bool = std::env::var_os("YATT_GLASS").is_none_or(|v| v != "0")
             && AnyClass::get(c"NSGlassEffectView").is_some();
     }
     ON.with(|on| *on)
+}
+
+/// Debug: prints a view's subview and layer classes (`YATT_DUMP=1`).
+pub fn dump_tree(view: &NSView, depth: usize) {
+    let pad = "  ".repeat(depth);
+    eprintln!(
+        "{pad}view {} hidden={} alpha={:.2}",
+        view.class().name().to_string_lossy(),
+        view.isHidden(),
+        view.alphaValue()
+    );
+    if let Some(layer) = view.layer() {
+        let bg = layer
+            .backgroundColor()
+            .map(|c| objc2_core_graphics::CGColor::alpha(Some(&c)))
+            .unwrap_or(0.0);
+        eprintln!(
+            "{pad}  layer {} opacity={:.2} bg_alpha={:.2} contents={} filters={} sublayers={}",
+            layer.class().name().to_string_lossy(),
+            layer.opacity(),
+            bg,
+            unsafe { layer.contents() }.is_some(),
+            layer.filters().map_or(0, |f| f.count()),
+            unsafe { layer.sublayers() }.map_or(0, |l| l.count()),
+        );
+    }
+    for sub in view.subviews().iter() {
+        dump_tree(&sub, depth + 1);
+    }
+}
+
+/// Gives every rounded layer under `layer` (the system glass draws its shape,
+/// rim and highlight in layers of its own, made lazily on first display) the
+/// continuous corner curve of system controls instead of a circular arc.
+/// Returns how many rounded layers it found.
+pub fn continuous_layers(layer: &CALayer) -> usize {
+    let mut n = 0;
+    if layer.cornerRadius() > 0.0 {
+        layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+        n += 1;
+    }
+    if let Some(mask) = layer.mask() {
+        n += continuous_layers(&mask);
+    }
+    if let Some(subs) = unsafe { layer.sublayers() } {
+        for sub in subs.iter() {
+            n += continuous_layers(&sub);
+        }
+    }
+    n
+}
+
+/// Debug: prints a layer tree with each layer's corners (`YATT_DUMP=1`).
+pub fn dump_layers(layer: &CALayer, depth: usize) {
+    let pad = "  ".repeat(depth);
+    let b = layer.bounds();
+    eprintln!(
+        "{pad}{} {:.0}x{:.0} radius={:.1} curve={} mask={} filters={}",
+        layer.class().name().to_string_lossy(),
+        b.size.width,
+        b.size.height,
+        layer.cornerRadius(),
+        layer.cornerCurve(),
+        layer.mask().is_some(),
+        layer.filters().map_or(0, |f| f.count()),
+    );
+    if let Some(mask) = layer.mask() {
+        eprintln!("{pad} mask:");
+        dump_layers(&mask, depth + 1);
+    }
+    if let Some(subs) = unsafe { layer.sublayers() } {
+        for sub in subs.iter() {
+            dump_layers(&sub, depth + 1);
+        }
+    }
 }
 
 /// `NSGlassEffectView` has no public blur radius. What it exposes beyond `style`
@@ -474,11 +842,13 @@ impl Edges {
         let lift = FlippedView::new(mtm, NSRect::ZERO);
         lift.setLayer(Some(&lift_layer));
         lift.setWantsLayer(true);
-        with_edge_images(|outer, inner| Self {
+        // The system glass draws its own white edge; the thin dark outline
+        // it lacks is the outer layer here. No inner glow of our own.
+        with_edge_images(|outer, _| Self {
             lift: Retained::into_super(lift),
             lift_layer,
-            outer: layer_view(outer, EDGE_PAD),
-            inner: layer_view(inner, 0.0),
+            outer: layer_view(if real_glass() { None } else { outer }, EDGE_PAD),
+            inner: layer_view(None, 0.0),
             ring: Retained::into_super(ring),
             ring_layer,
         })
@@ -486,12 +856,7 @@ impl Edges {
 
     /// The inner edge for the current appearance.
     pub fn restyle(&self) {
-        with_edge_images(|_, inner| {
-            if let (Some(layer), Some(image)) = (self.inner.layer(), inner) {
-                let image: &AnyObject = unsafe { &*(image as *const CGImage).cast::<AnyObject>() };
-                unsafe { layer.setContents(Some(image)) };
-            }
-        });
+        // Nothing to redraw: the inner edge is the system glass's own.
     }
 
     /// Fits both layers to a `w` × `h` card at the origin of its view.
@@ -689,9 +1054,9 @@ fn edge_layer(image: Option<&CGImage>, inset: f64) -> Retained<CALayer> {
 /// The outline: black at 50%, blurred 1 pt.
 const OUTLINE_ALPHA: f64 = 0.5;
 const OUTLINE_BLUR: f64 = 1.0;
-/// The inner edge: a soft white glow, 51% at the edge, fading out on an ease-out
+/// The inner edge: a soft white glow, 61% at the edge, fading out on an ease-out
 /// curve over 3.75 pt, drawn as stacked strokes.
-const INSET_ALPHA: f64 = 0.51;
+const INSET_ALPHA: f64 = 0.61;
 /// On a dark card the white edge is fainter, or it reads as a frame.
 const INSET_ALPHA_DARK: f64 = 0.2;
 const INSET_DEPTH: f64 = 3.75;
@@ -725,6 +1090,9 @@ pub fn set_blur_corners(view: &NSView, scale: f64) {
     let r = CARD_RADIUS * scale;
     if let Some(glass) = view.downcast_ref::<NSGlassEffectView>() {
         glass.setCornerRadius(r);
+        if let Some(layer) = glass.layer() {
+            continuous_layers(&layer);
+        }
     } else if let Some(layer) = view.layer() {
         layer.setCornerRadius(r);
     }
@@ -744,20 +1112,26 @@ pub fn glyph_image(symbol: &str, hue: usize) -> Option<Retained<CGImage>> {
     CACHE.with(|cache| {
         cache
             .borrow_mut()
-            .entry((symbol.to_string(), hue, dark()))
+            .entry((symbol.to_string(), if inactive() { NEUTRAL_HUE } else { hue }, dark()))
             .or_insert_with(|| {
                 let ink = text(hue).colorWithAlphaComponent(0.8);
                 let base = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                     &NSString::from_str(symbol),
                     None,
-                )?;
+                )
+                .or_else(|| {
+                    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                        ns_string!("questionmark.circle"),
+                        None,
+                    )
+                })?;
                 let config = NSImageSymbolConfiguration::configurationWithPaletteColors(
                     &NSArray::from_retained_slice(&[ink]),
                 );
                 let tinted = base.imageWithSymbolConfiguration(&config)?;
                 let size = tinted.size();
-                // Fit the symbol into 16 pt, at 2 px per point.
-                let k = 16.0 / size.width.max(size.height).max(1.0);
+                // Fit the symbol into 22 pt, at 2 px per point.
+                let k = 22.0 / size.width.max(size.height).max(1.0);
                 let mut rect = NSRect::new(
                     NSPoint::ZERO,
                     NSSize::new(size.width * k * EDGE_SCALE, size.height * k * EDGE_SCALE),
@@ -790,6 +1164,16 @@ pub fn set_tracked(label: &NSTextField, text: &str, kern: f64) {
     if label.stringValue().to_string() == text {
         return;
     }
+    set_tracked_value(label, text, kern);
+}
+
+/// Reapplies a tracked label's attributes after its font or colour changes.
+pub fn refresh_tracked(label: &NSTextField, kern: f64) {
+    let text = label.stringValue().to_string();
+    set_tracked_value(label, &text, kern);
+}
+
+fn set_tracked_value(label: &NSTextField, text: &str, kern: f64) {
     let style = NSMutableParagraphStyle::new();
     style.setLineBreakMode(label.lineBreakMode());
     style.setAlignment(label.alignment());
@@ -862,6 +1246,91 @@ pub fn glass(mtm: MainThreadMarker, radius: f64) -> (Retained<NSView>, Retained<
 mod tests {
     use super::*;
 
+    #[test]
+    fn tag_text_reaches_its_contrast_in_both_appearances() {
+        for (i, (swatch, _)) in HUES.iter().enumerate() {
+            for dark in [false, true] {
+                let bg = if dark { EDITOR_BG_DARK } else { EDITOR_BG_LIGHT };
+                let ink = tag_text_rgb(*swatch, dark);
+                let c = super::contrast(ink, bg);
+                eprintln!("hue {i} {} swatch {:?} -> {:?} contrast {c:.2}", if dark { "dark " } else { "light" }, swatch, ink);
+                assert!(c >= TAG_CONTRAST - 0.05, "hue {i} dark={dark}: {c}");
+            }
+        }
+    }
+
+    /// The light palette as it was before the dark appearance came in.
+    const LIGHT_BEFORE_DARK: [(Rgb, Rgb); 6] = [
+        ((0x6E, 0xA4, 0xFF), (0x1C, 0x33, 0x70)),
+        ((0xFF, 0x7E, 0x9E), (0x6E, 0x1A, 0x30)),
+        ((0xC0, 0x84, 0xFF), (0x42, 0x16, 0x6E)),
+        ((0xE2, 0xF2, 0x5C), (0x4A, 0x52, 0x10)),
+        ((0x6C, 0xCF, 0xB2), (0x14, 0x52, 0x42)),
+        ((0xF2, 0xF2, 0xF5), (0x2E, 0x2E, 0x34)),
+    ];
+
+    #[test]
+    fn the_light_palette_is_the_one_from_before_dark() {
+        // The colours themselves have since been made vivid (the reference's hues);
+        // the inks and the white card are as they were.
+        assert_eq!(HUES[5], LIGHT_BEFORE_DARK[5]);
+        for i in 0..6 {
+            assert_eq!(HUES[i].1, LIGHT_BEFORE_DARK[i].1);
+        }
+        // Tasks with no colour of their own keep the hue they always had.
+        // Ids made one after another spread evenly over those six.
+        let mut seen = [0; 6];
+        for _ in 0..600 {
+            seen[hue_of(TaskId::new())] += 1;
+        }
+        assert!(seen.iter().all(|&n| (60..=140).contains(&n)), "{seen:?}");
+    }
+
+    /// WCAG contrast of `ink` over the card's tint on its board.
+    fn contrast(ink: Rgb, tint: Rgb, alpha: f64, board: Rgb) -> f64 {
+        let lin = |c: f64| {
+            let c = c / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let lum = |(r, g, b): (f64, f64, f64)| 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+        let over = |f: u8, b: u8| f as f64 * alpha + b as f64 * (1.0 - alpha);
+        let card = (
+            over(tint.0, board.0),
+            over(tint.1, board.1),
+            over(tint.2, board.2),
+        );
+        let text = (ink.0 as f64, ink.1 as f64, ink.2 as f64);
+        let (a, b) = (lum(card), lum(text));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn card_text_reads_on_its_tint_in_both_appearances() {
+        for dark in [false, true] {
+            set_dark(dark);
+            // The window's background in each appearance.
+            let board = if dark {
+                (0x1E, 0x1E, 0x1E)
+            } else {
+                (0xFF, 0xFF, 0xFF)
+            };
+            for hue in 0..HUE_COUNT {
+                let (tint, ink) = palette()[hue];
+                let alpha = fill(hue).alphaComponent();
+                let c = contrast(ink, tint, alpha, board);
+                assert!(c >= 4.5, "hue {hue}, dark {dark}: contrast {c:.2}");
+                // Dark ink in light, pale ink in dark: never the other way round.
+                let sum = ink.0 as u32 + ink.1 as u32 + ink.2 as u32;
+                assert_eq!(sum > 3 * 128, dark, "hue {hue}, dark {dark}: ink {ink:?}");
+            }
+        }
+        set_dark(false);
+    }
+
     /// Renders a card's plain layers (tint, then the inner edge; no backdrop) into
     /// a bitmap at 2 px per point and returns its BGRA pixels and row length.
     fn render_card(tint: (f64, f64, f64)) -> (Vec<u8>, usize) {
@@ -878,7 +1347,7 @@ mod tests {
         face.setFrame(root.bounds());
         face.setBackgroundColor(Some(&CGColor::new_srgb(tint.0, tint.1, tint.2, 1.0)));
         round(&face, CARD_RADIUS * scale);
-        let inner = with_edge_images(|_, inner| edge_layer(inner, 0.0));
+        let inner = edge_layer(None, 0.0);
         inner.setContentsScale(EDGE_SCALE / scale);
         inner.setFrame(root.bounds());
         root.addSublayer(&face);
@@ -931,11 +1400,11 @@ mod tests {
             at(2.0),
             at(3.0)
         );
-        // Right inside the edge about a third of the way to white (the glow is
-        // 42% white there), fading softly, gone by about 4 pt.
+        // Right inside the edge over half the way to white in light (the glow
+        // is about half white there), fading softly, gone by about 4 pt.
         let white = 3 * 255;
         assert!(
-            (at(0.25) - centre) * 100 > 30 * (white - centre),
+            (at(0.25) - centre) * 100 > 50 * (white - centre),
             "edge {} vs centre {centre}",
             at(0.25)
         );
@@ -950,6 +1419,8 @@ mod tests {
             "4.5 pt {} vs centre {centre}",
             at(4.5)
         );
+        // Dark keeps its fainter edge.
+        const { assert!(INSET_ALPHA_DARK < INSET_ALPHA - 0.3) };
     }
 
     #[test]
@@ -1026,7 +1497,8 @@ mod tests {
         };
         let ring = selection_ring_layer();
         ring.setFrame(around(RING_GAP + RING_WIDTH));
-        let (outer, inner) = with_edge_images(|o, i| (edge_layer(o, EDGE_PAD), edge_layer(i, 0.0)));
+        let (outer, inner) =
+            with_edge_images(|o, _| (edge_layer(o, EDGE_PAD), edge_layer(None, 0.0)));
         outer.setFrame(around(EDGE_PAD));
         inner.setFrame(card);
         let face = CALayer::new();

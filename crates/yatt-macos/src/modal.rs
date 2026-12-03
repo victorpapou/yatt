@@ -1,257 +1,94 @@
-//! The task modal. A click on a card morphs it into a fixed-size panel over a
-//! dimmed board: title, stats, the markdown notes editor and the latest time
-//! entries. Closing morphs it back into the card.
-//!
-//! Seamless: the panel starts as the card itself, on the same frame and angle, in
-//! the same material and colour, showing the card's own text, and swaps places with
-//! the card in one frame. Its frame and rotation ride one spring
-//! ([`physics::MORPH`]); only once it has settled does the card's text hand over to
-//! the panel's controls. Closing runs the same backwards and hands back to the card
-//! when the panel lies exactly on it.
+//! The task inspector: the open task in a native inspector pane on the right of
+//! the board (a split-view item, as in Calendar or Finder), so the board stays in
+//! view and clickable. Title and stats under a header in the card's colour, the
+//! markdown notes editor and the latest time entries. Opening and closing is the
+//! split item's own collapse animation; the content fades with it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ptr::NonNull;
 use std::rc::Rc;
-
-use block2::RcBlock;
 
 use objc2::rc::{Retained, Weak as ObjcWeak};
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSButton, NSColor, NSFont, NSFontWeightMedium,
-    NSFontWeightRegular, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSPasteboard, NSPasteboardTypeString, NSTextField, NSView,
+    NSButton, NSColor, NSFont, NSFontWeightMedium, NSFontWeightRegular,
+    NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboard,
+    NSPasteboardTypeString, NSTextField, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string};
-use objc2_quartz_core::{CACornerMask, CACurrentMediaTime};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use yatt_core::{Status, TaskId};
 
-use crate::board::{Face, card_face, set_meta, set_title, time_text};
-use crate::classes::{ActionTarget, Fill, FillView, FlippedView};
-use crate::editor::{EditorMsg, NotesEditor};
+use crate::classes::{ActionTarget, Fill, FillView, FlippedView, PanelView};
+use crate::editor::EditorMsg;
+use crate::notes::AnyEditor;
 use crate::model::{CardSnap, UiEvent, format_duration};
-use crate::motion;
-use crate::physics::{self, Body};
 use crate::picker::{Current, Picker};
 use crate::style;
-use crate::window::{Sink, animate};
+use crate::window::Sink;
 
-/// The card's parts that change as it opens into the panel.
-struct Parts {
-    content: Retained<FlippedView>,
-    card_box: Retained<FlippedView>,
-    face: Retained<FillView>,
-    sheet: Retained<FillView>,
-}
-
-/// How open the panel looks at `openness` (0 = the card, 1 = the panel), for a
-/// panel `size` big. It is the card all the way: its coloured face stays on top
-/// and eases from the card's height to the header's, and below it the same card
-/// shows its white body, growing downward as the card grows (none of it at card
-/// size). The title, the editor and the rest stay put at the card's top left and
-/// show as it grows round them; the card's own text gives way over the first
-/// half, the panel's controls come in over the second, so nothing pops.
-fn blend(parts: &Parts, openness: f64, size: NSSize) {
-    let ease = |a: f64, b: f64| {
-        let t = ((openness - a) / (b - a)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    parts.card_box.setAlphaValue(1.0 - ease(0.15, 0.55));
-    parts.content.setAlphaValue(ease(0.45, 0.95));
-    let (w, h) = (size.width.max(1.0), size.height.max(1.0));
-    let head = (style::CARD_H + (HEADER_H - style::CARD_H) * ease(0.1, 0.7)).min(h);
-    motion::quietly(|| {
-        parts
-            .face
-            .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w, head)));
-        parts.sheet.setFrame(NSRect::new(
-            NSPoint::new(0.0, head),
-            NSSize::new(w, h - head),
-        ));
-        // The face rounds only its top corners once the body shows under it.
-        if let Some(layer) = parts.face.layer() {
-            layer.setMaskedCorners(if h - head > 0.5 {
-                CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner
-            } else {
-                CACornerMask::LayerMinXMinYCorner
-                    | CACornerMask::LayerMaxXMinYCorner
-                    | CACornerMask::LayerMinXMaxYCorner
-                    | CACornerMask::LayerMaxXMaxYCorner
-            });
-        }
-    });
-}
-
-/// The panel's header: title and stats, in the card's colour.
-const HEADER_H: f64 = 80.0;
+/// The time entries' line at the bottom.
+const FOOTER_H: f64 = 52.0;
+const PANEL_PAD: f64 = 20.0;
 
 pub struct Modal {
-    pub dim: Retained<FillView>,
-    pub panel: Retained<FillView>,
-    /// The card's material, so the panel is the card grown big: blur and tint.
-    face: Retained<FillView>,
-    /// White over the card's tint below the header, once the panel stands open:
-    /// only the header keeps the card's colour.
-    sheet: Retained<FillView>,
-    /// The card's own text, shown while the panel is (becoming) the card.
-    card_box: Retained<FlippedView>,
-    card: RefCell<Option<Face>>,
-    /// The panel's controls, shown once it has settled open.
-    content: Retained<FlippedView>,
+    /// The inspector's content view.
+    pub panel: Retained<PanelView>,
+    material: Retained<objc2_app_kit::NSVisualEffectView>,
     title: Retained<NSTextField>,
+    /// Covers the header; a click on it starts editing the title.
+    rename: Retained<NSButton>,
     stats: Retained<NSTextField>,
+    /// The subtasks the checklist lines of the notes make, as last sent.
+    subs_known: Rc<RefCell<HashMap<TaskId, Vec<(String, bool)>>>>,
+    /// The tags the #tags of the notes make, as last sent.
+    tags_known: Rc<RefCell<HashMap<TaskId, Vec<String>>>>,
+    /// The tag colours last given to the editor.
+    colors_sent: RefCell<String>,
+    /// The tags, as capsules; Enter or a comma adds one.
+    tags: Rc<crate::tags::Tags>,
     rules: [Retained<FillView>; 2],
-    editor: NotesEditor,
+    editor: AnyEditor,
+    editor_clip: Retained<FlippedView>,
     /// The time entries' one line, and every entry, as written.
     times: Retained<NSButton>,
     all_entries: Rc<RefCell<Vec<String>>>,
+    /// The open task's time log, for the time editor.
+    log: Rc<RefCell<(Option<TaskId>, Vec<crate::model::LogEntry>)>>,
+    time_editor: Rc<crate::timeedit::TimeEditor>,
     look: Retained<NSButton>,
     picker: Rc<Picker>,
-    /// The card's own edge round the panel (outline and inner glow).
-    edges: style::Edges,
+    /// The open task's colour.
+    hue: Cell<usize>,
+    /// The height of the titlebar with the toolbar: where the header starts.
+    top: Cell<f64>,
     /// The task on screen, shared with the callbacks.
     open: Rc<Cell<Option<TaskId>>>,
     /// Last title known to match the store, to tell edits from echoes.
     title_known: Rc<RefCell<String>>,
+    sink: Sink,
     /// Notes known to match the store, per task: a late flush from the editor may
     /// belong to a task that is no longer open.
     notes_known: Rc<RefCell<HashMap<TaskId, String>>>,
     /// The editor's keys for the tasks it has shown.
     keys: Rc<RefCell<HashMap<String, TaskId>>>,
-    morph: Rc<Morph>,
     _retained: Vec<Retained<AnyObject>>,
 }
 
-/// Springs the panel's frame towards a target rect: origin (with the rotation, so a
-/// card in a fan unturns as it grows and turns back as it lands) and size each
-/// ride a body.
-/// Told how far along a morph is (0 to 1) and the panel's frame, unturned.
-type ProgressFn = Box<dyn Fn(f64, NSRect)>;
-
-struct Morph {
-    panel: Retained<FillView>,
-    origin: Cell<Body>,
-    size: Cell<Body>,
-    timer: RefCell<Option<Retained<NSTimer>>>,
-    last_tick: Cell<f64>,
-    done: RefCell<Option<Box<dyn Fn()>>>,
-    /// Told each frame how far along the current morph is, 0 at its start and 1
-    /// at its end, measured on the width.
-    on_progress: RefCell<Option<ProgressFn>>,
-    from_w: Cell<f64>,
-    to_w: Cell<f64>,
-}
-
-impl Morph {
-    fn jump(&self, r: NSRect, deg: f64) {
-        let mut o = Body::at(r.origin.x, r.origin.y);
-        o.r = deg;
-        o.tr = deg;
-        let mut s = Body::at(r.size.width, r.size.height);
-        o.spring = physics::MORPH;
-        s.spring = physics::MORPH;
-        // The panel eases to its angle; only cards hang and swing.
-        o.swings = false;
-        s.swings = false;
-        self.origin.set(o);
-        self.size.set(s);
-        self.place(o, s);
-    }
-
-    fn place(&self, o: Body, s: Body) {
-        self.panel.setFrameCenterRotation(0.0);
-        self.panel.setFrame(NSRect::new(
-            NSPoint::new(o.x, o.y),
-            NSSize::new(s.x.max(1.0), s.y.max(1.0)),
-        ));
-        self.panel.setFrameCenterRotation(o.r);
-    }
-
-    /// Springs to `r`, then runs `done` (dropping any earlier one unrun).
-    fn to(self: &Rc<Self>, r: NSRect, deg: f64, done: Option<Box<dyn Fn()>>) {
-        let (mut o, mut s) = (self.origin.get(), self.size.get());
-        // Growing: a little jelly; shrinking back: lighter.
-        let spring = if r.size.width >= s.x {
-            physics::MORPH
-        } else {
-            physics::MORPH_BACK
-        };
-        o.spring = spring;
-        s.spring = spring;
-        self.from_w.set(s.x);
-        self.to_w.set(r.size.width);
-        o.target(r.origin.x, r.origin.y, deg);
-        s.target(r.size.width, r.size.height, 0.0);
-        self.origin.set(o);
-        self.size.set(s);
-        *self.done.borrow_mut() = done;
-        if motion::reduce_motion() {
-            self.jump(r, deg);
-            if let Some(f) = self.on_progress.borrow().as_ref() {
-                f(1.0, r);
-            }
-            self.finish();
-            return;
-        }
-        if self.timer.borrow().is_some() {
-            return;
-        }
-        self.last_tick.set(CACurrentMediaTime());
-        let weak = Rc::downgrade(self);
-        let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
-            if let Some(m) = weak.upgrade() {
-                m.tick();
-            }
-        });
-        let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 120.0, true, &block)
-        };
-        *self.timer.borrow_mut() = Some(timer);
-    }
-
-    fn tick(&self) {
-        let now = CACurrentMediaTime();
-        let dt = (now - self.last_tick.replace(now)).clamp(0.0, 1.0 / 30.0);
-        let (mut o, mut s) = (self.origin.get(), self.size.get());
-        o.step(dt);
-        s.step(dt);
-        let rest = o.at_rest() && s.at_rest();
-        if rest {
-            o.settle();
-            s.settle();
-        }
-        self.origin.set(o);
-        self.size.set(s);
-        self.place(o, s);
-        if let Some(f) = self.on_progress.borrow().as_ref() {
-            let span = self.to_w.get() - self.from_w.get();
-            let p = if span.abs() < 1.0 {
-                1.0
-            } else {
-                ((s.x - self.from_w.get()) / span).clamp(0.0, 1.0)
-            };
-            let frame = NSRect::new(NSPoint::new(o.x, o.y), NSSize::new(s.x, s.y));
-            f(if rest { 1.0 } else { p }, frame);
-        }
-        if rest {
-            if let Some(t) = self.timer.borrow_mut().take() {
-                t.invalidate();
-            }
-            self.finish();
-        }
-    }
-
-    fn finish(&self) {
-        let done = self.done.borrow_mut().take();
-        if let Some(f) = done {
-            f();
-        }
-    }
-}
-
 impl Modal {
+    /// Development aid: the time editor with a sample log, as a PNG.
+    pub fn debug_time_editor(&self, path: &str) -> bool {
+        let now = 1_800_000_000_000_i64;
+        let log: Vec<crate::model::LogEntry> = (0..4)
+            .map(|i| crate::model::LogEntry {
+                id: format!("e{i}"),
+                start_ms: now - (i + 1) * 5_400_000,
+                end_ms: Some(now - (i + 1) * 5_400_000 + (i + 1) * 900_000),
+            })
+            .collect();
+        self.time_editor.debug_png(yatt_core::TaskId::new(), &log, path)
+    }
+
     pub fn new(mtm: MainThreadMarker, sink: &Sink) -> Self {
         let open: Rc<Cell<Option<TaskId>>> = Rc::new(Cell::new(None));
         let title_known = Rc::new(RefCell::new(String::new()));
@@ -259,65 +96,25 @@ impl Modal {
         let keys: Rc<RefCell<HashMap<String, TaskId>>> = Rc::default();
         let mut retained: Vec<Retained<AnyObject>> = Vec::new();
 
-        let dim = FillView::new(mtm, Fill::Dim);
-        dim.setHidden(true);
-        {
-            let (sink, open) = (sink.clone(), open.clone());
-            *dim.ivars().on_click.borrow_mut() = Some(Box::new(move || {
-                if let Some(id) = open.get() {
-                    sink(UiEvent::ToggleExpand(id));
-                }
-            }));
-        }
-
-        let panel = FillView::new(mtm, Fill::Panel);
-        panel.setHidden(true);
-        // Clicks on the panel stay on it instead of reaching the backdrop.
-        *panel.ivars().on_click.borrow_mut() = Some(Box::new(|| {}));
-        let fill_mask = objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable;
-        let glass = style::card_blur(mtm);
-        let face = FillView::new(
-            mtm,
-            Fill::Card {
-                hue: 0,
-                tracking: false,
-                selected: false,
-            },
+        let panel = PanelView::new(mtm);
+        // The system's own material behind the pane, as an inspector has it.
+        let material = objc2_app_kit::NSVisualEffectView::new(mtm);
+        material.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
+        material.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
+        material.setState(objc2_app_kit::NSVisualEffectState::FollowsWindowActiveState);
+        material.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        let content = FlippedView::new(mtm, NSRect::ZERO);
-        content.setWantsLayer(true);
-        if let Some(layer) = content.layer() {
-            layer.setMasksToBounds(true);
-            style::round(&layer, style::CARD_RADIUS);
-        }
-        // The card's own edge, so the panel is the card grown big.
-        let edges = style::Edges::new(mtm);
-        let size = panel.frame().size;
-        edges.follow(size.width, size.height);
-        panel.addSubview(&edges.outer);
-        glass.setAutoresizingMask(fill_mask);
-        panel.addSubview(&glass);
-        // The card's coloured face on top and its white body below; `blend`
-        // sizes both as the card opens.
-        let sheet = FillView::new(mtm, Fill::Sheet);
-        panel.addSubview(&sheet);
-        panel.addSubview(&face);
-        panel.addSubview(&edges.inner);
-        content.setAutoresizingMask(fill_mask);
-        panel.addSubview(&content);
-        // Pinned to the top-left at card size: when the panel is card-sized it
-        // lies exactly where the card's own text does.
-        let card_box = FlippedView::new(
-            mtm,
-            NSRect::new(NSPoint::ZERO, NSSize::new(style::CARD_W, style::CARD_H)),
-        );
-        panel.addSubview(&card_box);
-
+        panel.addSubview(&material);
+        let content = &panel;
         let title = NSTextField::textFieldWithString(ns_string!(""), mtm);
         title.setFont(Some(&NSFont::systemFontOfSize_weight(20.0, unsafe {
             NSFontWeightMedium
         })));
+        // `textFieldWithString` makes a read-only label; the title must be typed into.
+        title.setEditable(true);
+        title.setSelectable(true);
         title.setBordered(false);
         title.setBezeled(false);
         title.setDrawsBackground(false);
@@ -334,6 +131,7 @@ impl Modal {
                     return;
                 };
                 let text = field.stringValue().to_string().trim().to_string();
+                crate::eventlog::log(format!("title action: {text:?} known {:?}", known.borrow()));
                 if !text.is_empty() && text != *known.borrow() {
                     *known.borrow_mut() = text.clone();
                     sink(UiEvent::Rename(id, text));
@@ -348,10 +146,15 @@ impl Modal {
 
         let stats = small_label(mtm);
 
+        let subs_known: Rc<RefCell<HashMap<TaskId, Vec<(String, bool)>>>> = Rc::default();
+        let tags_known: Rc<RefCell<HashMap<TaskId, Vec<String>>>> = Rc::default();
+        let tags = crate::tags::Tags::new(mtm);
+
         let editor = {
             let (sink, open, known) = (sink.clone(), open.clone(), notes_known.clone());
-            let keys = keys.clone();
-            NotesEditor::new(mtm, move |msg| match msg {
+            let (keys, subs_known, tags_known) =
+                (keys.clone(), subs_known.clone(), tags_known.clone());
+            AnyEditor::new(mtm, move |msg| match msg {
                 EditorMsg::Notes { key, md } => {
                     // Filed under the task the notes were typed into, open or not.
                     let Some(id) = keys.borrow().get(&key).copied() else {
@@ -359,7 +162,21 @@ impl Modal {
                     };
                     if known.borrow().get(&id) != Some(&md) {
                         known.borrow_mut().insert(id, md.clone());
-                        sink(UiEvent::SetNotes(id, md));
+                        // The notes first: a render between the events below must
+                        // not see the old text and reload the editor under the caret.
+                        sink(UiEvent::SetNotes(id, md.clone()));
+                        // The checklist lines are the task's subtasks.
+                        let list = checklist(&md);
+                        if subs_known.borrow().get(&id) != Some(&list) {
+                            subs_known.borrow_mut().insert(id, list.clone());
+                            sink(UiEvent::SetSubtasks { id, subtasks: list });
+                        }
+                        // The #tags are its tags.
+                        let tags = hashtags(&md);
+                        if tags_known.borrow().get(&id) != Some(&tags) {
+                            tags_known.borrow_mut().insert(id, tags.clone());
+                            sink(UiEvent::SetTags { id, tags });
+                        }
                     }
                 }
                 EditorMsg::Close => {
@@ -369,6 +186,19 @@ impl Modal {
                 }
             })
         };
+        // WKWebView is hosted by WebKit and can paint outside the panel's
+        // animated bounds. Keep it in a flipped, layer-backed viewport so its
+        // frame uses the same top-left coordinates as the panel content.
+        let editor_clip = FlippedView::new(mtm, NSRect::ZERO);
+        editor_clip.setWantsLayer(true);
+        if let Some(layer) = editor_clip.layer() {
+            layer.setMasksToBounds(true);
+        }
+        editor.view().setWantsLayer(true);
+        if let Some(layer) = editor.view().layer() {
+            layer.setMasksToBounds(true);
+        }
+        editor_clip.addSubview(&editor.view());
 
         // The look and status, in a popover off a small button in the header.
         let picker = Rc::new(Picker::new(mtm, sink));
@@ -381,28 +211,19 @@ impl Modal {
                     picker.open(b);
                 }
             });
-            // The toolbar's icon size and weight, crisp at any scale.
-            let config =
-                NSImageSymbolConfiguration::configurationWithPointSize_weight(15.0, unsafe {
-                    NSFontWeightMedium
-                });
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                ns_string!("paintpalette"),
-                Some(ns_string!("Цвет, иконка, статус")),
-            )
-            .and_then(|i| i.imageWithSymbolConfiguration(&config))
-            .expect("symbol");
+            // No image of its own: AppKit stretched the button's image layer
+            // out of shape. The icon is a bitmap under it (`look_icon`), drawn
+            // like the cards' glyphs, aspect kept at any size.
             let b = unsafe {
-                NSButton::buttonWithImage_target_action(
-                    &image,
+                NSButton::buttonWithTitle_target_action(
+                    ns_string!(""),
                     Some(&target),
                     Some(ActionTarget::sel()),
                     mtm,
                 )
             };
             b.setBordered(false);
-            b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
-            b.setImageScaling(objc2_app_kit::NSImageScaling::ScaleNone);
+            b.setTransparent(true);
             b.setToolTip(Some(ns_string!("Цвет, иконка, статус")));
             *slot.borrow_mut() = Some(b.clone());
             retained.push(Retained::into_super(Retained::into_super(target)));
@@ -411,14 +232,24 @@ impl Modal {
         // The time entries: one quiet line; a click lists them to copy, one or
         // all, exactly as written. A menu, so it scrolls however many there are.
         let all_entries: Rc<RefCell<Vec<String>>> = Rc::default();
+        let log: Rc<RefCell<(Option<TaskId>, Vec<crate::model::LogEntry>)>> = Rc::default();
+        let time_editor = crate::timeedit::TimeEditor::new(mtm, sink);
         let times = {
             let entries = all_entries.clone();
+            let (log, editor) = (log.clone(), time_editor.clone());
             let slot: Rc<RefCell<Option<Retained<NSButton>>>> = Rc::default();
             let anchor = slot.clone();
             let target = ActionTarget::new(mtm, move || {
                 let list = entries.borrow().clone();
                 if let Some(b) = anchor.borrow().as_ref() {
-                    copy_menu(mtm, b, &list);
+                    // A click edits the time; with Option held it copies instead.
+                    let option = objc2_app_kit::NSEvent::modifierFlags_class()
+                        .contains(objc2_app_kit::NSEventModifierFlags::Option);
+                    if option {
+                        copy_menu(mtm, b, &list);
+                    } else if let (Some(id), l) = &*log.borrow() {
+                        editor.show(b, *id, l);
+                    }
                 }
             });
             let b = unsafe {
@@ -435,8 +266,35 @@ impl Modal {
                 12.0,
                 unsafe { NSFontWeightRegular },
             )));
-            b.setToolTip(Some(ns_string!("Скопировать время")));
+            b.setToolTip(Some(ns_string!("Изменить время (с ⌥ — скопировать)")));
             *slot.borrow_mut() = Some(b.clone());
+            retained.push(Retained::into_super(Retained::into_super(target)));
+            b
+        };
+
+        // The whole header is a way into the title: a click anywhere on it puts
+        // the caret there with the text selected, ready to be typed over.
+        let rename = {
+            let field = ObjcWeak::from_retained(&title);
+            let target = ActionTarget::new(mtm, move || {
+                if let Some(field) = field.load() {
+                    if let Some(window) = field.window() {
+                        window.makeFirstResponder(Some(&field));
+                    }
+                    unsafe { field.selectText(None) };
+                }
+            });
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    ns_string!(""),
+                    Some(&target),
+                    Some(ActionTarget::sel()),
+                    mtm,
+                )
+            };
+            b.setBordered(false);
+            b.setTransparent(true);
+            b.setToolTip(Some(ns_string!("Переименовать")));
             retained.push(Retained::into_super(Retained::into_super(target)));
             b
         };
@@ -445,12 +303,14 @@ impl Modal {
             FillView::new(mtm, Fill::Separator),
             FillView::new(mtm, Fill::Separator),
         ];
-        let views: [&NSView; 7] = [
+        let views: [&NSView; 9] = [
+            &rename,
             &title,
             &stats,
+            tags.as_view(),
             &look,
             &rules[0],
-            &editor.view,
+            &editor_clip,
             &rules[1],
             &times,
         ];
@@ -458,51 +318,40 @@ impl Modal {
             content.addSubview(v);
         }
 
-        let morph = Rc::new(Morph {
-            panel: panel.clone(),
-            origin: Cell::new(Body::at(0.0, 0.0)),
-            size: Cell::new(Body::at(0.0, 0.0)),
-            timer: RefCell::new(None),
-            last_tick: Cell::new(0.0),
-            done: RefCell::new(None),
-            on_progress: RefCell::new(None),
-            from_w: Cell::new(0.0),
-            to_w: Cell::new(0.0),
-        });
 
         Self {
-            dim,
             panel,
-            face,
-            sheet,
-            card_box,
-            card: RefCell::new(None),
-            morph,
-            keys,
-            content,
+            material,
             title,
             stats,
+            subs_known,
+            tags_known,
+            colors_sent: RefCell::new(String::new()),
+            tags,
             rules,
             editor,
+            editor_clip,
             times,
             all_entries,
+            log,
+            time_editor,
             look,
             picker,
-            edges,
+            hue: Cell::new(0),
+            top: Cell::new(52.0),
             open,
             title_known,
+            sink: sink.clone(),
+            rename,
             notes_known,
+            keys,
             _retained: retained,
         }
     }
 
-    fn parts(&self) -> Parts {
-        Parts {
-            content: self.content.clone(),
-            card_box: self.card_box.clone(),
-            face: self.face.clone(),
-            sheet: self.sheet.clone(),
-        }
+    /// Sends the notes still waiting to be saved, then calls `done`.
+    pub fn flush_then(&self, done: impl FnOnce() + 'static) {
+        self.editor.flush_then(done);
     }
 
     /// Undo or redo in the notes editor.
@@ -510,69 +359,147 @@ impl Modal {
         self.editor.undo(redo);
     }
 
+    /// Development aid: types `title` over the open task's title and `notes` into
+    /// its notes, leaving both still being edited.
+    pub fn debug_type(&self, title: &str, notes: &str) {
+        if let Some(window) = self.panel.window() {
+            window.makeFirstResponder(Some(&self.title));
+        }
+        if let Some(field) = self.title.currentEditor() {
+            field.setString(&NSString::from_str(title));
+        }
+        self.editor.debug_type(notes);
+    }
+
+    /// Development aid: the notes editor's text.
+    pub fn debug_notes(&self) -> String {
+        self.editor.debug_string()
+    }
+
+    /// Development aid: undo in the notes editor, through its own undo manager.
+    pub fn editor_undo_native(&self) -> bool {
+        self.editor.debug_undo()
+    }
+
+    pub fn debug_click_box(&self, k: usize, shift: bool) {
+        self.editor.debug_click_box(k, shift);
+    }
+
+    pub fn debug_self_test(&self) -> String {
+        self.editor.debug_self_test()
+    }
+
     pub fn debug_print_editor(&self) {
         self.editor.debug_print_html();
+    }
+
+    /// Development aid: the panel's frame, angle (always 0), how open it is
+    /// (0 or 1) and its alphas (dim and card text are gone: 0).
+    pub fn debug_state(&self) -> (NSRect, f64, f64, [f64; 4]) {
+        let open = if self.open.get().is_some() { 1.0 } else { 0.0 };
+        (
+            self.panel.frame(),
+            0.0,
+            open,
+            [0.0, self.panel.alphaValue(), self.panel.alphaValue(), 0.0],
+        )
+    }
+
+    /// Development aid: where the editor sits in the panel, on stderr.
+    pub fn debug_editor_geometry(&self) {
+        let f = self
+            .editor
+            .view()
+            .convertRect_toView(self.editor.view().bounds(), Some(&self.panel));
+        eprintln!(
+            "editor view in panel: x {:.1} y {:.1} w {:.1} h {:.1}; panel w {:.1} h {:.1}",
+            f.origin.x,
+            f.origin.y,
+            f.size.width,
+            f.size.height,
+            self.panel.frame().size.width,
+            self.panel.frame().size.height
+        );
+    }
+
+    /// Lets the tags' relayout reach the pane (set once the window exists).
+    pub fn on_subtasks_resize(&self, f: impl Fn() + Clone + 'static) {
+        *self.tags.on_resize.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// The tags' capsules in their (possibly new) colours.
+    pub fn refresh_tag_colors(&self) {
+        self.tags.refresh();
     }
 
     pub fn open_task(&self) -> Option<TaskId> {
         self.open.get()
     }
 
-    /// Where the panel sits when open, centred in `bounds`.
-    pub fn target_frame(bounds: NSRect) -> NSRect {
-        let w = motion::MODAL_SIZE.0.min(bounds.size.width - 40.0);
-        let h = motion::MODAL_SIZE.1.min(bounds.size.height - 60.0);
-        NSRect::new(
-            NSPoint::new(
-                ((bounds.size.width - w) / 2.0).round(),
-                ((bounds.size.height - h) / 2.0).round(),
-            ),
-            NSSize::new(w, h),
-        )
-    }
-
-    /// Lays out the content for the panel's open size.
-    pub fn layout(&self, bounds: NSRect) {
-        self.dim.setFrame(bounds);
-        let frame = Self::target_frame(bounds);
-        if self.open.get().is_some() {
-            self.morph.jump(frame, 0.0);
-        }
-        let (w, h) = (frame.size.width, frame.size.height);
-        let pad = 24.0;
-        let iw = w - 2.0 * pad;
-        self.title.setFrame(NSRect::new(
-            NSPoint::new(pad - 2.0, 20.0),
-            NSSize::new(iw + 4.0 - 40.0, 28.0),
+    /// Lays the content out in the panel's current size; the header starts `top`
+    /// down, below the toolbar.
+    pub fn layout(&self, top: f64) {
+        self.top.set(top);
+        // The footer is as tall as the toolbar over the top of the board.
+        let footer_h = if top > 30.0 { top } else { FOOTER_H };
+        self.material.setFrame(self.panel.bounds());
+        let size = self.panel.bounds().size;
+        let (w, h) = (size.width, size.height);
+        let pad = PANEL_PAD;
+        let iw = (w - 2.0 * pad).max(0.0);
+        let ty = top + 16.0;
+        let tags_y = ty + 56.0;
+        // Tags live in the notes' text only; no badges in the header.
+        self.tags.view.setHidden(true);
+        let tags_h = 0.0;
+        self.tags.view.setFrame(NSRect::new(
+            NSPoint::new(0.0, tags_y),
+            NSSize::new(w, tags_h),
         ));
+        // The header is as tall as its title, stats and tags (rows of them wrap).
+        let header_h = (tags_y + tags_h + 4.0) - top;
+        self.rename.setFrame(NSRect::new(
+            NSPoint::new(0.0, top),
+            NSSize::new(w, header_h),
+        ));
+        self.title.setFrame(NSRect::new(
+            NSPoint::new(pad, ty),
+            NSSize::new(iw, 28.0),
+        ));
+        // The look button is only the picker's anchor, at the pane's top right
+        // (its real button is in the toolbar's inspector section).
         self.look.setFrame(NSRect::new(
-            NSPoint::new(w - pad - 28.0, 20.0),
+            NSPoint::new(w - pad - 28.0, top - 40.0),
             NSSize::new(28.0, 28.0),
         ));
-        self.stats
-            .setFrame(NSRect::new(NSPoint::new(pad, 52.0), NSSize::new(iw, 16.0)));
-        self.rules[0].setFrame(NSRect::new(NSPoint::new(0.0, 80.0), NSSize::new(w, 1.0)));
-        if self.open.get().is_some() {
-            blend(&self.parts(), 1.0, NSSize::new(w, h));
-        }
-        let bottom_h = 44.0;
-        self.editor.view.setFrame(NSRect::new(
-            NSPoint::new(pad - 4.0, 92.0),
-            NSSize::new(iw + 8.0, h - 92.0 - bottom_h - 8.0),
+        self.stats.setFrame(NSRect::new(
+            NSPoint::new(pad, ty + 32.0),
+            NSSize::new(iw, 16.0),
         ));
+        self.rules[0].setFrame(NSRect::new(
+            NSPoint::new(0.0, top + header_h),
+            NSSize::new(w, 1.0),
+        ));
+        let editor_top = top + header_h + 1.0;
+        let editor_size = NSSize::new(w, (h - editor_top - footer_h).max(0.0));
+        self.editor_clip
+            .setFrame(NSRect::new(NSPoint::new(0.0, editor_top), editor_size));
+        self.editor
+            .view()
+            .setFrame(NSRect::new(NSPoint::ZERO, editor_size));
+        self.editor.set_page_width(w);
         self.rules[1].setFrame(NSRect::new(
-            NSPoint::new(0.0, h - bottom_h),
+            NSPoint::new(0.0, h - footer_h),
             NSSize::new(w, 1.0),
         ));
         self.times.setFrame(NSRect::new(
-            NSPoint::new(pad - 2.0, h - bottom_h + 12.0),
+            NSPoint::new(pad, h - footer_h + (footer_h - 20.0) / 2.0),
             NSSize::new(iw, 20.0),
         ));
     }
 
-    /// Morphs from `from` (the card, in the dim view's coordinates) to the centred panel.
-    /// `deg` is the card's rotation (in a fan); the panel turns upright as it grows.
-    pub fn open(&self, snap: &CardSnap, status: Status, from: NSRect, deg: f64, bounds: NSRect) {
+    /// Shows `snap` in the inspector (the pane itself opens in the window).
+    pub fn open(&self, snap: &CardSnap, status: Status) {
         self.open.set(Some(snap.id));
         *self.title_known.borrow_mut() = snap.title.clone();
         let key = snap.id.to_string();
@@ -581,106 +508,95 @@ impl Modal {
             .borrow_mut()
             .insert(snap.id, snap.notes.clone());
         self.title.setStringValue(&NSString::from_str(&snap.title));
-        self.editor.set_markdown(&snap.notes, &key);
+        // Subtasks made before the checklist lived in the notes join them as
+        // checklist lines (once; the notes are then the one place for them).
+        let mut notes = snap.notes.clone();
+        if !snap.subtasks.is_empty() && checklist(&notes).is_empty() {
+            if !notes.trim().is_empty() {
+                notes.push_str("\n\n");
+            }
+            let lines: Vec<String> = snap
+                .subtasks
+                .iter()
+                .map(|(t, d)| format!("- [{}] {t}", if *d { "x" } else { " " }))
+                .collect();
+            notes.push_str(&lines.join("\n"));
+            self.notes_known.borrow_mut().insert(snap.id, notes.clone());
+            (self.sink)(UiEvent::SetNotes(snap.id, notes.clone()));
+        }
+        // Tags set before they lived in the notes join them as #tags (once).
+        let present = hashtags(&notes);
+        let missing: Vec<&String> = snap.tags.iter().filter(|t| !present.contains(t)).collect();
+        if !missing.is_empty() {
+            if !notes.trim().is_empty() {
+                notes.push_str("\n\n");
+            }
+            let line: Vec<String> = missing.iter().map(|t| format!("#{t}")).collect();
+            notes.push_str(&line.join(" "));
+            self.notes_known.borrow_mut().insert(snap.id, notes.clone());
+            (self.sink)(UiEvent::SetNotes(snap.id, notes.clone()));
+        }
+        self.tags_known
+            .borrow_mut()
+            .insert(snap.id, hashtags(&notes));
+        self.subs_known
+            .borrow_mut()
+            .insert(snap.id, checklist(&notes));
+        self.editor.set_markdown(&notes, &key);
         self.update(snap, status);
-        self.show_card(snap);
-
-        // Lay the controls out at full size; they wait, hidden, until the panel has
-        // grown. The panel starts as the card: same frame, angle, colour and text.
-        let target = Self::target_frame(bounds);
-        self.panel.setFrame(target);
-        self.content
-            .setFrame(NSRect::new(NSPoint::ZERO, target.size));
-        self.layout(bounds);
-        self.content.setAlphaValue(0.0);
-        self.card_box.setAlphaValue(1.0);
-        self.panel.setAlphaValue(1.0);
-        self.dim.setAlphaValue(0.0);
-        motion::quietly(|| {
-            self.morph.jump(from, deg);
-            self.dim.setHidden(false);
-            self.panel.setHidden(false);
-        });
-        let dim = self.dim.clone();
-        animate(true, motion::MODAL_OPEN_SECS, move || {
-            dim.animator().setAlphaValue(1.0)
-        });
-        // Grown and still: the card's text hands over to the panel's controls.
-        // One element all the way: as the panel grows, the card's text fades out
-        // over the first half and the panel's controls and white body fade in
-        // over the second, driven by the morph itself.
-        self.content.setBoundsOrigin(NSPoint::ZERO);
-        let parts = self.parts();
-        blend(&parts, 0.0, from.size);
-        *self.morph.on_progress.borrow_mut() = Some(Box::new(move |p, frame| {
-            blend(&parts, p, frame.size);
-        }));
-        self.morph.to(target, 0.0, None);
+        self.layout(self.top.get());
         if let Some(window) = self.panel.window() {
-            window.makeFirstResponder(Some(&self.editor.view));
+            window.makeFirstResponder(Some(&self.editor.responder()));
         }
         self.editor.focus();
     }
 
-    /// Puts the card's own text (as built for the board) in the panel's corner.
-    fn show_card(&self, snap: &CardSnap) {
-        if let Some(old) = self.card.borrow_mut().take() {
-            old.content.removeFromSuperview();
+    /// Sends the title field's text as a rename if it differs from the stored one.
+    fn commit_title(&self) {
+        let Some(id) = self.open.get() else { return };
+        let text = self.title.stringValue().to_string().trim().to_string();
+        crate::eventlog::log(format!("commit_title on close: {text:?}"));
+        if !text.is_empty() && text != *self.title_known.borrow() {
+            *self.title_known.borrow_mut() = text.clone();
+            (self.sink)(UiEvent::Rename(id, text));
         }
-        let mtm = MainThreadMarker::new().expect("main thread");
-        let face = card_face(mtm, snap.id, &snap.title, style::hue_of(snap.id));
-        set_meta(&face.time, &time_text(snap));
-        self.card_box.addSubview(&face.content);
-        *self.card.borrow_mut() = Some(face);
     }
 
-    /// Morphs back into `to` (the card's frame), or fades out when the card is gone.
-    /// Lands on `to` turned by `deg`, the card's place and angle.
-    pub fn close(&self, to: Option<NSRect>, deg: f64, done: impl Fn() + 'static) {
+    /// Saves what is typed and lets go of the open task (the pane itself closes
+    /// in the window, or the next task is shown in it).
+    pub fn close(&self) {
         self.editor.flush();
+        // Another card or the close button comes before the field's end-editing
+        // action runs: commit the typed title here, while the task is still open.
+        self.commit_title();
         self.picker.close();
         if let Some(window) = self.panel.window() {
             window.makeFirstResponder(None);
         }
         self.open.set(None);
-        // The controls hand back to the card's text first, then the panel shrinks
-        // with that text on it all the way.
-        let (panel, dim) = (self.panel.clone(), self.dim.clone());
-        let gone = to.is_none();
-        // The same blend backwards: the card closes round its contents.
-        let parts = self.parts();
-        *self.morph.on_progress.borrow_mut() = Some(Box::new(move |p, frame| {
-            blend(&parts, 1.0 - p, frame.size);
-        }));
-        animate(true, motion::MODAL_CLOSE_SECS, move || {
-            if gone {
-                panel.animator().setAlphaValue(0.0);
-            }
-            dim.animator().setAlphaValue(0.0);
-        });
-        let (panel, dim) = (self.panel.clone(), self.dim.clone());
-        let to = to.unwrap_or_else(|| self.panel.frame());
-        self.morph.to(
-            to,
-            deg,
-            // On the card's exact pixels: the card takes over in the same frame.
-            Some(Box::new(move || {
-                motion::quietly(|| {
-                    panel.setHidden(true);
-                    panel.setAlphaValue(1.0);
-                    dim.setHidden(true);
-                    done();
-                });
-            })),
-        );
     }
 
-    /// The window turned light or dark: the panel's material in the new colours
-    /// (the next `update` sets the ink).
-    pub fn restyle(&self) {
-        self.face.repaint();
-        self.sheet.repaint();
-        self.edges.restyle();
+    /// The window turned light or dark: the header in the new colours (the next
+    /// `update` sets the ink).
+    pub fn restyle(&self) {}
+
+    /// The palette button in the toolbar: the look and status popover.
+    pub fn toggle_picker(&self) {
+        self.picker.open(&self.look);
+    }
+
+    /// The trash button in the toolbar.
+    pub fn delete_open(&self) {
+        if let Some(id) = self.open.get() {
+            (self.sink)(UiEvent::Delete(id));
+        }
+    }
+
+    /// The close button in the toolbar.
+    pub fn close_open(&self) {
+        if let Some(id) = self.open.get() {
+            (self.sink)(UiEvent::ToggleExpand(id));
+        }
     }
 
     /// Refreshes what the open task shows, without touching what is being typed.
@@ -697,9 +613,16 @@ impl Modal {
             self.keys.borrow_mut().insert(snap.id.to_string(), snap.id);
             self.editor.set_markdown(&snap.notes, &snap.id.to_string());
         }
-        if let Some(face) = self.card.borrow().as_ref() {
-            set_title(&face.title, &snap.title);
-            set_meta(&face.time, &time_text(snap));
+        self.tags.set(&snap.tags);
+        // The capsules of the #tags in the notes, in their colours.
+        let colors: Vec<String> = hashtags(&snap.notes)
+            .iter()
+            .map(|t| format!("{}:{}", json_str(t), json_str(&style::tag_css(t))))
+            .collect();
+        let json = format!("{{{}}}", colors.join(","));
+        if *self.colors_sent.borrow() != json {
+            self.editor.set_tag_colors(&json);
+            *self.colors_sent.borrow_mut() = json;
         }
         let stats = format!(
             "{}{}  ·  сегодня {}  ·  🍅 {}",
@@ -709,26 +632,18 @@ impl Modal {
             snap.pomodoros
         );
         self.stats.setStringValue(&NSString::from_str(&stats));
-        // The card's own colours, so nothing changes as it grows into the panel.
         let hue = style::hue_of(snap.id);
-        self.face.set_fill(Fill::Card {
-            hue,
-            tracking: snap.tracking,
-            selected: false,
-        });
-        let ink = style::text(hue);
-        self.title.setTextColor(Some(&ink));
-        self.stats
-            .setTextColor(Some(&ink.colorWithAlphaComponent(0.75)));
-        self.look
-            .setContentTintColor(Some(&ink.colorWithAlphaComponent(0.75)));
+        self.hue.set(hue);
+        self.title.setTextColor(Some(&NSColor::labelColor()));
+        self.stats.setTextColor(Some(&NSColor::secondaryLabelColor()));
         self.picker.show_task(Current {
             id: Some(snap.id),
             color: snap.color,
             icon: snap.icon.clone(),
             status: Some(status),
         });
-        self.editor.set_ink(&style::text_css(hue));
+        // The notes sit on the window's own background, in its ordinary ink.
+        self.editor.set_ink(&style::editor_ink_css());
         let line = match snap.entries.len() {
             0 => "Записей времени пока нет".to_string(),
             n => format!(
@@ -745,7 +660,85 @@ impl Modal {
         self.times
             .setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         *self.all_entries.borrow_mut() = snap.entries.clone();
+        *self.log.borrow_mut() = (Some(snap.id), snap.log.clone());
+        self.time_editor.refresh(snap.id, &snap.log);
     }
+}
+
+/// A string as a JSON literal.
+fn json_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The #tags written in Markdown notes, once each, in order of appearance: a `#`
+/// at the start of a word followed by letters, digits, `_` or `-` (so `# Title`
+/// is a heading, not a tag); code (fenced or inline) is left out.
+pub fn hashtags(md: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in md.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        // Without `inline code` spans.
+        let mut text = String::new();
+        let mut in_code = false;
+        for c in line.chars() {
+            if c == '`' {
+                in_code = !in_code;
+            } else if !in_code {
+                text.push(c);
+            }
+        }
+        let chars: Vec<char> = text.chars().collect();
+        for i in 0..chars.len() {
+            if chars[i] != '#' || (i > 0 && !(chars[i - 1].is_whitespace() || chars[i - 1] == '(')) {
+                continue;
+            }
+            let tag: String = chars[i + 1..]
+                .iter()
+                .take_while(|c| c.is_alphanumeric() || **c == '_' || **c == '-')
+                .collect();
+            if !tag.is_empty() && !out.contains(&tag) {
+                out.push(tag);
+            }
+        }
+    }
+    out
+}
+
+/// The checklist lines of Markdown notes (`- [ ] title`, `- [x] title`, at any
+/// indent, also with `*`): the task's subtasks, title and whether it is ticked.
+pub fn checklist(md: &str) -> Vec<(String, bool)> {
+    md.lines()
+        .filter_map(|line| {
+            let t = line.trim_start();
+            let rest = t.strip_prefix("- ").or_else(|| t.strip_prefix("* "))?;
+            let (done, title) = if let Some(r) = rest.strip_prefix("[ ] ") {
+                (false, r)
+            } else if let Some(r) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+                (true, r)
+            } else {
+                return None;
+            };
+            let title = title.trim();
+            (!title.is_empty()).then(|| (title.to_string(), done))
+        })
+        .collect()
 }
 
 fn plural(n: usize, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
@@ -800,4 +793,37 @@ fn small_label(mtm: MainThreadMarker) -> Retained<NSTextField> {
     )));
     l.setTextColor(Some(&NSColor::secondaryLabelColor()));
     l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{checklist, hashtags};
+
+    #[test]
+    fn checklist_lines_are_the_subtasks() {
+        let md = "# План\n\n- [x] Макеты\n- [ ] Сверстать\n  - [ ] вложенная\n* [X] Готово\n- обычный пункт\n- [ ] \nтекст";
+        assert_eq!(
+            checklist(md),
+            vec![
+                ("Макеты".to_string(), true),
+                ("Сверстать".to_string(), false),
+                ("вложенная".to_string(), false),
+                ("Готово".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn hashtags_are_words_after_a_hash() {
+        let md = "# Заголовок\nпро #дизайн и #motion, ещё #дизайн\n`#код` и (#в-скобках)\n```\n#вблоке\n```\nссылка a#b";
+        assert_eq!(hashtags(md), vec!["дизайн", "motion", "в-скобках"]);
+    }
+
+    #[test]
+    fn two_tasks_keep_their_own_checklists() {
+        let a = "- [x] a1\n- [ ] a2";
+        let b = "заметка без подзадач";
+        assert_eq!(checklist(a).len(), 2);
+        assert!(checklist(b).is_empty());
+    }
 }

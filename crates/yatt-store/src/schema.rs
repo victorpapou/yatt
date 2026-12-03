@@ -2,7 +2,18 @@ use rusqlite_migration::{M, Migrations};
 
 /// Timestamps are UTC milliseconds (INTEGER), ids are hyphenated UUIDv7 (TEXT).
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![
+    Migrations::new(migration_list())
+}
+
+/// How many migrations this build knows. A database whose `PRAGMA user_version`
+/// is higher was written by a newer build and must not be migrated.
+pub fn migration_count() -> usize {
+    migration_list().len()
+}
+
+// Append only. Never edit, reorder, or remove existing migrations.
+fn migration_list() -> Vec<M<'static>> {
+    vec![
         M::up(
             r#"
 CREATE TABLE projects (
@@ -102,5 +113,33 @@ CREATE TABLE kv (
             "ALTER TABLE tasks ADD COLUMN color INTEGER;
          ALTER TABLE tasks ADD COLUMN icon TEXT;",
         ),
-    ])
+        // Done tasks tucked into the archive.
+        M::up("ALTER TABLE tasks ADD COLUMN archived_at INTEGER;"),
+        // Tags keep the order they were given in.
+        M::up("ALTER TABLE task_tags ADD COLUMN position INTEGER NOT NULL DEFAULT 0;"),
+        // The «review» column: the status CHECK learns a fourth value. SQLite
+        // cannot alter a CHECK, and rebuilding `tasks` would risk the data;
+        // widening it in the schema text leaves every row as it is.
+        M::up_with_hook(
+            "",
+            |tx| {
+                const OLD: &str = "CHECK (status IN ('backlog', 'in_progress', 'done'))";
+                const NEW: &str =
+                    "CHECK (status IN ('backlog', 'in_progress', 'review', 'done'))";
+                let version: i64 = tx.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+                tx.execute_batch("PRAGMA writable_schema = ON")?;
+                let changed = tx.execute(
+                    "UPDATE sqlite_master SET sql = replace(sql, ?1, ?2)
+                     WHERE type = 'table' AND name = 'tasks'",
+                    [OLD, NEW],
+                )?;
+                tx.execute_batch(&format!("PRAGMA schema_version = {}", version + 1))?;
+                tx.execute_batch("PRAGMA writable_schema = OFF")?;
+                debug_assert_eq!(changed, 1);
+                Ok(())
+            },
+        ),
+        // Where a task was before it went to Done.
+        M::up("ALTER TABLE tasks ADD COLUMN status_before_done TEXT;"),
+    ]
 }

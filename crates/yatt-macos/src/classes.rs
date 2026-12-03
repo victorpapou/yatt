@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSTextFieldDelegate, NSTextView, NSToolbarDelegate, NSToolbarItem, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSWindow, NSWindowDelegate,
 };
-use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSString};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSString};
 use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKUserContentController};
 
 pub type KeyHandler = Box<dyn Fn(&NSEvent) -> bool>;
@@ -70,9 +70,12 @@ define_class!(
     unsafe impl NSObjectProtocol for WindowDelegate {}
 
     unsafe impl NSWindowDelegate for WindowDelegate {
-        #[unsafe(method(windowWillClose:))]
-        fn window_will_close(&self, _notification: &NSNotification) {
+        // The red button hides the window instead of closing it: the app, its
+        // timer and the menu-bar clock go on. Nothing here closes the window.
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _sender: &NSWindow) -> bool {
             (self.ivars().on_close)();
+            false
         }
     }
 );
@@ -92,6 +95,8 @@ pub struct ToolbarIvars {
     items: Vec<Retained<NSToolbarItem>>,
     /// Identifiers in order, the system's spaces included.
     order: Vec<Retained<NSString>>,
+    /// Allowed too, but not there to begin with (the inspector's section).
+    extra: Vec<Retained<NSString>>,
 }
 
 define_class!(
@@ -126,7 +131,14 @@ define_class!(
 
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
         fn allowed_ids(&self, _toolbar: &objc2_app_kit::NSToolbar) -> Retained<NSArray<NSString>> {
-            NSArray::from_retained_slice(&self.ivars().order)
+            let all: Vec<Retained<NSString>> = self
+                .ivars()
+                .order
+                .iter()
+                .chain(self.ivars().extra.iter())
+                .cloned()
+                .collect();
+            NSArray::from_retained_slice(&all)
         }
     }
 );
@@ -136,8 +148,13 @@ impl ToolbarDelegate {
         mtm: MainThreadMarker,
         items: Vec<Retained<NSToolbarItem>>,
         order: Vec<Retained<NSString>>,
+        extra: Vec<Retained<NSString>>,
     ) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ToolbarIvars { items, order });
+        let this = Self::alloc(mtm).set_ivars(ToolbarIvars {
+            items,
+            order,
+            extra,
+        });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -197,6 +214,42 @@ impl FlippedView {
     }
 }
 
+pub struct PanelIvars {
+    pub on_layout: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+define_class!(
+    /// The inspector's content view: flipped, tells its owner when it is resized.
+    // SAFETY: NSView has no subclassing requirements; no Drop impl.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PanelIvars]
+    pub struct PanelView;
+
+    impl PanelView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, _old: objc2_foundation::NSSize) {
+            if let Some(f) = self.ivars().on_layout.borrow().as_ref() {
+                f();
+            }
+        }
+    }
+);
+
+impl PanelView {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PanelIvars {
+            on_layout: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+}
+
 /// The standard edit commands as they reach the board: from the Edit menu (or
 /// its shortcuts) when no text field is editing, and Delete/Backspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +273,39 @@ pub struct RootIvars {
     pub on_key: RefCell<Option<KeyHandler>>,
     /// The window turned light or dark.
     pub on_appearance: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+pub struct SplitIvars {
+    /// Called after every layout pass of the split view (its items' frames moved).
+    pub on_layout: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+define_class!(
+    /// The board and the inspector side by side, with the system's own divider.
+    // SAFETY: NSSplitView has no subclassing requirements; no Drop impl.
+    #[unsafe(super(objc2_app_kit::NSSplitView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = SplitIvars]
+    pub struct ColumnsSplit;
+
+    impl ColumnsSplit {
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            let _: () = unsafe { msg_send![super(self), layout] };
+            if let Some(f) = self.ivars().on_layout.borrow().as_ref() {
+                f();
+            }
+        }
+    }
+);
+
+impl ColumnsSplit {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(SplitIvars {
+            on_layout: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
 }
 
 define_class!(
@@ -377,6 +463,8 @@ define_class!(
             let Some(layer) = self.layer() else { return };
             let fill = self.ivars().fill.get();
             let color = match fill {
+                // Over the system glass the colour is the glass's own tint.
+                Fill::Card { .. } if crate::style::real_glass() => NSColor::clearColor(),
                 Fill::Card { hue, .. } => crate::style::fill(hue),
                 Fill::Chip(i) => crate::style::column_color(i).colorWithAlphaComponent(0.14),
                 Fill::Separator => NSColor::separatorColor(),
@@ -508,6 +596,11 @@ pub enum CanvasMsg {
     Scroll(Scroll),
     /// The pointer moved over the canvas, or left it (`None`).
     Hover(Option<NSPoint>),
+    /// A right-click (or ctrl-click): the context menu, shown in `view`.
+    Context {
+        at: NSPoint,
+        view: Retained<NSView>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -518,6 +611,21 @@ pub struct Scroll {
     /// How far the fingers (or the wheel) move down, in points (negative: up),
     /// the same whatever the natural-scrolling setting.
     pub down: f64,
+    /// Where in a trackpad gesture this step is.
+    pub touch: Touch,
+}
+
+/// Where a scroll step sits in a gesture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Touch {
+    /// A mouse wheel (no gesture): each step on its own.
+    Wheel,
+    /// Fingers on the trackpad, moving or resting.
+    Hold,
+    /// The fingers just lifted (or the system cancelled the gesture).
+    Release,
+    /// The system's momentum after the fingers lifted.
+    Coast,
 }
 
 pub struct CanvasIvars {
@@ -606,6 +714,14 @@ define_class!(
             });
         }
 
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            self.send(CanvasMsg::Context {
+                at: self.local(event),
+                view: Retained::into_super(self.retain()),
+            });
+        }
+
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
             self.send(CanvasMsg::Dragged(self.local(event)));
@@ -626,6 +742,19 @@ define_class!(
                     event.scrollingDeltaY() * k,
                     event.isDirectionInvertedFromDevice(),
                 ),
+                touch: {
+                    use objc2_app_kit::NSEventPhase as P;
+                    let (phase, coast) = (event.phase(), event.momentumPhase());
+                    if coast != P::None {
+                        Touch::Coast
+                    } else if phase.intersects(P::Ended | P::Cancelled) {
+                        Touch::Release
+                    } else if phase != P::None {
+                        Touch::Hold
+                    } else {
+                        Touch::Wheel
+                    }
+                },
             }));
         }
     }
@@ -707,11 +836,93 @@ impl PassView {
     }
 }
 
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; no Drop impl.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = NoIvars]
+    /// A column divider: one device pixel in the separator colour, full height.
+    /// Drawn, so it follows the appearance.
+    pub struct FadeLine;
+
+    impl FadeLine {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            // A hard line, Finder's: the separator colour over the whole height.
+            NSColor::separatorColor().setFill();
+            objc2_app_kit::NSRectFill(self.bounds());
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; no Drop impl.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = NoIvars]
+    /// The board's bottom edge: the window's background fading in from clear at
+    /// the top to nearly solid at the bottom, so the cards fade out under the
+    /// new-task capsule. Drawn, so it follows the appearance; clicks go through.
+    pub struct BottomFade;
+
+    impl BottomFade {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
+            None
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let b = self.bounds();
+            let bg = NSColor::textBackgroundColor();
+            let Some(gradient) = objc2_app_kit::NSGradient::initWithStartingColor_endingColor(
+                objc2_app_kit::NSGradient::alloc(),
+                &bg.colorWithAlphaComponent(0.0),
+                &bg.colorWithAlphaComponent(0.92),
+            ) else {
+                return;
+            };
+            objc2_app_kit::NSBezierPath::bezierPathWithRect(b).addClip();
+            gradient.drawFromPoint_toPoint_options(
+                NSPoint::new(b.origin.x, b.origin.y),
+                NSPoint::new(b.origin.x, b.origin.y + b.size.height),
+                objc2_app_kit::NSGradientDrawingOptions::empty(),
+            );
+        }
+    }
+);
+
+impl BottomFade {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(NoIvars);
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+}
+
+impl FadeLine {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(NoIvars);
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+}
+
 // ---- text field delegate ----
 
 pub struct FieldIvars {
     /// Gets each editing command (`insertNewline:` …); returns true when it handled it.
     on_command: Box<dyn Fn(Sel) -> bool>,
+    /// The text changed (typing, paste): the capsule may need another height.
+    pub on_change: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 define_class!(
@@ -728,18 +939,30 @@ define_class!(
         fn do_command(&self, _control: &NSControl, _view: &NSTextView, sel: Sel) -> bool {
             (self.ivars().on_command)(sel)
         }
+
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_did_change(&self, _note: &objc2_foundation::NSNotification) {
+            if let Some(f) = self.ivars().on_change.borrow().as_ref() {
+                f();
+            }
+        }
     }
 
     unsafe impl NSTextFieldDelegate for FieldDelegate {}
 );
 
 impl FieldDelegate {
+    pub fn set_on_change(&self, f: impl Fn() + 'static) {
+        *self.ivars().on_change.borrow_mut() = Some(Box::new(f));
+    }
+
     pub fn new(
         mtm: MainThreadMarker,
         on_command: impl Fn(Sel) -> bool + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(FieldIvars {
             on_command: Box::new(on_command),
+            on_change: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -825,5 +1048,39 @@ impl HoldButton {
             on_hold: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The system's inline text predictions (macOS 14+) for a text view or field, when
+/// it takes them; older systems and views that cannot are left as they are.
+pub fn enable_inline_prediction(obj: &AnyObject) {
+    let sel = sel!(setInlinePredictionType:);
+    let responds: bool = unsafe { msg_send![obj, respondsToSelector: sel] };
+    if responds {
+        // NSTextInputTraitTypeYes
+        let _: () = unsafe { msg_send![obj, setInlinePredictionType: 2isize] };
+    }
+}
+
+/// Every text field of ours gets the system's inline predictions in its field
+/// editor when editing begins (the fields themselves do not take the setting).
+/// Returns the observer token, to be kept.
+pub fn predictions_in_field_editors() -> Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>> {
+    let block = block2::RcBlock::new(|note: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+        let note = unsafe { note.as_ref() };
+        if let Some(info) = note.userInfo()
+            && let Some(editor) = info.objectForKey(&*NSString::from_str("NSFieldEditor"))
+        {
+            enable_inline_prediction(&editor);
+        }
+    });
+    unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str("NSControlTextDidBeginEditingNotification")),
+                None,
+                None,
+                &block,
+            )
     }
 }

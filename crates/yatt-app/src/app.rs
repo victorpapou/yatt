@@ -9,7 +9,7 @@ use futures::channel::mpsc;
 use gpui::{App, AppContext, Application, KeyBinding, Menu, MenuItem, OsAction, actions};
 use yatt_engine::Engine;
 use yatt_macos::{MainThreadMarker, MainWindow, UiEvent};
-use yatt_store::Store;
+use yatt_store::{Store, StoreError};
 
 use crate::demo;
 use crate::workspace::Workspace;
@@ -18,7 +18,7 @@ actions!(
     yatt,
     [
         Quit, NewTask, Undo, Redo, StartPause, Stopwatch, Stop, Skip, Minimal, Cut, Copy, Paste,
-        SelectAll
+        SelectAll, Find, OpenSettings
     ]
 );
 
@@ -26,17 +26,129 @@ fn data_path() -> PathBuf {
     if let Some(p) = std::env::var_os("YATT_DB") {
         return PathBuf::from(p);
     }
+    // The demo moves, renames and rewrites cards: never on the real board.
+    if let Some(dir) = std::env::var_os("YATT_DEMO") {
+        return PathBuf::from(dir).join("demo.sqlite");
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
     home.join("Library/Application Support/yatt/yatt.sqlite")
 }
 
-pub fn run() -> anyhow::Result<()> {
-    let store = Store::open(&data_path())?;
-    let engine = Engine::load(store)?;
+/// Takes the single-instance lock next to the database. A second copy writing to
+/// the same board would double every task's time, so it must not start. The lock
+/// is released by the system when the process ends, however it ends.
+fn lock_instance(db: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use std::fs::{File, TryLockError};
+    if let Some(dir) = db.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(db.with_extension("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => anyhow::bail!(
+            "yatt уже запущен. Две копии, пишущие в одну базу, удвоили бы время задач. \
+             Найдите открытую копию в Dock или в строке меню."
+        ),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
 
-    Application::new().run(move |cx: &mut App| {
+/// Everything that can stop the app before its window exists. A bundled .app has
+/// no terminal, so the reason goes into an alert instead of stderr.
+fn open_board() -> anyhow::Result<(std::fs::File, Engine)> {
+    let path = data_path();
+    let lock = lock_instance(&path)?;
+    let store = open_store(&path)?;
+    let mut engine = Engine::load(store)?;
+    engine.on_phase_finished = Some(Box::new(|phase, next| {
+        use yatt_core::Phase;
+        use yatt_platform::Notifier;
+        let (title, body) = match (phase, next) {
+            (Phase::Work, Phase::LongBreak) => ("Помидор готов", "Пора на длинный перерыв"),
+            (Phase::Work, _) => ("Помидор готов", "Пора на перерыв"),
+            (_, Phase::Work) => ("Перерыв закончился", "Пора работать"),
+            _ => ("Фаза закончилась", "Следующая фаза готова"),
+        };
+        yatt_macos::MacNotifier.notify(title, body);
+    }));
+    Ok((lock, engine))
+}
+
+/// Opens the store, and when the database turns out to be from a newer build,
+/// offers to set it aside (renamed to a timestamped backup, never deleted) and
+/// start fresh.
+fn open_store(path: &std::path::Path) -> anyhow::Result<Store> {
+    match Store::open(path) {
+        Ok(store) => Ok(store),
+        Err(StoreError::DatabaseTooNew {
+            db_version,
+            app_version,
+        }) => {
+            eprintln!(
+                "yatt: refusing database at version {db_version}, this build knows {app_version}"
+            );
+            let text = format!(
+                "Эта база данных создана более новой версией yatt \
+                 (версия базы {db_version}, эта сборка знает {app_version}).\n\n\
+                 Обновите приложение. Если обновиться нельзя, можно сбросить \
+                 локальные данные: старая база будет переименована в резервную \
+                 копию рядом, а не удалена."
+            );
+            let reset = MainThreadMarker::new()
+                .map(|mtm| {
+                    yatt_macos::confirm(
+                        mtm,
+                        "База данных от новой версии",
+                        &text,
+                        "Сбросить локальные данные",
+                        "Закрыть",
+                    )
+                })
+                .unwrap_or(false);
+            if !reset {
+                anyhow::bail!(
+                    "база данных создана более новой версией yatt \
+                     (db {db_version} > app {app_version}); обновите приложение"
+                );
+            }
+            let moved = yatt_store::move_database_aside(path)?;
+            eprintln!("yatt: moved newer database aside: {moved:?}");
+            Store::open(path).map_err(Into::into)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn run() -> anyhow::Result<()> {
+    let (_lock, engine) = match open_board() {
+        Ok(opened) => opened,
+        Err(e) => {
+            if let Some(mtm) = MainThreadMarker::new() {
+                yatt_macos::alert(mtm, "yatt не может открыть доску", &format!("{e:#}"));
+            }
+            return Err(e);
+        }
+    };
+
+    // The window, once it exists, for the Dock icon to bring back.
+    let shown: Rc<std::cell::RefCell<Option<Rc<MainWindow>>>> = Rc::default();
+    let app = Application::new();
+    {
+        let shown = shown.clone();
+        app.on_reopen(move |cx| {
+            if let Some(window) = shown.borrow().as_ref() {
+                window.show();
+            }
+            cx.activate(true);
+        });
+    }
+    app.run(move |cx: &mut App| {
         let mtm = MainThreadMarker::new().expect("GPUI runs the app on the main thread");
         let workspace = cx.new(|_| Workspace::new(engine));
 
@@ -46,6 +158,7 @@ pub fn run() -> anyhow::Result<()> {
         });
         let window = Rc::new(MainWindow::new(mtm, sink.clone()));
         window.render(&workspace.read(cx).snapshot());
+        *shown.borrow_mut() = Some(window.clone());
 
         // UI events -> engine.
         let ws = workspace.clone();
@@ -58,6 +171,7 @@ pub fn run() -> anyhow::Result<()> {
                         keep
                     })
                     .unwrap_or(false);
+                report_problems(&ws, cx, mtm);
                 if !keep_going {
                     let _ = cx.update(|cx| cx.quit());
                     break;
@@ -87,6 +201,7 @@ pub fn run() -> anyhow::Result<()> {
                         cx.notify();
                     }
                 });
+                report_problems(&ws, cx, mtm);
                 if alive.is_err() {
                     break;
                 }
@@ -98,10 +213,70 @@ pub fn run() -> anyhow::Result<()> {
         if let Ok(dir) = std::env::var("YATT_DEMO") {
             demo::start(cx, dir, workspace.clone(), window.clone(), sink.clone());
         }
+        // Development aid: `YATT_SHOT=<file.png>` saves the real window (the real
+        // database, or the one in `YATT_DB`) after a moment and quits.
+        if let Ok(path) = std::env::var("YATT_SHOT") {
+            let (window, sink, ws) = (window.clone(), sink.clone(), workspace.clone());
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2000))
+                    .await;
+                if std::env::var_os("YATT_SHOT_SCROLL").is_some() {
+                    window.demo_scroll_to(0, 86.0);
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1000))
+                    .await;
+                eprintln!("shot: {path}: {}", window.capture_png(&path));
+                if std::env::var_os("YATT_SHOT_TASK").is_some() {
+                    let id = ws.read_with(cx, |ws, _| {
+                        ws.snapshot()
+                            .columns
+                            .iter()
+                            .find_map(|c| c.cards.first().map(|c| c.id))
+                    });
+                    if let Ok(Some(id)) = id {
+                        sink(yatt_macos::UiEvent::OpenTask(id));
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1200))
+                        .await;
+                    eprintln!(
+                        "shot: task: {}",
+                        window.capture_task_window_png(&format!("{path}.task.png"))
+                    );
+                    eprintln!("shot: main: {}", window.capture_png(&format!("{path}.main.png")));
+                }
+                if std::env::var_os("YATT_SHOT_SETTINGS").is_some() {
+                    window.show_settings();
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(800))
+                        .await;
+                    eprintln!(
+                        "shot: settings: {}",
+                        window.capture_settings_png(&format!("{path}.settings.png"))
+                    );
+                }
+                sink(yatt_macos::UiEvent::Quit);
+            })
+            .detach();
+        }
         // The observer and the menu actions hold the window for the rest of the run.
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Tells the user about a failed save. The board is in memory and looks fine, so
+/// without this a full disk would only show after the next launch.
+fn report_problems(ws: &gpui::Entity<Workspace>, cx: &mut gpui::AsyncApp, mtm: MainThreadMarker) {
+    let problem = ws
+        .update(cx, |ws, _| ws.engine.take_problem())
+        .ok()
+        .flatten();
+    if let Some(text) = problem {
+        yatt_macos::alert(mtm, "yatt не сохранил изменения", &text);
+    }
 }
 
 fn install_menus(cx: &mut App, window: &Rc<MainWindow>, sink: &yatt_macos::Sink) {
@@ -118,12 +293,37 @@ fn install_menus(cx: &mut App, window: &Rc<MainWindow>, sink: &yatt_macos::Sink)
         KeyBinding::new("cmd-c", Copy, None),
         KeyBinding::new("cmd-v", Paste, None),
         KeyBinding::new("cmd-a", SelectAll, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
     ]);
 
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    {
+        // The title and notes being typed are saved first; the quit goes in behind them.
+        let (window, sink) = (window.clone(), sink.clone());
+        cx.on_action(move |_: &Quit, cx| {
+            let sink = sink.clone();
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            // Should the editor never answer, quit anyway.
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
     {
         let window = window.clone();
         cx.on_action(move |_: &NewTask, _| window.focus_new_task());
+    }
+    {
+        let window = window.clone();
+        cx.on_action(move |_: &Find, _| window.focus_search());
+    }
+    {
+        let window = window.clone();
+        cx.on_action(move |_: &OpenSettings, _| window.show_settings());
     }
     {
         let window = window.clone();
@@ -162,7 +362,11 @@ fn install_menus(cx: &mut App, window: &Rc<MainWindow>, sink: &yatt_macos::Sink)
         vec![
             Menu {
                 name: "yatt".into(),
-                items: vec![MenuItem::action("Выйти из yatt", Quit)],
+                items: vec![
+                    MenuItem::action("Настройки…", OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::action("Выйти из yatt", Quit),
+                ],
             },
             Menu {
                 name: "Файл".into(),
@@ -178,6 +382,8 @@ fn install_menus(cx: &mut App, window: &Rc<MainWindow>, sink: &yatt_macos::Sink)
                     MenuItem::os_action("Скопировать", Copy, OsAction::Copy),
                     MenuItem::os_action("Вставить", Paste, OsAction::Paste),
                     MenuItem::os_action("Выбрать все", SelectAll, OsAction::SelectAll),
+                    MenuItem::separator(),
+                    MenuItem::action("Найти", Find),
                 ],
             },
             Menu {

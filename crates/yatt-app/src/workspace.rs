@@ -8,13 +8,21 @@ use yatt_engine::Engine;
 use yatt_macos::{CardSnap, ColumnSnap, Snapshot, TimerSnap, UiEvent, format_duration};
 use yatt_platform::MenuBarTimer;
 
+/// A new card's colour unless one is picked: yellow (an index into the
+/// macOS palette, `style::HUES`).
+const DEFAULT_COLOR: u8 = 8;
+
 /// How many time entries the expanded card lists.
 /// Every entry of the open task, for copying.
-const ENTRIES_SHOWN: usize = usize::MAX;
+const ENTRIES_SHOWN: usize = 50;
+/// A paste creates at most this many cards at once.
+const MAX_PASTED: usize = 50;
 
 pub struct Workspace {
     pub engine: Engine,
     pub expanded: Option<TaskId>,
+    /// Tasks open in windows of their own besides the inspector's.
+    pub windows: Vec<TaskId>,
     /// Last second the clock was redrawn for.
     pub shown_second: i64,
 }
@@ -24,6 +32,7 @@ impl Workspace {
         Self {
             engine,
             expanded: None,
+            windows: Vec::new(),
             shown_second: 0,
         }
     }
@@ -32,17 +41,74 @@ impl Workspace {
     pub fn handle(&mut self, event: UiEvent) -> bool {
         let e = &mut self.engine;
         match event {
-            UiEvent::NewTask { title, status } => {
-                e.create_task(title, status);
+            UiEvent::NewTask {
+                title,
+                status,
+                color,
+            } => {
+                // «#тег» typed in the title is a tag of the new task (written into its
+                // notes, as in the editor), not part of the name.
+                let (name, tags) = split_tags(&title);
+                let id = e.create_task_coloured(name, status, color.unwrap_or(DEFAULT_COLOR));
+                if !tags.is_empty() {
+                    let notes = tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
+                    e.execute(Command::SetNotes { id, notes });
+                    e.execute(Command::SetTags { id, tags });
+                }
             }
+            UiEvent::NewTaskNotes {
+                title,
+                notes,
+                status,
+                color,
+            } => {
+                let (name, mut tags) = split_tags(&title);
+                let id = e.create_task_coloured(name, status, color.unwrap_or(DEFAULT_COLOR));
+                let notes = notes.trim().to_string();
+                for t in yatt_macos::hashtags(&notes) {
+                    if !tags.contains(&t) {
+                        tags.push(t);
+                    }
+                }
+                if !notes.is_empty() {
+                    e.execute(Command::SetNotes { id, notes: notes.clone() });
+                }
+                let subtasks: Vec<yatt_core::Subtask> = yatt_macos::checklist(&notes)
+                    .into_iter()
+                    .map(|(title, done)| yatt_core::Subtask { title, done })
+                    .collect();
+                if !subtasks.is_empty() {
+                    e.execute(Command::SetSubtasks { id, subtasks });
+                }
+                if !tags.is_empty() {
+                    e.execute(Command::SetTags { id, tags });
+                }
+            }
+            UiEvent::SetTags { id, tags } => e.execute(Command::SetTags { id, tags }),
+            UiEvent::SetSubtasks { id, subtasks } => e.execute(Command::SetSubtasks {
+                id,
+                subtasks: subtasks
+                    .into_iter()
+                    .map(|(title, done)| yatt_core::Subtask { title, done })
+                    .collect(),
+            }),
             UiEvent::Move { id, status, index } => {
                 e.move_task(id, status, Placement::Index(index));
             }
+            // Handled by the window itself.
+            UiEvent::OpenSettings(_) => {}
             UiEvent::OpenTask(id) => {
-                if e.board.get(id).is_some() {
+                if e.board.get(id).is_some() && !self.windows.contains(&id) {
                     self.expanded = Some(id);
                 }
             }
+            // Another task in a window of its own, the inspector's left as it is.
+            UiEvent::OpenInWindow(id) => {
+                if e.board.get(id).is_some() && self.expanded != Some(id) && !self.windows.contains(&id) {
+                    self.windows.push(id);
+                }
+            }
+            UiEvent::CloseWindow(id) => self.windows.retain(|w| *w != id),
             UiEvent::ToggleExpand(id) => {
                 self.expanded = if self.expanded == Some(id) {
                     None
@@ -50,9 +116,33 @@ impl Workspace {
                     Some(id)
                 };
             }
-            UiEvent::Rename(id, title) => e.execute(Command::Rename { id, title }),
+            UiEvent::Rename(id, title) => {
+                yatt_macos::eventlog::log(format!("workspace rename {id:?} {title:?}"));
+                e.execute(Command::Rename { id, title })
+            }
             UiEvent::SetNotes(id, notes) => e.execute(Command::SetNotes { id, notes }),
+            UiEvent::EditEntry { id, start_ms, end_ms } => {
+                if let (Ok(a), Ok(b)) = (Timestamp::from_millisecond(start_ms), Timestamp::from_millisecond(end_ms)) {
+                    e.edit_entry(&id, a, b);
+                }
+            }
+            UiEvent::AddEntry { task, start_ms, end_ms } => {
+                if let (Ok(a), Ok(b)) = (Timestamp::from_millisecond(start_ms), Timestamp::from_millisecond(end_ms)) {
+                    e.add_entry(task, a, b);
+                }
+            }
+            UiEvent::DeleteEntry(id) => e.delete_entry(&id),
             UiEvent::SetLook { id, color, icon } => e.execute(Command::SetLook { id, color, icon }),
+            // Unticked: back to the column it came from (the backlog if unknown).
+            UiEvent::Uncheck(id) => {
+                let to = e
+                    .board
+                    .get(id)
+                    .and_then(|t| t.status_before_done)
+                    .filter(|s| *s != Status::Done)
+                    .unwrap_or(Status::Backlog);
+                e.execute(Command::Move { id, status: to, placement: Placement::Index(0) });
+            }
             UiEvent::Paste { .. } | UiEvent::Group(_) => {
                 // A paste, or a group of moves or deletes: one step to undo.
                 let mut cmds = Vec::new();
@@ -64,21 +154,53 @@ impl Workspace {
                 {
                     self.expanded = None;
                 }
+                for c in &cmds {
+                    if let Command::Delete { id } = c {
+                        self.windows.retain(|w| w != id);
+                    }
+                }
                 if !cmds.is_empty() {
                     e.execute(Command::Batch(cmds));
                 }
             }
             UiEvent::Delete(id) => {
                 e.delete_task(id);
+                self.windows.retain(|w| *w != id);
                 if self.expanded == Some(id) {
                     self.expanded = None;
                 }
             }
+            UiEvent::SetFilter(text) => {
+                let text = text.trim();
+                e.filter.text = (!text.is_empty()).then(|| text.to_string());
+            }
+            UiEvent::Archive(id) => {
+                e.archive_task(id);
+                if self.expanded == Some(id) {
+                    self.expanded = None;
+                }
+            }
+            UiEvent::ArchiveDone => {
+                if let Some(open) = self.expanded
+                    && e.board.done_ids().contains(&open)
+                {
+                    self.expanded = None;
+                }
+                e.archive_done();
+            }
+            UiEvent::BringBack(id) => e.bring_back(id),
+            UiEvent::EmptyTrash => e.empty_trash(),
             UiEvent::StartPause => e.start_or_pause(Mode::Pomodoro),
             UiEvent::SetDurations {
                 work_min,
                 break_min,
             } => e.set_durations(work_min, break_min),
+            UiEvent::SetCycle {
+                long_min,
+                every,
+                auto_breaks,
+                auto_work,
+            } => e.set_cycle(long_min, every, auto_breaks, auto_work),
             UiEvent::StartStopwatch => e.start_or_pause(Mode::Stopwatch),
             UiEvent::Skip => e.skip(),
             UiEvent::Stop => e.stop(),
@@ -113,7 +235,7 @@ impl Workspace {
                 .into_iter()
                 .map(|t| {
                     let time = e.times.get(&t.id).copied().unwrap_or_default();
-                    let expanded = self.expanded == Some(t.id);
+                    let expanded = self.expanded == Some(t.id) || self.windows.contains(&t.id);
                     CardSnap {
                         id: t.id,
                         title: t.title.clone(),
@@ -130,8 +252,26 @@ impl Workspace {
                         } else {
                             Vec::new()
                         },
+                        log: if expanded {
+                            e.entries(t.id)
+                                .into_iter()
+                                .map(|en| yatt_macos::LogEntry {
+                                    id: en.id,
+                                    start_ms: en.started_at.as_millisecond(),
+                                    end_ms: en.ended_at.map(|t| t.as_millisecond()),
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
                         color: t.color,
                         icon: t.icon.clone(),
+                        tags: t.tags.clone(),
+                        subtasks: t
+                            .subtasks
+                            .iter()
+                            .map(|s| (s.title.clone(), s.done))
+                            .collect(),
                     }
                 })
                 .collect(),
@@ -140,6 +280,7 @@ impl Workspace {
             columns,
             timer: self.timer_snap(now),
             expanded: self.expanded,
+            windows: self.windows.clone(),
         }
     }
 
@@ -183,6 +324,10 @@ impl Workspace {
             running: t.is_running(),
             work_min: t.settings.work_secs / 60,
             break_min: t.settings.short_break_secs / 60,
+            long_min: t.settings.long_break_secs / 60,
+            every: t.settings.long_break_every,
+            auto_breaks: t.settings.auto_start_breaks,
+            auto_work: t.settings.auto_start_work,
             menu_bar: match (t.phase, t.planned_secs()) {
                 (Phase::Idle, _) => MenuBarTimer::Idle,
                 (_, Some(p)) => MenuBarTimer::Pomodoro {
@@ -203,6 +348,7 @@ fn column_title(status: Status) -> &'static str {
     match status {
         Status::Backlog => "Бэклог",
         Status::InProgress => "В работе",
+        Status::Review => "На ревью",
         Status::Done => "Готово",
     }
 }
@@ -227,6 +373,30 @@ fn entry_label(start: Timestamp, end: Option<Timestamp>, now: Timestamp) -> Stri
 /// The board commands a UI event stands for, appended to `out`: moves, deletes
 /// and pasted copies (each pasted card lands on top, so the last goes in first
 /// to keep their order). Other events stand for none.
+/// A title without its «#тег» words, and the tags (each once, in order). A title
+/// that is only tags stays as it is.
+fn split_tags(title: &str) -> (String, Vec<String>) {
+    let mut tags: Vec<String> = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    for word in title.split_whitespace() {
+        let tag = word
+            .strip_prefix('#')
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'));
+        match tag {
+            Some(t) => {
+                if !tags.iter().any(|x| x == t) {
+                    tags.push(t.to_string());
+                }
+            }
+            None => words.push(word),
+        }
+    }
+    if words.is_empty() {
+        return (title.trim().to_string(), Vec::new());
+    }
+    (words.join(" "), tags)
+}
+
 fn board_commands(event: UiEvent, out: &mut Vec<Command>) {
     match event {
         UiEvent::Move { id, status, index } => out.push(Command::Move {
@@ -235,8 +405,9 @@ fn board_commands(event: UiEvent, out: &mut Vec<Command>) {
             placement: Placement::Index(index),
         }),
         UiEvent::Delete(id) => out.push(Command::Delete { id }),
+        UiEvent::SetLook { id, color, icon } => out.push(Command::SetLook { id, color, icon }),
         UiEvent::Paste { items, status } => {
-            for (title, notes) in items.into_iter().rev() {
+            for (title, notes) in items.into_iter().take(MAX_PASTED).rev() {
                 let id = TaskId::new();
                 out.push(Command::Create {
                     id,
@@ -273,6 +444,7 @@ mod tests {
         ws.handle(UiEvent::NewTask {
             title: "А".into(),
             status: Status::InProgress,
+            color: None,
         });
         let id = ws.snapshot().columns[1].cards[0].id;
         ws.handle(UiEvent::OpenTask(id));
@@ -290,6 +462,7 @@ mod tests {
         ws.handle(UiEvent::NewTask {
             title: "Написать план".into(),
             status: Status::Backlog,
+            color: None,
         });
         let id = ws.snapshot().columns[0].cards[0].id;
         ws.handle(UiEvent::Move {
@@ -316,5 +489,94 @@ mod tests {
         ws.handle(UiEvent::Undo);
         assert_eq!(ws.snapshot().columns[1].cards[0].title, "План");
         assert!(!ws.handle(UiEvent::Quit));
+    }
+
+    #[test]
+    fn tags_typed_in_a_new_title_become_its_tags() {
+        assert_eq!(split_tags("Сверстать #дизайн доску #motion"), ("Сверстать доску".into(), vec!["дизайн".into(), "motion".into()]));
+        assert_eq!(split_tags("#only"), ("#only".into(), vec![]));
+        assert_eq!(split_tags("a#b c"), ("a#b c".into(), vec![]));
+    }
+
+    #[test]
+    fn a_colour_for_several_cards_is_one_step_of_undo() {
+        let mut ws = workspace();
+        for t in ["А", "Б"] {
+            ws.handle(UiEvent::NewTask {
+                title: t.into(),
+                status: Status::Backlog,
+                color: None,
+            });
+        }
+        let ids: Vec<_> = ws.snapshot().columns[0].cards.iter().map(|c| c.id).collect();
+        let before: Vec<_> = ws.snapshot().columns[0].cards.iter().map(|c| c.color).collect();
+        ws.handle(UiEvent::Group(
+            ids.iter()
+                .map(|id| UiEvent::SetLook {
+                    id: *id,
+                    color: Some(5),
+                    icon: None,
+                })
+                .collect(),
+        ));
+        assert!(ws.snapshot().columns[0].cards.iter().all(|c| c.color == Some(5)));
+        ws.handle(UiEvent::Undo);
+        let after: Vec<_> = ws.snapshot().columns[0].cards.iter().map(|c| c.color).collect();
+        assert_eq!(after, before);
+        ws.handle(UiEvent::Redo);
+        assert!(ws.snapshot().columns[0].cards.iter().all(|c| c.color == Some(5)));
+    }
+
+    #[test]
+    fn archive_done_clears_the_column_and_undo_returns_it() {
+        let mut ws = workspace();
+        ws.handle(UiEvent::NewTask {
+            title: "готово".into(),
+            status: Status::Done,
+            color: None,
+        });
+        ws.handle(UiEvent::ArchiveDone);
+        assert!(ws.snapshot().columns.iter().all(|c| c.cards.is_empty()));
+        ws.handle(UiEvent::Undo);
+        assert_eq!(ws.snapshot().columns[3].cards.len(), 1);
+    }
+
+    #[test]
+    fn subtasks_stay_with_their_own_task_when_switching() {
+        let mut ws = workspace();
+        for title in ["A", "B"] {
+            ws.handle(UiEvent::NewTask {
+                title: title.into(),
+                status: Status::Backlog,
+                color: None,
+            });
+        }
+        let cards = ws.snapshot().columns[0].cards.clone();
+        let (b, a) = (cards[0].id, cards[1].id);
+        ws.handle(UiEvent::OpenTask(a));
+        ws.handle(UiEvent::SetSubtasks {
+            id: a,
+            subtasks: vec![("one".into(), false), ("two".into(), true)],
+        });
+        // Switch to B: A's list must not follow.
+        ws.handle(UiEvent::OpenTask(b));
+        let snap = ws.snapshot();
+        let find = |id| {
+            snap.columns[0]
+                .cards
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .subtasks
+                .clone()
+        };
+        assert_eq!(find(a), vec![("one".to_string(), false), ("two".to_string(), true)]);
+        assert!(find(b).is_empty());
+        ws.handle(UiEvent::SetSubtasks {
+            id: b,
+            subtasks: vec![("only b".into(), false)],
+        });
+        let snap = ws.snapshot();
+        assert_eq!(snap.columns[0].cards.iter().find(|c| c.id == a).unwrap().subtasks.len(), 2);
     }
 }

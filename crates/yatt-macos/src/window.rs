@@ -2,10 +2,10 @@
 //! against the views it already has: cards are kept per task id, updated in place
 //! and moved with animations, so reorders and column moves stay smooth.
 //!
-//! Layout: the timer row in a native toolbar unified with the titlebar (a
-//! progress ring, the digits, the phase, the controls), then the board split into
-//! three columns by
-//! full-height 1 px dividers. Each column's title and count sit in a glass chip in
+//! Layout: the timer row in a native toolbar unified with the titlebar (the
+//! digits in its middle, the controls on the right), the board running under it,
+//! split into four columns by 1 px dividers that fade in from the top. Each
+//! column's title and count sit in a small glass chip right under the toolbar, in
 //! the column's colour, floating over the cards; one header button switches the
 //! whole board between lists and stacks.
 //! The new-task field floats over the bottom of the board as a glass capsule.
@@ -27,10 +27,10 @@ use objc2_app_kit::{
     NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSEvent,
     NSEventModifierFlags, NSEventType, NSFloatingWindowLevel, NSFocusRingType, NSFont,
     NSFontWeightMedium, NSFontWeightRegular, NSImage, NSLineBreakMode, NSNormalWindowLevel,
-    NSPasteboard, NSPasteboardTypeString, NSTextAlignment, NSTextField, NSToolbar,
-    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
-    NSToolbarSpaceItemIdentifier, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSPasteboard, NSPasteboardTypeString, NSSearchField, NSSearchToolbarItem, NSTextAlignment,
+    NSTextField, NSToolbar, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier,
+    NSToolbarItem, NSToolbarSpaceItemIdentifier, NSView, NSWindow, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSArray, NSNumber, NSObjectNSKeyValueCoding, NSValue};
@@ -52,37 +52,62 @@ pub enum DemoMouse {
     Up,
 }
 use crate::classes::{
-    ActionTarget, EditCmd, FieldDelegate, Fill, FillView, FlippedView, PassView, PlainToolbarItem,
-    RootView, ToolbarDelegate, WindowDelegate, editing_in_web_view, editing_text,
+    ActionTarget, BottomFade, EditCmd, FadeLine, FieldDelegate, Fill, FillView, FlippedView,
+    PassView, PlainToolbarItem, RootView, ToolbarDelegate, WindowDelegate, editing_in_web_view,
+    editing_text,
 };
 use crate::modal::Modal;
-use crate::model::{Snapshot, TimerSnap, UiEvent, format_clock};
+use crate::model::{COLS, Snapshot, TimerSnap, UiEvent, format_clock};
 use crate::motion;
 use crate::style;
 
 pub type Sink = Rc<dyn Fn(UiEvent)>;
 
-/// The toolbar's timer item: the ring and five digits.
-const TIMER_ITEM_W: f64 = 112.0;
+/// The toolbar's timer item: room for the longest clock («0:00:00»), the
+/// digits centred in it; the item itself stands in the toolbar's middle.
+const TIMER_ITEM_W: f64 = 100.0;
 /// Height of the timer row in the toolbar.
 const TOOLBAR_H: f64 = 40.0;
-/// The progress ring: diameter and stroke, in the toolbar and in minimal mode.
-const RING_D: f64 = 22.0;
+/// The progress ring (minimal mode only): diameter and stroke.
 const RING_D_MINI: f64 = 34.0;
 const RING_LINE: f64 = 3.0;
 const PAD: f64 = 16.0;
+const GROUPING_KEY: &str = "grouping";
+/// A column is never narrower than this: four fit when the board is four times
+/// this wide, otherwise three do and the rest scroll in.
+const COLUMN_MIN_W: f64 = 270.0;
+/// The board's least width: three columns of the least width.
+const MIN_BOARD_W: f64 = 3.0 * COLUMN_MIN_W;
+/// The inspector's width.
+const INSPECTOR_W: f64 = 340.0;
 /// Column chips: height and distance from the top of the board.
-const CHIP_H: f64 = 18.0;
-const CHIP_TOP: f64 = 12.0;
+const CHIP_H: f64 = 16.0;
+const CHIP_TOP: f64 = 4.0;
+/// Column chips: the text's inset at each end, and the gap before the count
+/// (labels bring 2 pt of inset of their own, so the ink sits 2 pt further in).
+const CHIP_PAD: f64 = 4.0;
+const CHIP_GAP: f64 = 1.0;
 /// The new-task capsule.
-const CAPSULE_H: f64 = 44.0;
+const CAPSULE_H: f64 = 36.0;
 const CAPSULE_MAX_W: f64 = 460.0;
-const CAPSULE_BOTTOM: f64 = 22.0;
+/// The bottom bar's height, as the toolbar's; the capsule is centred in it.
+const BOTTOM_BAR_H: f64 = 52.0;
+/// The colour swatch in the capsule's end: its size and its distance from the edge.
+const SWATCH_D: f64 = 24.0;
+/// The text's margin from the capsule's left end (and above and below one line).
+const CAPSULE_INSET: f64 = 12.0;
+const SWATCH_INSET: f64 = 6.0;
+const CAPSULE_BOTTOM: f64 = (BOTTOM_BAR_H - CAPSULE_H) / 2.0;
+/// The fade under the capsule: from clear to the background over this height.
+const BOTTOM_FADE_H: f64 = 72.0;
+/// How far a list scrolls under the toolbar before the bar's material and
+/// hairline are fully in.
+const BAR_FADE_IN: f64 = 12.0;
 /// The clock's digits in minimal mode: font size, the step from one digit to the
 /// next and from a colon on (tabular figures, tracked tight), and height.
 const DIGITS_MINI: (f64, f64, f64, f64) = (46.0, 26.0, 12.0, 56.0);
 /// The same in the toolbar.
-const DIGITS_BAR: (f64, f64, f64, f64) = (24.0, 14.0, 7.0, 32.0);
+const DIGITS_BAR: (f64, f64, f64, f64) = (24.0, 15.0, 7.0, 32.0);
 /// Each digit's label is this much wider than its step, so the glyph is never
 /// clipped by the field's inset; neighbouring labels overlap, glyphs don't.
 const DIGIT_PAD: f64 = 6.0;
@@ -93,10 +118,22 @@ pub struct MainWindow {
     ui: Rc<Ui>,
 }
 
+/// A task in a window of its own: its pane (editor, title, tags, time) and the window.
+struct ExtraWin {
+    modal: Rc<Modal>,
+    win: Rc<crate::taskwindow::TaskWindow>,
+}
+
 struct Ui {
     mtm: MainThreadMarker,
     window: Retained<NSWindow>,
     root: Retained<RootView>,
+    /// The board's horizontal scroll view, its document, and what stays put over it.
+    hscroll: Retained<objc2_app_kit::NSScrollView>,
+    strip: Retained<FlippedView>,
+    pinned: Retained<PassView>,
+    /// The columns' split view, under the board's other layers.
+    _split_view: Retained<crate::classes::ColumnsSplit>,
     sink: Sink,
     header: Header,
     /// The timer in the system's menu bar.
@@ -104,19 +141,56 @@ struct Ui {
     toolbar: Retained<NSToolbar>,
     /// The toolbar's one item, holding the header's view outside minimal mode.
     timer_item: Retained<NSToolbarItem>,
+    search_item: Retained<NSSearchToolbarItem>,
     /// Height of the titlebar with the toolbar: where the board starts.
     top_inset: Cell<f64>,
     /// Everything below the header; hidden in minimal mode.
     board: Retained<FlippedView>,
-    header_rule: Retained<FillView>,
-    dividers: [Retained<FillView>; 2],
-    columns: [Column; 3],
+    dividers: [Retained<FillView>; COLS - 1],
+    columns: [Column; COLS],
     /// Holds the column chips above the cards; clicks elsewhere fall through.
     heads: Retained<PassView>,
     capsule: Retained<NSView>,
-    new_task: Retained<NSTextField>,
+    bottom_fade: Retained<BottomFade>,
+    new_task: crate::notes::NotesEditor,
+    placeholder: Retained<NSTextField>,
     cards: Rc<Board>,
     modal: Modal,
+    /// The inspector pane on the right: the open task.
+    inspector: Retained<objc2_app_kit::NSSplitViewItem>,
+    /// The grouping menu's three items, to tick the chosen one.
+    grouping_items: Vec<Retained<objc2_app_kit::NSMenuItem>>,
+    /// The new-task capsule's colour: the button, its popover, the chosen colour.
+    palette_button: Retained<NSButton>,
+    palette: crate::palette::Palette,
+    settings: crate::settings::SettingsWindow,
+    /// The task in a window of its own (when the settings say so).
+    task_window: crate::taskwindow::TaskWindow,
+    /// The inspector's view controller: the pane goes back to it from the window.
+    inspector_vc: Retained<objc2_app_kit::NSViewController>,
+    /// Whether the pane is in the task window now (not in the inspector).
+    in_window: Cell<bool>,
+    /// The open task goes to its own window whatever the setting (a double click).
+    force_window: Rc<Cell<bool>>,
+    /// More tasks open in windows of their own, one window per task.
+    extra: RefCell<std::collections::HashMap<TaskId, Rc<ExtraWin>>>,
+    /// Where the next such window cascades from.
+    cascade: Cell<NSPoint>,
+    new_color: Cell<usize>,
+    /// The capsule's height now: one line, or taller while the text wraps.
+    capsule_h: Cell<f64>,
+    /// The board strip's width as shown, and the move from one column count to
+    /// another in progress: (from, started at a clock second).
+    strip_shown: Cell<f64>,
+    strip_anim: Cell<Option<(f64, f64)>>,
+    visible_cols: Cell<usize>,
+    /// How many items the toolbar has without the inspector's section.
+    base_toolbar_len: Cell<usize>,
+    /// Identifiers of that section (its tracking separator first), in the
+    /// toolbar only while the inspector is open.
+    inspector_ids: Vec<Retained<NSString>>,
+    /// Set once the `Ui` exists, for the toolbar items' actions.
+    _inspector_ui: Rc<RefCell<Option<std::rc::Weak<Ui>>>>,
     minimal: Cell<bool>,
     /// The window frame to go back to when leaving minimal mode.
     saved_frame: Cell<NSRect>,
@@ -142,9 +216,8 @@ struct Header {
     /// Lists or stacks, for the whole board.
     stack: Retained<NSButton>,
     ring: Ring,
-    /// The 🍅 in the toolbar: a click starts or pauses, holding it opens the
+    /// The 🍅 in the toolbar: a click starts or pauses, the chevron opens the
     /// pomodoro's lengths.
-    hold: Retained<crate::classes::HoldButton>,
     durations: Rc<crate::durations::Durations>,
     /// The same controls as native toolbar items.
     bar: Bar,
@@ -160,10 +233,50 @@ struct Column {
     title: Retained<NSTextField>,
     count: Retained<NSTextField>,
     highlighted: Cell<bool>,
+    /// The column's middle on the board, set by the layout.
+    middle: Cell<f64>,
 }
 
 impl MainWindow {
     pub fn new(mtm: MainThreadMarker, sink: Sink) -> Self {
+        // A double click (or the context menu) opens a task in a window of its own
+        // whatever the setting: noted here, then it is an ordinary open.
+        let force_window = Rc::new(Cell::new(false));
+        let ui_slot: Rc<RefCell<Option<std::rc::Weak<Ui>>>> = Rc::new(RefCell::new(None));
+        let sink: Sink = {
+            let (real, flag, slot) = (sink, force_window.clone(), ui_slot.clone());
+            Rc::new(move |e| {
+                match e {
+                    UiEvent::OpenInWindow(id) | UiEvent::OpenTask(id)
+                        if slot
+                            .borrow()
+                            .as_ref()
+                            .and_then(|w| w.upgrade())
+                            .is_some_and(|ui| ui.focus_extra(id)) => {}
+                    UiEvent::OpenInWindow(id) => {
+                        let other_open = slot
+                            .borrow()
+                            .as_ref()
+                            .and_then(|w| w.upgrade())
+                            .and_then(|ui| ui.modal.open_task())
+                            .is_some_and(|open| open != id);
+                        if other_open {
+                            // The inspector keeps its task; this one gets a window.
+                            real(UiEvent::OpenInWindow(id));
+                        } else {
+                            flag.set(true);
+                            real(UiEvent::OpenTask(id));
+                        }
+                    }
+                    UiEvent::OpenSettings(tab) => {
+                        if let Some(ui) = slot.borrow().as_ref().and_then(|w| w.upgrade()) {
+                            ui.settings.show_tab(tab);
+                        }
+                    }
+                    e => real(e),
+                }
+            })
+        };
         // Room for three columns of cards, no more; the system keeps the size the
         // window had last time.
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(980.0, 640.0));
@@ -183,7 +296,18 @@ impl MainWindow {
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(ns_string!("yatt"));
-        window.setTitlebarAppearsTransparent(true);
+        // The board runs under the toolbar; the system softens the edge where
+        // each column's rows go under it (the columns are split-view items, so
+        // all three get the same effect).
+        window.setTitlebarAppearsTransparent(false);
+        // The system's own separator, as in Finder: the line shows when content has
+        // gone under the toolbar and not before.
+        window.setTitlebarSeparatorStyle(objc2_app_kit::NSTitlebarSeparatorStyle::None);
+        eprintln!(
+            "window titlebar separator style: {:?}, titlebar transparent: {}",
+            window.titlebarSeparatorStyle(),
+            window.titlebarAppearsTransparent()
+        );
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setMinSize(NSSize::new(760.0, 480.0));
 
@@ -192,14 +316,19 @@ impl MainWindow {
         window.setOpaque(true);
         window.setBackgroundColor(Some(&NSColor::textBackgroundColor()));
         let root = RootView::new(mtm, frame);
-        root.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        window.setContentView(Some(&root));
+        // The board's width follows the inspector (`Ui::fit_root`): only the
+        // height is automatic.
+        root.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        // The content comes from a view controller: the columns are the items of
+        // a split-view controller, as in Finder.
+        let root_vc = objc2_app_kit::NSViewController::new(mtm);
+        root_vc.setView(&root);
 
         let mut retained: Vec<Retained<AnyObject>> = Vec::new();
         retained.extend(crate::eventlog::install());
+        // The system's inline predictions in every text field of ours (kept for the
+        // life of the app).
+        std::mem::forget(crate::classes::predictions_in_field_editors());
         let header = Header::new(mtm, &sink, &mut retained);
         let status = {
             let (a, b, c) = (sink.clone(), sink.clone(), sink.clone());
@@ -242,10 +371,171 @@ impl MainWindow {
             timer_item.setMinSize(NSSize::new(TIMER_ITEM_W, TOOLBAR_H));
             timer_item.setMaxSize(NSSize::new(TIMER_ITEM_W, TOOLBAR_H));
         }
+        // Search: a native field in the toolbar; every keystroke narrows the board.
+        let search = NSSearchField::new(mtm);
+        search.setPlaceholderString(Some(ns_string!("Поиск")));
+        search.setSendsSearchStringImmediately(true);
+        let search_target = {
+            let (field, sink) = (search.clone(), sink.clone());
+            ActionTarget::new(mtm, move || {
+                sink(UiEvent::SetFilter(field.stringValue().to_string()))
+            })
+        };
+        unsafe {
+            search.setTarget(Some(&search_target));
+            search.setAction(Some(ActionTarget::sel()));
+        }
+        // The system's own search item: it sits at the right edge, grows when
+        // focused and folds back to a magnifier when left empty.
+        let search_item = NSSearchToolbarItem::initWithItemIdentifier(
+            NSSearchToolbarItem::alloc(mtm),
+            ns_string!("yatt.search"),
+        );
+        search_item.setSearchField(&search);
+        search_item.setPreferredWidthForSearchField(220.0);
+        search_item.setResignsFirstResponderWithCancel(true);
+        // AppKit's own switch (no header, found on the class at run time): the
+        // item shows as a magnifier and expands on click / beginSearchInteraction.
+        unsafe {
+            let _: () = objc2::msg_send![&*search_item, setPrefersCompactRepresentation: true];
+        }
+        retained.push(Retained::into_super(Retained::into_super(search_target)));
+        // A click outside the open search field ends editing, and an empty
+        // field folds back to the magnifier (the board takes no first responder).
+        {
+            let (field, item) = (search.clone(), search_item.clone());
+            let block = block2::RcBlock::new(
+                move |e: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
+                    let e = unsafe { e.as_ref() };
+                    if let Some(w) = field.window() {
+                        if field.currentEditor().is_some() {
+                            let r = field.convertRect_toView(field.bounds(), None);
+                            let p = e.locationInWindow();
+                            let inside = p.x >= r.origin.x
+                                && p.x <= r.origin.x + r.size.width
+                                && p.y >= r.origin.y
+                                && p.y <= r.origin.y + r.size.height;
+                            if !inside {
+                                let empty = field.stringValue().to_string().is_empty();
+                                w.makeFirstResponder(None);
+                                if empty {
+                                    item.endSearchInteraction();
+                                }
+                            }
+                        }
+                    }
+                    e as *const _ as *mut _
+                },
+            );
+            let mask = objc2_app_kit::NSEventMask::LeftMouseDown
+                | objc2_app_kit::NSEventMask::RightMouseDown;
+            if let Some(m) = unsafe {
+                objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block)
+            } {
+                retained.push(m);
+            }
+        }
+        let split_view = crate::classes::ColumnsSplit::new(mtm);
+        split_view.setVertical(true);
+        split_view.setDividerStyle(objc2_app_kit::NSSplitViewDividerStyle::Thin);
+        // The toolbar follows the column dividers: one section per column, so each
+        // column's scroll view gets the edge effect under its own part of the bar.
+        let seps: Vec<Retained<NSToolbarItem>> = (0..COLS - 1)
+            .map(|i| {
+                let t = objc2_app_kit::NSTrackingSeparatorToolbarItem::trackingSeparatorToolbarItemWithIdentifier_splitView_dividerIndex(
+                    &NSString::from_str(&format!("yatt.sep{i}")),
+                    &split_view,
+                    i as isize,
+                );
+                Retained::into_super(t)
+            })
+            .collect();
         let toolbar =
             NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("yatt.toolbar"));
-        // [ring, digits, phase] … [Старт] [Секундомер] [Пропустить] [Стоп] [▤ ⤡]
+        // … [digits] … [Старт] [Секундомер] [Пропустить] [Стоп] [▤ ⤡]
         let bar = &header.bar;
+        let inspector_ui = ui_slot.clone();
+        // The inspector's own section of the toolbar (right of the inspector's
+        // tracking separator): palette, trash, close. Hidden while it is shut.
+        let inspector_items: Vec<Retained<NSToolbarItem>> = [
+            ("yatt.look", "paintpalette", "Цвет, иконка, статус"),
+            ("yatt.trash", "trash", "Удалить (⌘Z вернёт)"),
+            ("yatt.closeTask", "xmark", "Закрыть (esc)"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (id, sym, tip))| {
+            let item = NSToolbarItem::initWithItemIdentifier(
+                NSToolbarItem::alloc(mtm),
+                &NSString::from_str(id),
+            );
+            item.setLabel(&NSString::from_str(tip));
+            item.setToolTip(Some(&NSString::from_str(tip)));
+            item.setImage(symbol(sym, tip).as_deref());
+            let weak = inspector_ui.clone();
+            let target = ActionTarget::new(mtm, move || {
+                if let Some(ui) = weak.borrow().as_ref().and_then(|w| w.upgrade()) {
+                    match i {
+                        0 => ui.modal.toggle_picker(),
+                        1 => ui.modal.delete_open(),
+                        _ => ui.modal.close_open(),
+                    }
+                }
+            });
+            unsafe {
+                item.setTarget(Some(&target));
+                item.setAction(Some(ActionTarget::sel()));
+            }
+            retained.push(Retained::into_super(Retained::into_super(target)));
+            item
+        })
+        .collect();
+        // The grouping dropdown: a native menu item with a chevron.
+        let grouping_item = {
+            use crate::board::Grouping;
+            let item = objc2_app_kit::NSMenuToolbarItem::initWithItemIdentifier(
+                objc2_app_kit::NSMenuToolbarItem::alloc(mtm),
+                ns_string!("yatt.grouping"),
+            );
+            item.setLabel(ns_string!("Группировка"));
+            item.setToolTip(Some(ns_string!("Группировка карточек")));
+            item.setImage(symbol("rectangle.3.group", "Группировка").as_deref());
+            item.setShowsIndicator(true);
+            let menu = objc2_app_kit::NSMenu::new(mtm);
+            let saved = load_grouping();
+            let mut menu_items: Vec<Retained<objc2_app_kit::NSMenuItem>> = Vec::new();
+            for (title, g) in [
+                ("Без группировки", Grouping::None),
+                ("По тегу", Grouping::Tag),
+                ("По цвету", Grouping::Color),
+            ] {
+                let weak = inspector_ui.clone();
+                let target = ActionTarget::new(mtm, move || {
+                    if let Some(ui) = weak.borrow().as_ref().and_then(|w| w.upgrade()) {
+                        ui.set_grouping(g);
+                    }
+                });
+                let it = unsafe {
+                    objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+                        objc2_app_kit::NSMenuItem::alloc(mtm),
+                        &NSString::from_str(title),
+                        Some(ActionTarget::sel()),
+                        ns_string!(""),
+                    )
+                };
+                unsafe { it.setTarget(Some(&target)) };
+                it.setState(if g == saved {
+                    objc2_app_kit::NSControlStateValueOn
+                } else {
+                    objc2_app_kit::NSControlStateValueOff
+                });
+                menu.addItem(&it);
+                menu_items.push(it);
+                retained.push(Retained::into_super(Retained::into_super(target)));
+            }
+            item.setMenu(&menu);
+            (item, menu_items)
+        };
         let items: Vec<Retained<NSToolbarItem>> = vec![
             timer_item.clone(),
             bar.start.clone(),
@@ -254,113 +544,375 @@ impl MainWindow {
             bar.stop.clone(),
             bar.stack.clone(),
             bar.mini.clone(),
+            Retained::into_super(search_item.clone()),
+            seps[0].clone(),
+            seps[1].clone(),
+            inspector_items[0].clone(),
+            inspector_items[1].clone(),
+            inspector_items[2].clone(),
+            seps[2].clone(),
+            Retained::into_super(grouping_item.0.clone()),
         ];
         // The toolbar gives neighbouring items one shared bubble; a fixed space
         // between two items gives each its own.
         let id = |item: &Retained<NSToolbarItem>| item.itemIdentifier();
         let flexible = unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy();
         let space = unsafe { NSToolbarSpaceItemIdentifier }.copy();
+        // The timer in the middle of the toolbar (a centred item, so it stays
+        // there as the window resizes), the controls on the right.
+        let space2 = space.clone();
+        let (space3, space4, space5) = (space.clone(), space.clone(), space.clone());
+        let flexible2_space = space.clone();
+        // The timer right after the traffic lights, the start and stopwatch buttons
+        // beside it; the view, grouping and search at the right edge. The
+        // separators follow the column dividers. The inspector's section is only
+        // there while it is open (`Ui::set_inspector` adds and removes it).
         let order: Vec<Retained<NSString>> = vec![
             id(&items[0]),
-            flexible,
+            space3,
             id(&items[1]),
-            space.clone(),
+            space4,
             id(&items[2]),
-            space.clone(),
+            space5,
             id(&items[3]),
             space.clone(),
             id(&items[4]),
-            space,
+            flexible,
             id(&items[5]),
+            space2,
+            id(&items[14]),
+            flexible2_space,
+            id(&items[7]),
+        ];
+        // The inspector's palette and trash in one bubble at the left of its section,
+        // «close» in a bubble of its own at the right edge.
+        let inspector_ids: Vec<Retained<NSString>> = vec![
+            unsafe { objc2_app_kit::NSToolbarInspectorTrackingSeparatorItemIdentifier }.copy(),
+            id(&items[10]),
+            id(&items[11]),
+            unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy(),
+            id(&items[12]),
         ];
         let order = if crate::model::MINIMAL_MODE {
             [order, vec![id(&items[6])]].concat()
         } else {
             order
         };
-        let toolbar_delegate = ToolbarDelegate::new(mtm, items, order);
+        let toolbar_delegate = ToolbarDelegate::new(mtm, items, order, inspector_ids.clone());
         toolbar.setDelegate(Some(ProtocolObject::from_ref(&*toolbar_delegate)));
         toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
         toolbar.setAllowsUserCustomization(false);
-        window.setToolbar(Some(&toolbar));
-        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        // The toolbar's own rule is on (the system draws it only when content is under
+        // the toolbar; the style on the window and the split items decides when).
+        #[allow(deprecated)]
+        toolbar.setShowsBaselineSeparator(true);
         retained.push(Retained::into_super(Retained::into_super(toolbar_delegate)));
 
-        let board = FlippedView::new(mtm, NSRect::ZERO);
-        root.addSubview(&board);
-        let header_rule = FillView::new(mtm, Fill::Separator);
-        board.addSubview(&header_rule);
-
-        let columns = [0, 1, 2].map(|i| Column::new(mtm, i));
-        for c in &columns {
-            board.addSubview(&c.view);
-        }
-        let dividers = [
-            FillView::new(mtm, Fill::Separator),
-            FillView::new(mtm, Fill::Separator),
-        ];
-        for d in &dividers {
-            board.addSubview(d);
-        }
         // The board tints the column under a dragged card through a weak handle,
         // filled in once `Ui` exists.
         let tint_target: Rc<RefCell<Option<std::rc::Weak<Ui>>>> = Rc::new(RefCell::new(None));
+        let tint_target_for_board = tint_target.clone();
+        let columns: [Column; COLS] = std::array::from_fn(|i| Column::new(mtm, i));
+        let split_vc = objc2_app_kit::NSSplitViewController::new(mtm);
+        split_vc.setSplitView(&split_view);
+        let modal = Modal::new(mtm, &sink);
+        // Created before its cards: each column's scroll view goes into the
+        // column's own view controller (the canvas and the chips float over them).
         let cards = {
-            let tint_target = tint_target.clone();
+            let tint_target = tint_target_for_board.clone();
             Board::new(mtm, sink.clone(), move |col| {
                 if let Some(ui) = tint_target.borrow().as_ref().and_then(|w| w.upgrade()) {
-                    for i in 0..3 {
+                    for i in 0..COLS {
                         ui.set_highlight(i, Some(i) == col);
                     }
                 }
             })
         };
+        // The columns' scroll views go into the column views, which lie side by
+        // side in `strip`, the document of one horizontal scroll view: the board's
+        // own split-view item, with the inspector the other.
+        for (i, c) in columns.iter().enumerate() {
+            let scroll = cards.scroll_view(i);
+            scroll.setFrame(c.view.bounds());
+            c.view.addSubview(scroll);
+        }
+        let hscroll = objc2_app_kit::NSScrollView::new(mtm);
+        hscroll.setDrawsBackground(false);
+        hscroll.setHasHorizontalScroller(false);
+        hscroll.setHasVerticalScroller(false);
+        hscroll.setHorizontalScrollElasticity(objc2_app_kit::NSScrollElasticity::Automatic);
+        hscroll.setVerticalScrollElasticity(objc2_app_kit::NSScrollElasticity::None);
+        // The columns run under the toolbar themselves; this one adds no inset.
+        hscroll.setAutomaticallyAdjustsContentInsets(false);
+        let strip = FlippedView::new(mtm, NSRect::ZERO);
+        hscroll.setDocumentView(Some(&strip));
+        cards.set_outer_scroll(hscroll.clone());
+        {
+            let vc = objc2_app_kit::NSViewController::new(mtm);
+            vc.setView(&hscroll);
+            let item = objc2_app_kit::NSSplitViewItem::splitViewItemWithViewController(&vc);
+            item.setCanCollapse(false);
+            item.setMinimumThickness(MIN_BOARD_W);
+            // The system's line under the toolbar, as in Finder: there while rows
+            // are scrolled under it, gone at the top. The outer horizontal scroll
+            // view hides the columns from the system, so we say when: only when it
+            // changes, and nothing in the toolbar is touched.
+            item.setTitlebarSeparatorStyle(objc2_app_kit::NSTitlebarSeparatorStyle::None);
+            {
+                let item = item.clone();
+                let window = window.clone();
+                let shown = std::cell::Cell::new(false);
+                *cards.on_scrolled.borrow_mut() = Some(Box::new(move |up: f64| {
+                    let want = up > 0.5;
+                    if shown.replace(want) != want {
+                        let style = if want {
+                            objc2_app_kit::NSTitlebarSeparatorStyle::Line
+                        } else {
+                            objc2_app_kit::NSTitlebarSeparatorStyle::None
+                        };
+                        // The window's own style and the board item's, together.
+                        window.setTitlebarSeparatorStyle(style);
+                        item.setTitlebarSeparatorStyle(style);
+                        #[allow(deprecated)]
+                        let rule = window.toolbar().is_some_and(|t| t.showsBaselineSeparator());
+                        eprintln!(
+                            "toolbar line: {want}: window {:?}, item {:?}, toolbar style {:?}, rule {}",
+                            window.titlebarSeparatorStyle(),
+                            item.titlebarSeparatorStyle(),
+                            window.toolbarStyle(),
+                            rule,
+                        );
+                    }
+                }));
+            }
+            split_vc.addSplitViewItem(&item);
+            unsafe { retained.push(Retained::cast_unchecked::<AnyObject>(vc)) };
+        }
+        // The open task lives in an inspector pane on the right, as in Calendar:
+        // collapsed until a card is opened.
+        let inspector = {
+            let vc = objc2_app_kit::NSViewController::new(mtm);
+            vc.setView(&modal.panel);
+            let item = objc2_app_kit::NSSplitViewItem::inspectorWithViewController(&vc);
+            item.setMinimumThickness(INSPECTOR_W);
+            item.setMaximumThickness(640.0);
+            item.setPreferredThicknessFraction(0.0);
+            item.setCanCollapse(true);
+            item.setCollapsed(true);
+            item.setTitlebarSeparatorStyle(objc2_app_kit::NSTitlebarSeparatorStyle::None);
+            split_vc.addSplitViewItem(&item);
+            let vc_keep = vc.clone();
+            unsafe { retained.push(Retained::cast_unchecked::<AnyObject>(vc)) };
+            (item, vc_keep)
+        };
+        let (inspector, inspector_vc) = inspector;
+        // The split-view controller is the window's own content controller, as in
+        // Finder, so the toolbar knows the three columns and gives each one its
+        // scroll edge effect. Everything else (board, modal) lies over it in
+        // `root`, a non-arranged subview of the split view.
+        // The toolbar after the columns are split items (its tracking separators
+        // follow their dividers), before the controller becomes the content.
+        window.setToolbar(Some(&toolbar));
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        window.setContentViewController(Some(&split_vc));
+        split_vc.view().layoutSubtreeIfNeeded();
+        // The board layers (cards, chips, drops) lie over the columns in the same
+        // strip, so they scroll sideways with them.
+        for c in &columns {
+            root.addSubview(&c.view);
+        }
+        strip.addSubview(&root);
+        unsafe {
+            retained.push(Retained::cast_unchecked::<AnyObject>(root_vc.clone()));
+            retained.push(Retained::cast_unchecked::<AnyObject>(split_vc.clone()));
+        }
+
+        let board = FlippedView::new(mtm, NSRect::ZERO);
+        root.addSubview(&board);
+        // The capsule and the fade under it stay put over the scrolling columns.
+        let pinned = PassView::new(mtm);
+        split_view.addSubview(&pinned);
+        let dividers: [Retained<FillView>; COLS - 1] = std::array::from_fn(|_| FillView::new(mtm, Fill::Separator));
+        // The lines between the columns, under the cards.
+        for d in &dividers {
+            board.addSubview(d);
+        }
         board.addSubview(&cards.canvas);
         let heads = PassView::new(mtm);
-        for c in &columns {
-            heads.addSubview(&c.chip_glass);
-            heads.addSubview(&c.chip);
-        }
         board.addSubview(&heads);
 
         // The new-task capsule floats over the cards, under the dragged ones.
         let (capsule, capsule_content) = style::glass(mtm, CAPSULE_H / 2.0);
-        let new_task = NSTextField::textFieldWithString(ns_string!(""), mtm);
-        new_task.setPlaceholderString(Some(ns_string!(
-            "Новая задача  ·  ↩ в бэклог  ·  ⌘↩ в работу"
-        )));
-        new_task.setBordered(false);
-        new_task.setBezeled(false);
-        new_task.setDrawsBackground(false);
-        new_task.setFocusRingType(NSFocusRingType::None);
-        new_task.setFont(Some(&NSFont::systemFontOfSize(14.0)));
-        capsule_content.addSubview(&new_task);
-        board.addSubview(&capsule);
+        // Nothing of the editor shows outside the capsule while it grows.
+        capsule_content.setWantsLayer(true);
+        if let Some(l) = capsule_content.layer() {
+            l.setMasksToBounds(true);
+        }
+        // The capsule is a small editor of the same native kind as the notes: the first
+        // line is the task's name, lines after it may be checklists, lists, #tags.
+        let new_task = crate::notes::NotesEditor::new(mtm, |_| {});
+        new_task.use_pin_clip(mtm);
+        new_task.view.setDrawsBackground(false);
+        new_task.view.setHasVerticalScroller(false);
+        new_task.set_inset(NSSize::new(CAPSULE_INSET, (CAPSULE_H - 17.0) / 2.0));
+        capsule_content.addSubview(&new_task.view);
+        let placeholder = NSTextField::labelWithString(
+            ns_string!("Новая задача  ·  ↩ в бэклог  ·  ⌘↩ в работу"),
+            mtm,
+        );
+        placeholder.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+        placeholder.setTextColor(Some(&NSColor::placeholderTextColor()));
+        capsule_content.addSubview_positioned_relativeTo(
+            &placeholder,
+            objc2_app_kit::NSWindowOrderingMode::Below,
+            Some(&new_task.view),
+        );
+        let palette_button = {
+            let b = NSButton::new(mtm);
+            // The native hover: a circular bezel that shows only under the pointer.
+            b.setBordered(true);
+            b.setBezelStyle(objc2_app_kit::NSBezelStyle::Circular);
+            b.setShowsBorderOnlyWhileMouseInside(true);
+            b.setImage(symbol("circle.fill", "Цвет новой задачи").as_deref());
+            b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+            b.setToolTip(Some(ns_string!("Цвет новой задачи")));
+            capsule_content.addSubview(&b);
+            b
+        };
+        style::set_recolor_by_tag(crate::settings::recolor_by_tag());
+        style::set_tag_colors(crate::settings::tag_colors());
+        style::set_tag_colors(crate::settings::tag_colors());
         board.addSubview(&cards.overlay);
+        // The cards fade out under the capsule: the fade and the capsule above
+        // every card, flying and dragged ones too, explicitly (own layers, own
+        // z), so nothing added in a hurry ends up over them.
+        let bottom_fade = BottomFade::new(mtm);
+        bottom_fade.setWantsLayer(true);
+        // No gradient under the capsule.
+        bottom_fade.setHidden(true);
+        pinned.addSubview(&bottom_fade);
+        pinned.addSubview(&capsule);
+        for (v, z) in [
+            (&*cards.overlay as &NSView, crate::board::OVERLAY_Z),
+            (&bottom_fade, 20.0),
+            (&capsule, 30.0),
+        ] {
+            v.setWantsLayer(true);
+            if let Some(layer) = v.layer() {
+                layer.setZPosition(z);
+            }
+        }
 
-        let modal = Modal::new(mtm, &sink);
-        root.addSubview(&modal.dim);
-        root.addSubview(&modal.panel);
-
+        let palette = {
+            let pick_ui = inspector_ui.clone();
+            crate::palette::Palette::new(mtm, move |hue| {
+                if let Some(ui) = pick_ui.borrow().as_ref().and_then(|w| w.upgrade()) {
+                    ui.pick_color(hue);
+                }
+            })
+        };
+        let settings = {
+            let ui_slot = inspector_ui.clone();
+            let tags_slot = inspector_ui.clone();
+            crate::settings::SettingsWindow::new(
+                mtm,
+                Rc::new(move || {
+                    if let Some(ui) = ui_slot.borrow().as_ref().and_then(|w| w.upgrade()) {
+                        ui.apply_settings();
+                    }
+                }),
+                Rc::new(move || {
+                    // Every tag on the board, once, in order of first appearance.
+                    let mut out: Vec<String> = Vec::new();
+                    if let Some(ui) = tags_slot.borrow().as_ref().and_then(|w| w.upgrade())
+                        && let Some(snap) = ui.last.borrow().as_ref()
+                    {
+                        for col in &snap.columns {
+                            for card in &col.cards {
+                                for t in &card.tags {
+                                    if !out.contains(t) {
+                                        out.push(t.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    out
+                }),
+                sink.clone(),
+            )
+        };
+        let task_window = {
+            let (look, trash, close, closed) = (
+                inspector_ui.clone(),
+                inspector_ui.clone(),
+                inspector_ui.clone(),
+                inspector_ui.clone(),
+            );
+            let call = |slot: Rc<RefCell<Option<std::rc::Weak<Ui>>>>, f: fn(&Ui)| -> Rc<dyn Fn()> {
+                Rc::new(move || {
+                    if let Some(ui) = slot.borrow().as_ref().and_then(|w| w.upgrade()) {
+                        f(&ui);
+                    }
+                })
+            };
+            let closed_slot = closed;
+            crate::taskwindow::TaskWindow::new(
+                mtm,
+                call(look, |ui| ui.modal.toggle_picker()),
+                call(trash, |ui| ui.modal.delete_open()),
+                call(close, |ui| ui.modal.close_open()),
+                move || {
+                    if let Some(ui) = closed_slot.borrow().as_ref().and_then(|w| w.upgrade()) {
+                        ui.modal.close_open();
+                    }
+                },
+            )
+        };
         let ui = Rc::new(Ui {
             mtm,
             window,
             root,
+            hscroll,
+            strip,
+            pinned,
+            _split_view: split_view,
             sink: sink.clone(),
             header,
             status,
             toolbar,
             timer_item,
+            search_item,
             top_inset: Cell::new(52.0),
             board,
-            header_rule,
             dividers,
             columns,
             heads,
             capsule,
+            bottom_fade,
             new_task,
+            placeholder,
             cards,
             modal,
+            inspector,
+            grouping_items: grouping_item.1,
+            palette_button,
+            palette,
+            settings,
+            task_window,
+            inspector_vc,
+            in_window: Cell::new(false),
+            force_window,
+            extra: RefCell::default(),
+            cascade: Cell::new(NSPoint::ZERO),
+            new_color: Cell::new(crate::settings::default_color()),
+            capsule_h: Cell::new(CAPSULE_H),
+            strip_shown: Cell::new(0.0),
+            strip_anim: Cell::new(None),
+            visible_cols: Cell::new(0),
+            inspector_ids,
+            base_toolbar_len: Cell::new(0),
+            _inspector_ui: inspector_ui.clone(),
             minimal: Cell::new(false),
             saved_frame: Cell::new(NSRect::ZERO),
             last: RefCell::new(None),
@@ -368,9 +920,18 @@ impl MainWindow {
             _retained: RefCell::new(retained),
         });
         *tint_target.borrow_mut() = Some(Rc::downgrade(&ui));
+        *inspector_ui.borrow_mut() = Some(Rc::downgrade(&ui));
         Ui::wire(&ui);
 
-        let delegate = WindowDelegate::new(mtm, move || sink(UiEvent::Quit));
+        // The red button hides the window (the app and its timer keep running; the
+        // Dock icon brings it back), once the edits still in the fields are saved.
+        let weak = Rc::downgrade(&ui);
+        let delegate = WindowDelegate::new(mtm, move || {
+            if let Some(ui) = weak.upgrade() {
+                let target = ui.clone();
+                ui.save_edits_then(move || target.window.orderOut(None));
+            }
+        });
         ui.window
             .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         ui._retained
@@ -378,7 +939,15 @@ impl MainWindow {
             .push(Retained::into_super(Retained::into_super(delegate)));
 
         ui.layout();
-        ui.window.center();
+        // Size and place come back from the last run; the first run centres.
+        let frame_name = ns_string!("yatt.main");
+        if !ui.window.setFrameUsingName(frame_name) {
+            ui.window.center();
+        }
+        ui.window.setFrameAutosaveName(frame_name);
+        if stacks_saved() {
+            ui.toggle_stack();
+        }
         ui.window.makeKeyAndOrderFront(None);
         ui.window.makeFirstResponder(Some(&ui.root));
         Self { ui }
@@ -388,12 +957,31 @@ impl MainWindow {
         self.ui.render(snap);
     }
 
+    /// Saves what is still being typed (the open task's title and notes), then
+    /// calls `done`, which sends its events behind those edits. For quitting.
+    pub fn save_edits_then(&self, done: impl FnOnce() + 'static) {
+        self.ui.save_edits_then(done);
+    }
+
+    /// Brings the window back after the red button hid it.
+    pub fn show(&self) {
+        self.ui.window.makeKeyAndOrderFront(None);
+    }
+
     /// cmd-N: put the cursor into the new-task field.
     pub fn focus_new_task(&self) {
         if self.ui.minimal.get() {
             self.ui.toggle_minimal();
         }
-        self.ui.window.makeFirstResponder(Some(&self.ui.new_task));
+        self.ui.window.makeFirstResponder(Some(&*self.ui.new_task.responder()));
+    }
+
+    /// cmd-F: the toolbar search expands and takes the cursor.
+    pub fn focus_search(&self) {
+        if self.ui.minimal.get() {
+            self.ui.toggle_minimal();
+        }
+        self.ui.search_item.beginSearchInteraction();
     }
 
     /// cmd-shift-M: the timer alone in a small floating window, or back to the board.
@@ -407,7 +995,11 @@ impl MainWindow {
 
     /// cmd-Z while typing undoes the typing, not the board. Returns true when it did.
     pub fn text_undo(&self, redo: bool) -> bool {
-        if !editing_text(&self.ui.window) {
+        // The key window's editor: the board's, the inspector's or any task window's.
+        let key = NSApplication::sharedApplication(self.ui.mtm)
+            .keyWindow()
+            .unwrap_or_else(|| self.ui.window.clone());
+        if !editing_text(&key) {
             return false;
         }
         // The notes editor keeps its own history.
@@ -505,6 +1097,11 @@ impl MainWindow {
 
     /// Development aid: one fixed board step of `dt` seconds, then the window
     /// lays out and draws, as a display cycle would.
+    /// Development aid: see `Board::demo_settle_time`.
+    pub fn demo_settle_time(&self) -> (f64, f64) {
+        self.ui.cards.demo_settle_time()
+    }
+
     pub fn demo_step(&self, dt: f64) {
         self.ui.cards.demo_step(dt);
         if let Some(content) = self.ui.window.contentView() {
@@ -521,6 +1118,26 @@ impl MainWindow {
 
     /// Development aid: a scroll of `down` points over `at`: over a stack,
     /// down fans it out and up folds it.
+    pub fn show_settings(&self) {
+        self.ui.show_settings();
+    }
+
+    pub fn capture_task_window_png(&self, path: &str) -> bool {
+        self.ui.task_window.capture_png(path)
+    }
+
+    pub fn capture_settings_png(&self, path: &str) -> bool {
+        self.ui.settings.capture_png(path)
+    }
+
+    pub fn demo_is_stacked(&self) -> bool {
+        self.ui.cards.is_stacked()
+    }
+
+    pub fn demo_scroll_to(&self, ci: usize, y: f64) {
+        self.ui.cards.demo_scroll_to(ci, y);
+    }
+
     pub fn demo_scroll_at(&self, at: (f64, f64), down: f64) {
         self.ui.cards.demo_scroll_at(at, down);
     }
@@ -562,6 +1179,112 @@ impl MainWindow {
         self.ui.cards.is_fanned()
     }
 
+    /// Development aid: the task panel's frame, angle, openness and alphas (dim, panel,
+    /// controls, card text).
+    pub fn demo_modal_state(&self) -> (NSRect, f64, f64, [f64; 4]) {
+        self.ui.modal.debug_state()
+    }
+
+    /// Development aid: types into the open task's title and notes, as a user
+    /// still in the middle of both.
+    /// Development aid: how many task windows besides the inspector are open, and
+    /// each one's task and editor text.
+    pub fn demo_extra_report(&self) -> Vec<(TaskId, String)> {
+        self.ui
+            .extra
+            .borrow()
+            .iter()
+            .map(|(id, ex)| (*id, ex.modal.debug_notes()))
+            .collect()
+    }
+
+    /// Development aid: types into the task window of `id` (title and notes).
+    pub fn demo_extra_type(&self, id: TaskId, title: &str, notes: &str) {
+        let ex = self.ui.extra.borrow().get(&id).cloned();
+        if let Some(ex) = ex {
+            ex.modal.debug_type(title, notes);
+        }
+    }
+
+    /// Development aid: undoes in the editor of the task window of `id`, as ⌘Z
+    /// with that window key would.
+    pub fn demo_extra_undo(&self, id: TaskId) -> bool {
+        let ex = self.ui.extra.borrow().get(&id).cloned();
+        let Some(ex) = ex else { return false };
+        ex.win.focus();
+        ex.modal.editor_undo_native()
+    }
+
+    pub fn demo_type(&self, title: &str, notes: &str) {
+        self.ui.modal.debug_type(title, notes);
+    }
+
+    /// Development aid: the notes editor's place and its text's, on stderr.
+    pub fn demo_editor_geometry(&self) {
+        self.ui.modal.debug_editor_geometry();
+    }
+
+    /// Development aid: switches the window to the dark or light appearance, as
+    /// the system would.
+    pub fn demo_appearance(&self, dark: bool) {
+        let name = if dark {
+            unsafe { NSAppearanceNameDarkAqua }
+        } else {
+            unsafe { NSAppearanceNameAqua }
+        };
+        self.ui
+            .window
+            .setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
+    }
+
+    /// Development aid: the clock digits' middle and the window's, in window
+    /// points, and how wide a rounded clock digit and colon draw.
+    pub fn demo_timer_center(&self) -> (f64, f64, f64, f64) {
+        let b = &self.ui.header.digits_box;
+        let r = b.convertRect_toView(b.bounds(), None);
+        let digit = |c: &str| {
+            let font = clock_font(DIGITS_BAR.0);
+            let attrs = objc2_foundation::NSDictionary::from_retained_objects(
+                &[unsafe { objc2_app_kit::NSFontAttributeName }],
+                &[Retained::into_super(Retained::into_super(font))],
+            );
+            unsafe { NSString::from_str(c).sizeWithAttributes(Some(&attrs)) }.width
+        };
+        (
+            r.origin.x + r.size.width / 2.0,
+            self.ui.window.frame().size.width / 2.0,
+            digit("0"),
+            digit(":"),
+        )
+    }
+
+    /// Development aid: whether the bottom fade is shown and stands above every
+    /// other view on the board (subview order and layer z).
+    pub fn demo_fade_on_top(&self) -> bool {
+        let views = self.ui.pinned.subviews();
+        let fade: &NSView = &self.ui.bottom_fade;
+        let Some(i) = views.iter().position(|v| std::ptr::eq(&*v, fade)) else {
+            return false;
+        };
+        let z = |v: &NSView| v.layer().map_or(0.0, |l| l.zPosition());
+        let capsule: &NSView = &self.ui.capsule;
+        !fade.isHidden()
+            && fade.alphaValue() > 0.99
+            && views.iter().enumerate().all(|(j, v)| {
+                std::ptr::eq(&*v, capsule) || std::ptr::eq(&*v, fade) || (j < i && z(&v) < z(fade))
+            })
+    }
+
+    /// Development aid: each column's chip frame and the column's middle, in the
+    /// board's points.
+    pub fn demo_chips(&self) -> Vec<(NSRect, f64)> {
+        self.ui
+            .columns
+            .iter()
+            .map(|c| (c.chip.frame(), c.middle.get()))
+            .collect()
+    }
+
     /// Development aid: the board's list/stack toggle.
     pub fn demo_toggle_stack(&self) {
         self.ui.toggle_stack();
@@ -569,11 +1292,131 @@ impl MainWindow {
 
     /// Development aid: types a task into the new-task field and submits it.
     pub fn demo_new_task(&self, title: &str, in_progress: bool) {
-        self.ui.new_task.setStringValue(&NSString::from_str(title));
+        self.ui.new_task.set_text(title);
         self.ui.submit_new_task(in_progress);
     }
 
+    /// Development aid: types `text` into the capsule as the keyboard would (the
+    /// text view's own insertion path, caret scrolling and all).
+    pub fn demo_capsule_type(&self, text: &str) {
+        self.ui.new_task.debug_type(text);
+    }
+
+    /// Development aid: a real ⇧↩ (posted to the event queue, so the run loop
+    /// delivers it as it would a key) into the capsule, or plain typed `text` as
+    /// key events when `text` is not empty.
+    pub fn demo_capsule_key(&self, text: &str, shift_return: bool) {
+        use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+        let Some(window) = self.ui.root.window() else { return };
+        window.makeFirstResponder(Some(self.ui.new_task.responder()));
+        let mtm = self.ui.mtm;
+        let app = NSApplication::sharedApplication(mtm);
+        let post = |chars: &str, code: u16, flags: NSEventModifierFlags| {
+            let s = NSString::from_str(chars);
+            for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                if let Some(e) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    kind, NSPoint::ZERO, flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+                ) {
+                    app.postEvent_atStart(&e, false);
+                }
+            }
+        };
+        if shift_return {
+            post("\r", 36, NSEventModifierFlags::Shift);
+        }
+        if text == "\u{8}" {
+            // Backspace.
+            post("\u{7f}", 51, NSEventModifierFlags::empty());
+            return;
+        }
+        for ch in text.chars() {
+            post(&ch.to_string(), 0, NSEventModifierFlags::empty());
+        }
+    }
+
+    /// Development aid: one sample of the capsule while it grows, from the
+    /// presentation layers (what is on screen), in the window's coordinates:
+    /// the capsule's edges, the first text line's, and their distances.
+    pub fn demo_capsule_probe(&self) -> String {
+        use objc2_quartz_core::CALayer;
+        let pres = |l: &CALayer| unsafe { l.presentationLayer() }.unwrap_or_else(|| objc2::Message::retain(l));
+        let Some(root) = self.ui.root.layer() else { return "no root layer".into() };
+        let root = pres(&root);
+        let Some(cl) = self.ui.capsule.layer() else { return "no capsule layer".into() };
+        let cap = pres(&cl).convertRect_toLayer(self.ui.capsule.bounds(), Some(&root));
+        let Some((line, tl)) = self.ui.new_task.debug_first_line() else { return "no text".into() };
+        let ln = pres(&tl).convertRect_toLayer(line, Some(&root));
+        format!(
+            "cap y {:.2}..{:.2} line y {:.2}..{:.2} d_min {:.2} d_max {:.2}",
+            cap.origin.y,
+            cap.origin.y + cap.size.height,
+            ln.origin.y,
+            ln.origin.y + ln.size.height,
+            ln.origin.y - cap.origin.y,
+            (cap.origin.y + cap.size.height) - (ln.origin.y + ln.size.height),
+        )
+    }
+
     /// Development aid: prints the notes editor's rendered HTML to stderr.
+    pub fn demo_capsule_text(&self, text: &str) {
+        self.ui.new_task.set_text(text);
+        self.ui.update_capsule_height();
+        eprintln!("capsule: h {:.1}; {}", self.ui.capsule_h.get(), self.ui.new_task.debug_geometry());
+    }
+
+    /// Development aid: the time editor with a sample log, as a PNG.
+    pub fn demo_time_editor_png(&self, path: &str) -> bool {
+        self.ui.modal.debug_time_editor(path)
+    }
+
+    /// Development aid: what lies over and under the toolbar's bottom edge: the
+    /// frame view's children in z-order, and every view of the content that
+    /// crosses that edge.
+    pub fn demo_dump_toolbar_edge(&self) {
+        let Some(content) = self.ui.window.contentView() else { return };
+        let Some(frame_view) = (unsafe { content.superview() }) else { return };
+        let top = self.ui.top_inset.get();
+        eprintln!("edge: top inset {top}, content frame {:?}, frame view {:?}", content.frame(), frame_view.frame());
+        for (i, v) in frame_view.subviews().iter().enumerate() {
+            eprintln!("edge: frame view child {i}: {} frame {:?} hidden {} alpha {}", v.class().name().to_str().unwrap_or("?"), v.frame(), v.isHidden(), v.alphaValue());
+            if i > 0 || v.class().name().to_str().unwrap_or("").contains("Titlebar") {
+                for (j, s) in v.subviews().iter().enumerate().take(12) {
+                    eprintln!("edge:    child {j}: {} frame {:?} hidden {}", s.class().name().to_str().unwrap_or("?"), s.frame(), s.isHidden());
+                }
+            }
+        }
+        // The band of the edge, in window coordinates (y from the top).
+        let h = frame_view.bounds().size.height;
+        let edge_y = h - top;
+        fn walk(v: &objc2_app_kit::NSView, root: &objc2_app_kit::NSView, edge_y: f64, depth: usize, out: &mut usize) {
+            for s in v.subviews().iter() {
+                if s.isHidden() { continue; }
+                let r = root.convertRect_fromView(s.bounds(), Some(&s));
+                let (lo, hi) = (r.origin.y, r.origin.y + r.size.height);
+                if lo <= edge_y && hi >= edge_y && *out < 60 {
+                    *out += 1;
+                    eprintln!("edge: {}{} frame in window {:?} alpha {}", "  ".repeat(depth), s.class().name().to_str().unwrap_or("?"), r, s.alphaValue());
+                }
+                walk(&s, root, edge_y, depth + 1, out);
+            }
+        }
+        let mut n = 0;
+        walk(&frame_view, &frame_view, edge_y, 0, &mut n);
+    }
+
+    /// Development aid: the colour popover with `selected` ticked, as a PNG.
+    pub fn demo_palette_png(&self, selected: usize, path: &str) -> bool {
+        self.ui.palette.debug_png(self.ui.mtm, selected, path)
+    }
+
+    pub fn demo_editor_self_test(&self) -> String {
+        self.ui.modal.debug_self_test()
+    }
+
+    pub fn demo_click_box(&self, k: usize, shift: bool) {
+        self.ui.modal.debug_click_box(k, shift);
+    }
+
     pub fn debug_print_editor(&self) {
         self.ui.modal.debug_print_editor();
     }
@@ -668,6 +1511,12 @@ impl MainWindow {
 }
 
 impl Ui {
+    fn save_edits_then(&self, done: impl FnOnce() + 'static) {
+        // Ending the title's editing sends its rename.
+        self.window.makeFirstResponder(None);
+        self.modal.flush_then(done);
+    }
+
     /// Hooks AppKit callbacks (resize, keys, drops) up to this object.
     fn wire(this: &Rc<Self>) {
         let weak = Rc::downgrade(this);
@@ -679,6 +1528,52 @@ impl Ui {
                 }
             }
         }));
+        // The board is what the inspector leaves: follow the split view's and the
+        // inspector's frames (the pane animates open and shut).
+        *this.modal.panel.ivars().on_layout.borrow_mut() = Some(Box::new({
+            let weak = weak.clone();
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.modal.layout(ui.panel_top());
+                }
+            }
+        }));
+        *this._split_view.ivars().on_layout.borrow_mut() = Some(Box::new({
+            let weak = weak.clone();
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.fit_root();
+                }
+            }
+        }));
+        this.base_toolbar_len.set(this.toolbar.items().len());
+        this.fit_root();
+        this.set_new_color(this.new_color.get());
+        {
+            let weak = weak.clone();
+            this.modal.on_subtasks_resize(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.modal.layout(ui.panel_top());
+                }
+            });
+        }
+        this.cards.set_grouping(load_grouping());
+        {
+            let weak = weak.clone();
+            let target = ActionTarget::new(this.mtm, move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.refresh_palette();
+                    ui.palette.toggle(&ui.palette_button);
+                }
+            });
+            unsafe {
+                this.palette_button.setTarget(Some(&target));
+                this.palette_button.setAction(Some(ActionTarget::sel()));
+            }
+            this._retained
+                .borrow_mut()
+                .push(Retained::into_super(Retained::into_super(target)));
+        }
         *this.root.ivars().on_key.borrow_mut() = Some(Box::new({
             let weak = weak.clone();
             move |event: &NSEvent| weak.upgrade().is_some_and(|ui| ui.key_down(event))
@@ -691,6 +1586,29 @@ impl Ui {
                 }
             }
         }));
+        // The window losing or gaining key status: the cards' ink follows (grey when
+        // inactive, for every colour).
+        for (name, inactive) in [
+            (unsafe { objc2_app_kit::NSWindowDidBecomeKeyNotification }, false),
+            (unsafe { objc2_app_kit::NSWindowDidResignKeyNotification }, true),
+        ] {
+            let weak = weak.clone();
+            let block = RcBlock::new(move |_n: NonNull<objc2_foundation::NSNotification>| {
+                if let Some(ui) = weak.upgrade() {
+                    style::set_inactive(inactive);
+                    ui.cards.restyle();
+                }
+            });
+            let token = unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(name),
+                    Some(&this.window),
+                    None,
+                    &block,
+                )
+            };
+            this._retained.borrow_mut().push(unsafe { Retained::cast_unchecked::<AnyObject>(token) });
+        }
         // `YATT_APPEARANCE=dark|light`: one appearance whatever the system's
         // (for the demo's captures of both).
         if let Ok(name) = std::env::var("YATT_APPEARANCE") {
@@ -757,40 +1675,45 @@ impl Ui {
             .borrow_mut()
             .push(Retained::into_super(Retained::into_super(target)));
 
-        // Return files the task into the backlog, ⌘Return straight into "В работе".
-        let delegate = FieldDelegate::new(this.mtm, {
-            let weak = weak.clone();
-            move |command| {
-                let Some(ui) = weak.upgrade() else {
-                    return false;
-                };
-                let app = NSApplication::sharedApplication(ui.mtm);
-                let Some(event) = app.currentEvent() else {
-                    return false;
-                };
-                let is_return = matches!(event.keyCode(), 36 | 76);
-                if !is_return || (command != sel!(insertNewline:) && command != sel!(noop:)) {
-                    return false;
+        // Return files the task into the backlog, ⌘Return straight into "В работе",
+        // ⇧Return and ⌥Return break the line.
+        {
+            let submit_weak = weak.clone();
+            this.new_task.set_submit(move |cmd| {
+                if let Some(ui) = submit_weak.upgrade() {
+                    ui.submit_new_task(cmd);
                 }
-                let cmd = event
-                    .modifierFlags()
-                    .contains(NSEventModifierFlags::Command);
-                ui.submit_new_task(cmd);
-                true
-            }
-        });
-        unsafe {
-            this.new_task
-                .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            });
+            let weak = weak.clone();
+            this.new_task.set_on_change(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.update_capsule_height();
+                }
+            });
         }
-        this._retained
-            .borrow_mut()
-            .push(Retained::into_super(Retained::into_super(delegate)));
     }
 
     fn submit_new_task(&self, in_progress: bool) {
-        let title = self.new_task.stringValue().to_string();
-        let title = title.trim();
+        let text = self.new_task.string();
+        // The first line names the task; what follows is its notes.
+        let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+        let title = first.trim();
+        if text.trim().is_empty() {
+            return;
+        }
+        // A first line that is itself a construct (a checkbox, a list item, a heading,
+        // a quote, a picture) is no name: the task is «Новая задача», all of it notes.
+        let is_construct = ["- ", "* ", "+ ", "[] ", "# ", "## ", "### ", "> ", "![", "```"]
+            .iter()
+            .any(|p| title.starts_with(p))
+            || title
+                .split_once(". ")
+                .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        let (title, rest) = if is_construct {
+            ("Новая задача", text.as_str())
+        } else {
+            (title, rest)
+        };
         if title.is_empty() {
             return;
         }
@@ -804,18 +1727,251 @@ impl Ui {
         let at = self
             .cards
             .canvas
-            .convertRect_fromView(self.capsule.frame(), Some(&self.board));
+            .convertRect_fromView(self.capsule.frame(), Some(&self.pinned));
         self.cards.spawn_from(at, status);
-        (self.sink)(UiEvent::NewTask {
+        (self.sink)(UiEvent::NewTaskNotes {
             title: title.to_string(),
+            notes: rest.to_string(),
             status,
+            color: Some(self.new_color.get() as u8),
         });
-        self.new_task.setStringValue(ns_string!(""));
+        self.new_task.set_text("");
+        self.update_capsule_height();
+    }
+
+    /// Groups the board's cards by tag or colour, or not.
+    fn set_grouping(self: &Rc<Self>, g: crate::board::Grouping) {
+        use crate::board::Grouping;
+        self.cards.set_grouping(g);
+        save_grouping(g);
+        for (item, mode) in self
+            .grouping_items
+            .iter()
+            .zip([Grouping::None, Grouping::Tag, Grouping::Color])
+        {
+            item.setState(if mode == g {
+                objc2_app_kit::NSControlStateValueOn
+            } else {
+                objc2_app_kit::NSControlStateValueOff
+            });
+        }
+        if let Some(snap) = self.last.borrow().clone() {
+            self.cards.render(&snap.columns);
+        }
+    }
+
+    /// Puts the capsule, its field and its colour button at the current height: the
+    /// bottom edge stays, so a taller capsule grows upwards. Animated, the frames
+    /// of all three go together.
+    fn place_capsule(&self, animated: bool) {
+        let view_w = self.hscroll.bounds().size.width;
+        let board_h = self.board.frame().size.height;
+        let cw = (view_w - 120.0).min(CAPSULE_MAX_W - 50.0);
+        let ch = self.capsule_h.get();
+        let capsule = NSRect::new(
+            NSPoint::new(
+                ((view_w - cw) / 2.0).round(),
+                board_h - (self.top_inset.get() - CAPSULE_H) / 2.0 - ch,
+            ),
+            NSSize::new(cw, ch),
+        );
+        // The swatch is set concentric with the capsule's end: 6 pt from the right,
+        // the bottom and (one line) the top. The editor takes the rest; its own
+        // margins keep the text off the edges.
+        let field = NSRect::new(
+            NSPoint::ZERO,
+            NSSize::new(cw - (SWATCH_INSET + SWATCH_D + 4.0), ch),
+        );
+        self.placeholder.setFrame(NSRect::new(
+            NSPoint::new(CAPSULE_INSET, (CAPSULE_H - 17.0) / 2.0),
+            NSSize::new(cw - CAPSULE_INSET - SWATCH_INSET - SWATCH_D - 8.0, 17.0),
+        ));
+        // The button is a little larger than the swatch it holds (its hover disc).
+        let pad = (28.0 - SWATCH_D) / 2.0;
+        let button = NSRect::new(
+            NSPoint::new(cw - SWATCH_INSET - SWATCH_D - pad, ch - SWATCH_INSET - SWATCH_D - pad),
+            NSSize::new(28.0, 28.0),
+        );
+        if animated {
+            // The editor takes its final size at once, so the text stands still in
+            // the window while the capsule grows round it (the capsule's content is
+            // clipped to it, so a line not yet inside shows only as it comes in);
+            // the capsule and the colour button follow in the animation.
+            self.new_task.view.setFrame(field);
+            let (c, b) = (self.capsule.clone(), self.palette_button.clone());
+            animate(true, 0.22, move || {
+                c.animator().setFrame(capsule);
+                b.animator().setFrame(button);
+            });
+        } else {
+            self.capsule.setFrame(capsule);
+            self.new_task.view.setFrame(field);
+            self.palette_button.setFrame(button);
+        }
+    }
+
+    /// The height the capsule needs for what is typed: a line, up to five.
+    fn update_capsule_height(&self) {
+        let empty = self.new_task.string().is_empty();
+        self.placeholder.setHidden(!empty);
+        let max = (self.board.frame().size.height * 0.6).max(CAPSULE_H);
+        let content = self.new_task.content_height();
+        let want = if empty {
+            CAPSULE_H
+        } else {
+            // As tall as the text, whatever it is; only a sane share of the window
+            // is the limit (then it scrolls inside).
+            content.clamp(CAPSULE_H, max)
+        };
+        // While the text fits the editor never scrolls: the caret scroll the text
+        // view does on a new line came a frame before the capsule had grown.
+        self.new_task.set_pinned(empty || content <= max + 0.5);
+        if (want - self.capsule_h.get()).abs() > 0.5 {
+            self.capsule_h.set(want);
+            self.place_capsule(true);
+        }
+        // What fits shows from its top; the editor scrolls only when it must. Again a
+        // moment later: the text view scrolls its caret into view after the edit that
+        // brought us here, and again while the capsule is still growing.
+        self.new_task.keep_in_view(want);
+    }
+
+    /// The capsule's colour for the next new card.
+    fn set_new_color(&self, hue: usize) {
+        self.new_color.set(hue);
+        self.refresh_palette();
+    }
+
+    /// The palette button shows the colour new cards get, or, with cards selected,
+    /// their colours as sectors of one circle.
+    fn refresh_palette(&self) {
+        let selection = self.cards.selection();
+        let mut hues: Vec<usize> = Vec::new();
+        for id in &selection {
+            let h = style::hue_of(*id);
+            if !hues.contains(&h) {
+                hues.push(h);
+            }
+        }
+        if hues.is_empty() {
+            hues.push(self.new_color.get());
+        }
+        let image = crate::settings::pie_image(&hues[..hues.len().min(5)], SWATCH_D);
+        self.palette_button.setImage(Some(&image));
+        self.palette_button.setContentTintColor(None);
+        // One colour: ticked; several (mixed): none.
+        self.palette
+            .show_state(if hues.len() == 1 { hues[0] } else { usize::MAX });
+    }
+
+    /// A colour chosen in the popover: for the selected cards, all in one step of
+    /// undo, or, with none selected, for the next new card.
+    fn pick_color(&self, hue: usize) {
+        let selection = self.cards.selection();
+        if selection.is_empty() {
+            self.set_new_color(hue);
+            return;
+        }
+        let looks: Vec<UiEvent> = selection
+            .into_iter()
+            .map(|id| UiEvent::SetLook {
+                id,
+                color: Some(hue as u8),
+                icon: style::icon_of(id).map(str::to_string),
+            })
+            .collect();
+        (self.sink)(UiEvent::Group(looks));
+    }
+
+    /// The settings changed: the colour new cards get and the first-tag colouring.
+    /// Where the pane's header starts: below the toolbar of whichever window shows it.
+    fn panel_top(&self) -> f64 {
+        if self.in_window.get() {
+            self.task_window.top_inset()
+        } else {
+            self.top_inset.get()
+        }
+    }
+
+    /// Shows or hides the open task, in the inspector or in a window of its own.
+    fn present(self: &Rc<Self>, show: bool) {
+        let want_window = crate::settings::open_in_window() || self.force_window.get();
+        if show {
+            if want_window {
+                if !self.inspector.isCollapsed() {
+                    self.set_inspector(false);
+                }
+                self.in_window.set(true);
+                self.task_window.attach(&self.modal.panel);
+                self.modal.layout(self.panel_top());
+            } else {
+                if self.in_window.replace(false) {
+                    self.leave_window();
+                }
+                self.set_inspector(true);
+            }
+        } else {
+            self.force_window.set(false);
+            if self.in_window.replace(false) {
+                self.leave_window();
+            } else {
+                self.set_inspector(false);
+            }
+        }
+    }
+
+    /// Takes the pane back from the task window to the inspector's view controller.
+    fn leave_window(&self) {
+        let blank = objc2_app_kit::NSView::new(self.mtm);
+        self.task_window.detach(&blank);
+        self.inspector_vc.setView(&self.modal.panel);
+    }
+
+    fn apply_settings(self: &Rc<Self>) {
+        self.set_new_color(crate::settings::default_color());
+        // The board's grouping and stacks follow the settings (and the toolbar, the
+        // other way, writes the same preferences the window reads when it opens).
+        let g = match crate::settings::grouping() {
+            1 => crate::board::Grouping::Tag,
+            2 => crate::board::Grouping::Color,
+            _ => crate::board::Grouping::None,
+        };
+        if self.cards.grouping() != g {
+            self.set_grouping(g);
+        }
+        if self.cards.is_stacked() != crate::settings::stacked() {
+            self.toggle_stack();
+        }
+        // Where an open task shows follows the setting at once.
+        if self.modal.open_task().is_some() && self.in_window.get() != (crate::settings::open_in_window() || self.force_window.get()) {
+            if self.in_window.get() {
+                self.in_window.set(false);
+                self.leave_window();
+                self.set_inspector(true);
+            } else {
+                self.present(true);
+            }
+        }
+        style::set_recolor_by_tag(crate::settings::recolor_by_tag());
+        style::set_tag_colors(crate::settings::tag_colors());
+        self.modal.refresh_tag_colors();
+        for ex in self.extra.borrow().values() {
+            ex.modal.refresh_tag_colors();
+        }
+        self.cards.restyle();
+        if let Some(snap) = self.last.borrow().clone() {
+            self.sync_modal(&snap);
+        }
+    }
+
+    pub fn show_settings(&self) {
+        self.settings.show();
     }
 
     fn toggle_stack(&self) {
         self.cards.toggle_stack();
         self.header.update_stack_icon(self.cards.is_stacked());
+        save_stacks(self.cards.is_stacked());
     }
 
     fn key_down(&self, event: &NSEvent) -> bool {
@@ -913,7 +2069,7 @@ impl Ui {
     fn layout(&self) {
         let bounds = self.root.bounds();
         let size = bounds.size;
-        self.modal.layout(bounds);
+        self.modal.layout(self.panel_top());
         if self.minimal.get() {
             self.header.view.setFrame(NSRect::new(NSPoint::ZERO, size));
             self.header.layout(size.width, size.height);
@@ -929,56 +2085,56 @@ impl Ui {
         if inset > 20.0 && inset < TOOLBAR_H + 40.0 {
             self.top_inset.set(inset);
         }
+        // The board runs under the toolbar, which blurs it as the system's own
+        // bar does; what must stay clear of it starts `top` down. No rule
+        // between them.
         let top = self.top_inset.get();
-        let board_h = (size.height - top).max(100.0);
-        self.board.setFrame(NSRect::new(
-            NSPoint::new(0.0, top),
-            NSSize::new(size.width, board_h),
-        ));
-        self.header_rule
-            .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(size.width, 1.0)));
-        // The cards run under the column chips, so the canvas starts right below the rule.
-        let canvas_h = board_h - 1.0;
+        let board_h = size.height.max(100.0);
+        self.board
+            .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(size.width, board_h)));
+        let canvas_h = board_h;
         self.cards.canvas.setFrame(NSRect::new(
-            NSPoint::new(0.0, 1.0),
+            NSPoint::ZERO,
             NSSize::new(size.width, canvas_h),
         ));
         let full = NSRect::new(NSPoint::ZERO, NSSize::new(size.width, board_h));
         self.cards.overlay.setFrame(full);
         self.heads.setFrame(full);
-        let cw = (size.width - 80.0).min(CAPSULE_MAX_W);
-        self.capsule.setFrame(NSRect::new(
-            NSPoint::new(
-                ((size.width - cw) / 2.0).round(),
-                board_h - CAPSULE_BOTTOM - CAPSULE_H,
-            ),
-            NSSize::new(cw, CAPSULE_H),
+        // The capsule and the fade are as wide as what shows of the board.
+        let view_w = self.hscroll.bounds().size.width;
+        self.bottom_fade.setFrame(NSRect::new(
+            NSPoint::new(0.0, board_h - BOTTOM_FADE_H),
+            NSSize::new(view_w, BOTTOM_FADE_H),
         ));
-        let field_h = 20.0;
-        self.new_task.setFrame(NSRect::new(
-            NSPoint::new(20.0, ((CAPSULE_H - field_h) / 2.0).round()),
-            NSSize::new(cw - 40.0, field_h),
-        ));
-        let col_w = (size.width / 3.0).floor();
-        let mut geom = [ColumnGeom::default(); 3];
+        self.place_capsule(false);
+        self.set_new_color(self.new_color.get());
+        // Three equal columns: the split view lays its items out (the
+        // dividers have no width and nowhere to go).
+        // The window lays the split view out (it is the content view).
+        let col_w = (size.width / COLS as f64).floor();
+        let mut geom = [ColumnGeom::default(); COLS];
         for (i, c) in self.columns.iter().enumerate() {
+            // The items share the width equally, give or take half a point.
             let x = i as f64 * col_w;
-            let w = if i == 2 { size.width - x } else { col_w };
-            c.view.setFrame(NSRect::new(
-                NSPoint::new(x, 1.0),
-                NSSize::new(w, board_h - 1.0),
-            ));
-            c.tint.setFrame(c.view.bounds());
-            c.layout_chip(x + PAD);
-            if i < 2 {
+            let w = if i == COLS - 1 { size.width - x } else { col_w };
+            c.view
+                .setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(w, board_h)));
+            c.tint
+                .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w, board_h)));
+            c.middle.set(x + w / 2.0);
+            c.layout_chip(x + w / 2.0, top + CHIP_TOP);
+            if i < COLS - 1 {
+                // From under the toolbar, fading in to full by half way down.
+                // 1 pt (2 px on Retina), as Finder's.
+                let px = 1.0;
                 self.dividers[i].setFrame(NSRect::new(
-                    NSPoint::new(x + w - 0.5, 1.0),
-                    NSSize::new(1.0, board_h),
+                    NSPoint::new(x + w - px, top),
+                    NSSize::new(px, board_h - top),
                 ));
             }
             geom[i] = ColumnGeom { x, w };
         }
-        self.cards.set_geometry(geom, canvas_h, 1.0);
+        self.cards.set_geometry(geom, canvas_h, 0.0, top);
     }
 
     fn set_highlight(&self, index: usize, on: bool) {
@@ -1016,7 +2172,7 @@ impl Ui {
             self.root.addSubview_positioned_relativeTo(
                 &self.header.view,
                 NSWindowOrderingMode::Below,
-                Some(&self.modal.dim),
+                None,
             );
             self.header.reset_clock();
             self.window
@@ -1097,10 +2253,34 @@ impl Ui {
                 motion::soften(&c.chip);
                 c.count.setStringValue(&NSString::from_str(&count));
             }
-            c.layout_chip(c.view.frame().origin.x + PAD);
+            c.layout_chip(c.middle.get(), self.top_inset.get() + CHIP_TOP);
         }
-        self.cards.render(&snap.columns);
+        // A tick that only moved the clocks (the board draws no times) leaves the
+        // board alone: re-laying it out each second made the toolbar's line flicker.
+        let board_same = self.last.borrow().as_ref().is_some_and(|last| {
+            last.expanded == snap.expanded
+                && last.columns.iter().zip(&snap.columns).all(|(a, b)| {
+                    a.status == b.status
+                        && a.title == b.title
+                        && a.cards.len() == b.cards.len()
+                        && a.cards.iter().zip(&b.cards).all(|(x, y)| {
+                            let mut x = x.clone();
+                            x.total_ms = y.total_ms;
+                            x.today_ms = y.today_ms;
+                            x.entries = y.entries.clone();
+                            x.log = y.log.clone();
+                            x == *y
+                        })
+                })
+        });
+        if board_same {
+            self.cards.refresh_timers(&snap.columns);
+        } else {
+            self.cards.render(&snap.columns);
+        }
         self.sync_modal(snap);
+        self.sync_extra(snap);
+        self.settings.show_timer(&snap.timer);
         *self.last.borrow_mut() = Some(snap.clone());
     }
 
@@ -1125,6 +2305,119 @@ impl Ui {
         }
     }
 
+    /// A task already in a window of its own: that window comes forward.
+    fn focus_extra(&self, id: TaskId) -> bool {
+        let win = self.extra.borrow().get(&id).map(|e| e.win.clone());
+        if let Some(win) = win {
+            win.focus();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Makes the window and pane for a task of its own.
+    fn open_extra(self: &Rc<Self>, id: TaskId) -> Rc<ExtraWin> {
+        let mtm = self.mtm;
+        // The pane's own close (esc) closes its window, not the inspector.
+        let sink: Sink = {
+            let real = self.sink.clone();
+            Rc::new(move |e| match e {
+                UiEvent::ToggleExpand(i) => real(UiEvent::CloseWindow(i)),
+                e => real(e),
+            })
+        };
+        let modal = Rc::new(Modal::new(mtm, &sink));
+        let wm = Rc::downgrade(&modal);
+        let (look, trash) = (wm.clone(), wm.clone());
+        let close = {
+            let real = self.sink.clone();
+            move || real(UiEvent::CloseWindow(id))
+        };
+        let win = Rc::new(crate::taskwindow::TaskWindow::new(
+            mtm,
+            Rc::new(move || {
+                if let Some(m) = look.upgrade() {
+                    m.toggle_picker()
+                }
+            }),
+            Rc::new(move || {
+                if let Some(m) = trash.upgrade() {
+                    m.delete_open()
+                }
+            }),
+            Rc::new(close.clone()),
+            close,
+        ));
+        win.make_extra("");
+        win.attach(&modal.panel);
+        modal.layout(win.top_inset());
+        {
+            let (wm, ww) = (Rc::downgrade(&modal), Rc::downgrade(&win));
+            *modal.panel.ivars().on_layout.borrow_mut() = Some(Box::new(move || {
+                if let (Some(m), Some(w)) = (wm.upgrade(), ww.upgrade()) {
+                    m.layout(w.top_inset());
+                }
+            }));
+            let (wm, ww) = (Rc::downgrade(&modal), Rc::downgrade(&win));
+            modal.on_subtasks_resize(move || {
+                if let (Some(m), Some(w)) = (wm.upgrade(), ww.upgrade()) {
+                    m.layout(w.top_inset());
+                }
+            });
+        }
+        self.cascade.set(win.cascade(self.cascade.get()));
+        let extra = Rc::new(ExtraWin { modal, win });
+        self.extra.borrow_mut().insert(id, extra.clone());
+        extra
+    }
+
+    /// The tasks in windows of their own follow the snapshot: a window for each,
+    /// its pane synced, and none for a task that left.
+    fn sync_extra(self: &Rc<Self>, snap: &Snapshot) {
+        let find = |id: TaskId| {
+            snap.columns.iter().find_map(|c| {
+                c.cards
+                    .iter()
+                    .find(|card| card.id == id)
+                    .map(|card| (card.clone(), c.status))
+            })
+        };
+        let gone: Vec<TaskId> = self
+            .extra
+            .borrow()
+            .keys()
+            .filter(|id| !snap.windows.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            let removed = self.extra.borrow_mut().remove(&id);
+            if let Some(ex) = removed {
+                // Saves the typed title and notes, then the window goes.
+                ex.modal.close();
+                ex.win.close();
+            }
+        }
+        for id in &snap.windows {
+            let Some((card, status)) = find(*id) else {
+                (self.sink)(UiEvent::CloseWindow(*id));
+                continue;
+            };
+            let existing = self.extra.borrow().get(id).cloned();
+            let ex = match existing {
+                Some(ex) => ex,
+                None => self.open_extra(*id),
+            };
+            ex.win.set_title(&card.title);
+            if ex.modal.open_task() == Some(*id) {
+                ex.modal.update(&card, status);
+            } else {
+                ex.modal.open(&card, status);
+                ex.win.focus();
+            }
+        }
+    }
+
     /// Opens, closes or refreshes the modal to match `snap.expanded`.
     fn sync_modal(self: &Rc<Self>, snap: &Snapshot) {
         let open = self.modal.open_task();
@@ -1140,40 +2433,157 @@ impl Ui {
         if open == want {
             if let Some((card, status)) = want.and_then(find) {
                 self.modal.update(&card, status);
+                // Double-clicked while it is open in the inspector: to the window.
+                if self.force_window.get() && !self.in_window.get() {
+                    self.present(true);
+                }
             }
             return;
         }
-        if let Some(id) = open {
-            let to = self.card_rect_in_root(id);
-            // The panel shrinks back onto the card with the card's text on it; the
-            // card itself shows again when the panel lies exactly on it.
-            let weak = Rc::downgrade(self);
-            self.modal.close(to, self.cards.card_angle(id), move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.cards.set_hidden(None);
-                }
-            });
+        if open.is_some() {
+            // Saves the typed title and notes of the task being left.
+            self.modal.close();
             self.window.makeFirstResponder(Some(&self.root));
         }
-        if let Some((card, status)) = want.and_then(find) {
-            let from = self
-                .card_rect_in_root(card.id)
-                .unwrap_or_else(|| Modal::target_frame(self.root.bounds()));
-            self.cards.set_hidden(Some(card.id));
-            let deg = self.cards.card_angle(card.id);
-            self.modal
-                .open(&card, status, from, deg, self.root.bounds());
+        match want.and_then(find) {
+            Some((card, status)) => {
+                self.modal.open(&card, status);
+                self.present(true);
+            }
+            None => self.present(false),
         }
     }
 
-    /// Where a card is on screen, in the root view's coordinates.
-    fn card_rect_in_root(&self, id: TaskId) -> Option<NSRect> {
-        let rect = self.cards.card_rect(id)?;
-        Some(
-            self.root
-                .convertRect_fromView(rect, Some(&self.cards.canvas)),
-        )
+    /// Slides the inspector pane open or shut (the split item's own animation,
+    /// the board narrowing as it goes); the content fades with it.
+    fn set_inspector(&self, show: bool) {
+        if self.inspector.isCollapsed() != show {
+            return;
+        }
+        // Room for it: opening grows the window by what the columns lack, in the
+        // same animation as the pane. Closing leaves the window as it is, so only
+        // the pane's own collapse animates (no second animation to flicker).
+        let frame = self.window.frame();
+        let mut target = frame;
+        if show {
+            let need = MIN_BOARD_W + INSPECTOR_W;
+            target.size.width = target.size.width.max(need);
+        }
+        let min = if show {
+            (MIN_BOARD_W + INSPECTOR_W).max(760.0)
+        } else {
+            760.0
+        };
+        self.window.setMinSize(NSSize::new(min, 480.0));
+        // The inspector's own section of the toolbar exists only while it is open:
+        // shut, there is no gap at the right edge and no bar over empty space.
+        let present = self.toolbar.items().len();
+        if show && present == self.base_toolbar_len.get() {
+            for (k, id) in self.inspector_ids.iter().enumerate() {
+                self.toolbar
+                    .insertItemWithItemIdentifier_atIndex(id, (present + k) as isize);
+            }
+        }
+        let item = self.inspector.clone();
+        let window = self.window.clone();
+        animate(true, 0.3, move || {
+            if target != frame {
+                window.animator().setFrame_display(target, true);
+            }
+            item.animator().setCollapsed(!show);
+        });
+        // Closing: the inspector's own section stays in the toolbar until the pane
+        // has gone, so the toolbar over it stays transparent through the animation
+        // (taking the items away first lets the bar's own background show there).
+        if !show && present > self.base_toolbar_len.get() {
+            let toolbar = self.toolbar.clone();
+            let base = self.base_toolbar_len.get();
+            let inspector = self.inspector.clone();
+            let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSTimer>| {
+                // Opened again meanwhile: leave it.
+                if inspector.isCollapsed() {
+                    while toolbar.items().len() > base {
+                        toolbar.removeItemAtIndex(toolbar.items().len() as isize - 1);
+                    }
+                }
+            });
+            let _ = unsafe {
+                objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.34, false, &block)
+            };
+        }
     }
+
+    /// While the strip glides, lays it out again every frame.
+    fn tick_strip(&self) {
+        let Some(weak) = self._inspector_ui.borrow().clone() else { return };
+        let block = RcBlock::new(move |timer: NonNull<objc2_foundation::NSTimer>| {
+            if let Some(ui) = weak.upgrade() {
+                ui.fit_root();
+                if ui.strip_anim.get().is_none() {
+                    unsafe { timer.as_ref().invalidate() };
+                }
+            } else {
+                unsafe { timer.as_ref().invalidate() };
+            }
+        });
+        let _ = unsafe {
+            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block)
+        };
+    }
+
+    /// The board is what is left of the split view left of the inspector.
+    fn fit_root(&self) {
+        // The board's viewport is the scroll view's: what the inspector leaves.
+        let viewport = self.hscroll.bounds().size;
+        let vw = viewport.width.max(1.0);
+        // Four columns when they fit at their least width, else three, the rest
+        // scrolling in; always whole columns across the viewport.
+        let visible = if vw >= COLS as f64 * COLUMN_MIN_W { COLS } else { 3 };
+        let col_w = (vw / visible as f64).floor().max(COLUMN_MIN_W.min(vw));
+        let target_w = if self.minimal.get() || visible == COLS {
+            vw
+        } else {
+            col_w * COLS as f64
+        };
+        // A change of the column count (four to three or back) glides: the strip's
+        // width eases from where it was to where it goes (0.25 s) instead of jumping.
+        // Live resizing otherwise follows the window at once.
+        let now = unsafe { objc2_quartz_core::CACurrentMediaTime() };
+        if self.visible_cols.get() != 0 && self.visible_cols.get() != visible {
+            self.strip_anim.set(Some((self.strip_shown.get(), now)));
+            self.tick_strip();
+        }
+        self.visible_cols.set(visible);
+        let strip_w = match self.strip_anim.get() {
+            Some((from, start)) => {
+                let t = ((now - start) / 0.25).clamp(0.0, 1.0);
+                if t >= 1.0 {
+                    self.strip_anim.set(None);
+                    target_w
+                } else {
+                    let e = 1.0 - (1.0 - t).powi(3);
+                    from + (target_w - from) * e
+                }
+            }
+            None => target_w,
+        };
+        self.strip_shown.set(strip_w);
+        let strip = NSRect::new(NSPoint::ZERO, NSSize::new(strip_w, viewport.height));
+        if self.strip.frame() != strip {
+            self.strip.setFrame(strip);
+        }
+        if self.root.frame() != strip {
+            self.root.setFrame(strip);
+        }
+        // What stays put over the scrolling columns: the capsule and its fade.
+        let pinned = self
+            ._split_view
+            .convertRect_fromView(self.hscroll.bounds(), Some(&self.hscroll));
+        if self.pinned.frame() != pinned {
+            self.pinned.setFrame(pinned);
+        }
+    }
+
 }
 
 impl Header {
@@ -1246,26 +2656,23 @@ impl Header {
             b.setImage(image.as_deref());
             b.setToolTip(Some(&NSString::from_str(tip)));
         }
-        start_item.setTitle(ns_string!(""));
-        // The 🍅 item is a button of its own, so it can tell a hold from a click.
+        // The 🍅 item is a native menu item: a click on the main part starts or
+        // pauses, the chevron opens the menu of the pomodoro's lengths.
         let durations = Rc::new(crate::durations::Durations::new(mtm, sink));
-        let hold = crate::classes::HoldButton::new(mtm);
-        hold.setBezelStyle(NSBezelStyle::Toolbar);
-        hold.setBordered(true);
-        unsafe {
-            hold.setTarget(start_item.target().as_deref());
-            hold.setAction(start_item.action());
-        }
-        {
-            let durations = durations.clone();
-            *hold.ivars().on_hold.borrow_mut() = Some(Box::new(move |v| durations.open(v)));
-        }
-        hold.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(36.0, 36.0)));
-        hold.setEnabled(true);
-        start_item.setView(Some(&hold));
-        // Its own bubble, as the image items get.
-        start_item.setBordered(true);
-        start_item.setAutovalidates(false);
+        let start_item: Retained<NSToolbarItem> = {
+            let menu_item = objc2_app_kit::NSMenuToolbarItem::initWithItemIdentifier(
+                objc2_app_kit::NSMenuToolbarItem::alloc(mtm),
+                &start_item.itemIdentifier(),
+            );
+            menu_item.setLabel(&start_item.label());
+            unsafe {
+                menu_item.setTarget(start_item.target().as_deref());
+                menu_item.setAction(start_item.action());
+            }
+            menu_item.setMenu(durations.menu());
+            menu_item.setShowsIndicator(true);
+            Retained::into_super(menu_item)
+        };
         // The view switches: two icons side by side, which the toolbar puts in one
         // shared bubble. Their targets are set in `Ui::wire`.
         let icon_item = |id: &str| {
@@ -1307,7 +2714,6 @@ impl Header {
             mini,
             stack,
             ring,
-            hold,
             durations,
             bar: Bar {
                 start: start_item,
@@ -1413,16 +2819,12 @@ impl Header {
             ));
             return;
         }
-        // One toolbar row, everything on its centre line: ring, digits, phase over
-        // the tasks, then the controls on the right.
+        // One toolbar row: just the digits, centred in the item (no ring), the
+        // controls are items of their own on the right.
         let mid = height / 2.0;
         let (_, _, _, dh) = DIGITS_BAR;
-        self.ring.view.setFrame(NSRect::new(
-            NSPoint::new(0.0, mid - RING_D / 2.0),
-            NSSize::new(RING_D, RING_D),
-        ));
-        self.ring.layout();
-        let dx = RING_D + 8.0;
+        self.ring.view.setHidden(true);
+        let dx = ((width - digits_w) / 2.0).max(0.0).round();
         // Optically centred: the digits' line box sits a little high of their
         // ink (measured on the toolbar capture: 1.5 pt).
         self.digits_box.setFrame(NSRect::new(
@@ -1485,11 +2887,9 @@ impl Header {
         self.stop.setHidden(!t.can_stop);
         self.bar.start.setImage(icon.as_deref());
         self.bar.start.setLabel(&NSString::from_str(tip));
-        let hint = format!("{tip} · удерживайте: длительность");
+        let hint = format!("{tip} · шеврон: длительность помидора");
         self.bar.start.setToolTip(Some(&NSString::from_str(&hint)));
-        self.hold.setImage(icon.as_deref());
-        self.hold.setToolTip(Some(&NSString::from_str(&hint)));
-        self.durations.show_values(t.work_min, t.break_min);
+        self.durations.show_values(t);
         self.bar.stopwatch.setHidden(!t.can_start_stopwatch);
         self.bar.skip.setHidden(!t.can_skip);
         self.bar.stop.setHidden(!t.can_stop);
@@ -1524,13 +2924,13 @@ impl Header {
                     colon_w
                 };
                 let d = label(mtm, &ch.to_string(), size, unsafe { NSFontWeightMedium });
-                d.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
-                    size,
-                    unsafe { NSFontWeightMedium },
-                )));
+                d.setFont(Some(&clock_font(size)));
                 d.setAlignment(NSTextAlignment::Center);
                 d.setWantsLayer(true);
-                d.setLayerUsesCoreImageFilters(true);
+                // Filters on layers hosted in the toolbar make the window re-render
+                // its titlebar (the separator line flickered); the blur is only for
+                // the mini window, where there is no toolbar.
+                d.setLayerUsesCoreImageFilters(self.minimal.get());
                 d.setFrame(NSRect::new(
                     NSPoint::new(x - DIGIT_PAD / 2.0, 0.0),
                     NSSize::new(w + DIGIT_PAD, h),
@@ -1547,6 +2947,12 @@ impl Header {
                     continue;
                 }
                 let d = &digits[i];
+                // In the toolbar the digit just changes: animated layers there made
+                // the toolbar's separator line flicker on every change (measured).
+                if !self.minimal.get() {
+                    d.setStringValue(&NSString::from_str(&ch.to_string()));
+                    continue;
+                }
                 // The system's numeric transition: the old glyph shrinks, blurs and
                 // fades away upwards on a ghost copy, the new one grows in from
                 // below, sharpening. Only this digit moves.
@@ -1560,14 +2966,14 @@ impl Header {
                 ghost.setAlignment(NSTextAlignment::Center);
                 ghost.setFrame(d.frame());
                 ghost.setWantsLayer(true);
-                ghost.setLayerUsesCoreImageFilters(true);
+                ghost.setLayerUsesCoreImageFilters(self.minimal.get());
                 self.digits_box.addSubview(&ghost);
                 let (w, h) = (d.frame().size.width, d.frame().size.height);
                 if let Some(layer) = ghost.layer() {
-                    numeric_morph(&layer, (w, h), DigitPose::REST, DigitPose::OUT, reduce);
+                    numeric_morph(&layer, (w, h), DigitPose::REST, DigitPose::OUT, reduce, self.minimal.get());
                 }
                 if let Some(layer) = d.layer() {
-                    numeric_morph(&layer, (w, h), DigitPose::IN, DigitPose::REST, reduce);
+                    numeric_morph(&layer, (w, h), DigitPose::IN, DigitPose::REST, reduce, self.minimal.get());
                 }
                 let block = RcBlock::new(move |_t: NonNull<objc2_foundation::NSTimer>| {
                     ghost.removeFromSuperview();
@@ -1643,7 +3049,7 @@ impl DigitPose {
 /// Animates a digit's layer from one pose to another: the scale and offset on a
 /// critically damped spring (no bounce), opacity and blur alongside. The layer
 /// ends in `to` (kept for a pose other than rest, for a ghost on its way out).
-fn numeric_morph(layer: &CALayer, size: (f64, f64), from: DigitPose, to: DigitPose, reduce: bool) {
+fn numeric_morph(layer: &CALayer, size: (f64, f64), from: DigitPose, to: DigitPose, reduce: bool, blurred: bool) {
     let keep = |a: &CABasicAnimation| {
         if to.alpha < 1.0 {
             a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
@@ -1673,7 +3079,7 @@ fn numeric_morph(layer: &CALayer, size: (f64, f64), from: DigitPose, to: DigitPo
     keep(&spring);
     layer.addAnimation_forKey(&spring, Some(ns_string!("digit.transform")));
     // The blur runs on a filter named on the layer for the length of the change.
-    if let Some(blur) = style::gaussian(0.0) {
+    if let Some(blur) = style::gaussian(0.0).filter(|_| blurred) {
         unsafe { blur.setValue_forKey(Some(ns_string!("blur")), ns_string!("name")) };
         let filters =
             NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(blur))]);
@@ -1791,23 +3197,19 @@ impl Column {
             title,
             count,
             highlighted: Cell::new(false),
+            middle: Cell::new(0.0),
         }
     }
 
-    /// Sizes the chip to its title and count, at `x` on the board.
-    fn layout_chip(&self, x: f64) {
+    /// Sizes the chip to its title and count, centred on `centre_x` (the
+    /// column's middle, the cards' centre line), its top at `y`.
+    fn layout_chip(&self, centre_x: f64, y: f64) {
         let (tw, cw) = (
             self.title.fittingSize().width.ceil(),
             self.count.fittingSize().width.ceil(),
         );
-        // Snug: the chip is CHIP_H tall around 14 pt of text, 2 pt above and
-        // below; at the ends a little more, for the round caps. The count sits a
-        // short gap after the title.
-        let (pad, gap, text_h) = (8.0, 4.0, 14.0);
-        let frame = NSRect::new(
-            NSPoint::new(x, CHIP_TOP),
-            NSSize::new(pad + tw + gap + cw + pad, CHIP_H),
-        );
+        let (pad, gap, text_h) = (CHIP_PAD, CHIP_GAP, 14.0);
+        let frame = chip_frame(centre_x, y, tw, cw);
         self.chip.setFrame(frame);
         self.chip_glass.setFrame(frame);
         let y = ((CHIP_H - text_h) / 2.0).round();
@@ -1821,6 +3223,24 @@ impl Column {
 }
 
 // ---- helpers ----
+
+/// The toolbar's material and hairline for a list scrolled `up` points under
+/// it: none at the top (or rubber-banding past it), all of it by
+/// [`BAR_FADE_IN`], in proportion between, so it never switches.
+#[allow(dead_code)]
+fn bar_alpha(up: f64) -> f64 {
+    (up / BAR_FADE_IN).clamp(0.0, 1.0)
+}
+
+/// A column chip's frame for a title `tw` and a count `cw` wide: [`CHIP_H`]
+/// tall, [`CHIP_PAD`] at the ends, [`CHIP_GAP`] between, centred on `centre_x`.
+fn chip_frame(centre_x: f64, y: f64, tw: f64, cw: f64) -> NSRect {
+    let w = CHIP_PAD + tw + CHIP_GAP + cw + CHIP_PAD;
+    NSRect::new(
+        NSPoint::new((centre_x - w / 2.0).round(), y),
+        NSSize::new(w, CHIP_H),
+    )
+}
 
 /// An SF Symbol by name.
 /// How far the toolbar digits sit below their box's geometric centre line.
@@ -1874,6 +3294,57 @@ fn tomato() -> Retained<NSImage> {
     TOMATO.with(|t| t.clone())
 }
 
+/// The clock's digits: SF Rounded, medium, tabular, with case-sensitive forms
+/// on. Each character is a label of its own, so the font never sees the colon
+/// between figures and would leave it low, at lowercase height; the
+/// case-sensitive colon sits on the figures' middle.
+fn clock_font(size: f64) -> Retained<NSFont> {
+    use objc2_app_kit::{
+        NSFontDescriptorAttributeName, NSFontFeatureSelectorIdentifierKey,
+        NSFontFeatureSettingsAttribute, NSFontFeatureTypeIdentifierKey,
+    };
+    let base = NSFont::monospacedDigitSystemFontOfSize_weight(size, unsafe { NSFontWeightMedium });
+    let Some(rounded) = base
+        .fontDescriptor()
+        .fontDescriptorWithDesign(unsafe { objc2_app_kit::NSFontDescriptorSystemDesignRounded })
+    else {
+        return base;
+    };
+    // kCaseSensitiveLayoutType (33), kCaseSensitiveLayoutOnSelector (0).
+    let feature = objc2_foundation::NSDictionary::<
+        objc2_app_kit::NSFontDescriptorFeatureKey,
+        AnyObject,
+    >::from_retained_objects(
+        &[unsafe { NSFontFeatureTypeIdentifierKey }, unsafe {
+            NSFontFeatureSelectorIdentifierKey
+        }],
+        &[
+            Retained::into_super(Retained::into_super(Retained::into_super(
+                NSNumber::new_i64(33),
+            ))),
+            Retained::into_super(Retained::into_super(Retained::into_super(
+                NSNumber::new_i64(0),
+            ))),
+        ],
+    );
+    let mut settings: Vec<Retained<AnyObject>> = unsafe {
+        rounded
+            .objectForKey(NSFontFeatureSettingsAttribute)
+            .and_then(|v| v.downcast::<NSArray>().ok())
+            .map(|a| a.to_vec())
+            .unwrap_or_default()
+    };
+    settings.push(Retained::into_super(Retained::into_super(feature)));
+    let attrs = objc2_foundation::NSDictionary::<NSFontDescriptorAttributeName, AnyObject>::from_retained_objects(
+        &[unsafe { NSFontFeatureSettingsAttribute }],
+        &[Retained::into_super(Retained::into_super(
+            NSArray::from_retained_slice(&settings),
+        ))],
+    );
+    let desc = unsafe { rounded.fontDescriptorByAddingAttributes(&attrs) };
+    NSFont::fontWithDescriptor_size(&desc, size).unwrap_or(base)
+}
+
 fn label(mtm: MainThreadMarker, text: &str, size: f64, weight: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
@@ -1913,4 +3384,77 @@ pub(crate) fn animate_with_completion(secs: f64, changes: impl Fn(), done: impl 
     });
     let done = RcBlock::new(done);
     NSAnimationContext::runAnimationGroup_completionHandler(&block, Some(&done));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_shows_its_material_only_as_lists_go_under_it() {
+        assert_eq!(bar_alpha(0.0), 0.0);
+        // Rubber-banding past the top.
+        assert_eq!(bar_alpha(-30.0), 0.0);
+        assert!((bar_alpha(BAR_FADE_IN / 2.0) - 0.5).abs() < 1e-9);
+        assert_eq!(bar_alpha(BAR_FADE_IN), 1.0);
+        assert_eq!(bar_alpha(400.0), 1.0);
+        // Continuous: no step anywhere.
+        let mut last = 0.0;
+        for k in 0..=200 {
+            let a = bar_alpha(k as f64 * 0.1);
+            assert!(a - last <= 0.1 / BAR_FADE_IN + 1e-9);
+            last = a;
+        }
+    }
+
+    #[test]
+    fn a_chip_is_snug_and_centred_on_its_column() {
+        let f = chip_frame(300.0, 44.0, 50.0, 8.0);
+        assert_eq!(f.size.height, CHIP_H);
+        assert_eq!(f.size.width, CHIP_PAD + 50.0 + CHIP_GAP + 8.0 + CHIP_PAD);
+        assert!((f.origin.x + f.size.width / 2.0 - 300.0).abs() <= 0.5);
+        assert_eq!(f.origin.y, 44.0);
+        const { assert!(CHIP_H <= 16.0 && CHIP_PAD <= 6.0 && CHIP_GAP <= 3.0) };
+    }
+}
+
+const STACKS_KEY: &str = "yatt.stacked";
+
+/// Whether the board was in stack mode when the app last ran.
+fn stacks_saved() -> bool {
+    objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .boolForKey(&NSString::from_str(STACKS_KEY))
+}
+
+fn load_grouping() -> crate::board::Grouping {
+    use crate::board::Grouping;
+    // `YATT_GROUPING=tag|color`: a grouping whatever was saved (for the demo).
+    match std::env::var("YATT_GROUPING").as_deref() {
+        Ok("tag") => return Grouping::Tag,
+        Ok("color") => return Grouping::Color,
+        _ => {}
+    }
+    match objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .integerForKey(&NSString::from_str(GROUPING_KEY))
+    {
+        1 => Grouping::Tag,
+        2 => Grouping::Color,
+        _ => Grouping::None,
+    }
+}
+
+fn save_grouping(g: crate::board::Grouping) {
+    use crate::board::Grouping;
+    let v = match g {
+        Grouping::None => 0,
+        Grouping::Tag => 1,
+        Grouping::Color => 2,
+    };
+    objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .setInteger_forKey(v, &NSString::from_str(GROUPING_KEY));
+}
+
+fn save_stacks(on: bool) {
+    objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .setBool_forKey(on, &NSString::from_str(STACKS_KEY));
 }
