@@ -2925,6 +2925,15 @@ impl Ui {
             v = unsafe { cur.superview() };
         }
         if let Some(glass) = glass {
+            // The window's sheet takes the inspector glass's own make (its
+            // variant and appearance, private switches of the system's), so
+            // the whole window is the `.inspector` glass.
+            if let (Some(g), Some(u)) = (
+                glass.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
+                self.under.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
+            ) {
+                copy_glass_make(g, u);
+            }
             if let Some(wrapper) = unsafe { glass.superview() } {
                 glass.setHidden(true);
                 host.removeFromSuperview();
@@ -3975,4 +3984,28 @@ fn lay_out_pane(host: &NSView, panel: &NSView, full: f64) {
 thread_local! {
     /// Development aid: the mouse counts as held (synthetic drags).
     static DEBUG_HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Gives `to` the make of `from`: style, corners, tint and the system's own
+/// variant and appearance (private, so each is asked for first).
+fn copy_glass_make(from: &objc2_app_kit::NSGlassEffectView, to: &objc2_app_kit::NSGlassEffectView) {
+    use objc2::runtime::{AnyObject, Sel};
+    to.setStyle(from.style());
+    to.setTintColor(from.tintColor().as_deref());
+    let responds = |o: &AnyObject, s: Sel| -> bool { unsafe { objc2::msg_send![o, respondsToSelector: s] } };
+    unsafe {
+        let (f, t): (&AnyObject, &AnyObject) = (from.as_ref(), to.as_ref());
+        if responds(f, sel!(_variant)) && responds(t, sel!(set_variant:)) {
+            let v: isize = objc2::msg_send![f, _variant];
+            let _: () = objc2::msg_send![t, set_variant: v];
+        }
+        if responds(f, sel!(_subvariant)) && responds(t, sel!(set_subvariant:)) {
+            let v: Option<Retained<AnyObject>> = objc2::msg_send![f, _subvariant];
+            let _: () = objc2::msg_send![t, set_subvariant: v.as_deref()];
+        }
+        if responds(f, sel!(_adaptiveAppearance)) && responds(t, sel!(set_adaptiveAppearance:)) {
+            let v: isize = objc2::msg_send![f, _adaptiveAppearance];
+            let _: () = objc2::msg_send![t, set_adaptiveAppearance: v];
+        }
+    }
 }
