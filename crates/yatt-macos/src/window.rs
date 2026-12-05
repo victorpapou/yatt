@@ -742,6 +742,15 @@ impl MainWindow {
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             sv.addSubview_positioned_relativeTo(&under, objc2_app_kit::NSWindowOrderingMode::Below, None);
+            // As drawn: the window is this material in a 16 pt continuous
+            // rounded rect with a 1 pt rim of 20% white inside its edge.
+            under.setWantsLayer(true);
+            if let Some(l) = under.layer() {
+                crate::style::round(&l, 16.0);
+                l.setMasksToBounds(true);
+                l.setBorderWidth(1.0);
+                l.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.2).CGColor()));
+            }
         }
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         hscroll.setWantsLayer(true);
