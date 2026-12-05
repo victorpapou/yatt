@@ -766,14 +766,14 @@ impl Board {
                 h.icon.setImage(img.and_then(|i| i.imageWithSymbolConfiguration(&config)).as_deref());
                 h.icon.setHidden(false);
                 h.icon
-                    .setFrame(NSRect::new(NSPoint::new(x, 8.0), NSSize::new(20.0, 20.0)));
+                    .setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(20.0, 20.0)));
                 26.0
             } else {
                 h.icon.setHidden(true);
                 0.0
             };
             h.label.setFrame(NSRect::new(
-                NSPoint::new(x - 2.0 + shift, 9.0),
+                NSPoint::new(x - 2.0 + shift, 1.0),
                 NSSize::new((width - x - shift).max(0.0), 18.0),
             ));
             if h.strip.isHidden() {
@@ -3020,7 +3020,7 @@ fn fit_title(label: &NSTextField) {
     label.setMaximumNumberOfLines(4);
     label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
     let width = CARD_W - 2.0 * TEXT_X;
-    label.setPreferredMaxLayoutWidth(width);
+    label.setPreferredMaxLayoutWidth(width + 4.0);
     // 16 pt lines, top-aligned under the icon (as in the design).
     let text = label.stringValue().to_string();
     let para = objc2_app_kit::NSMutableParagraphStyle::new();
@@ -3039,7 +3039,7 @@ fn fit_title(label: &NSTextField) {
         let a = objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(&text), &attrs);
         label.setAttributedStringValue(&a);
     }
-    label.setFrame(NSRect::new(NSPoint::new(TEXT_X, 46.0), NSSize::new(width, 66.0)));
+    label.setFrame(NSRect::new(NSPoint::new(TEXT_X - 2.0, 46.0), NSSize::new(width + 4.0, 66.0)));
 }
 
 /// A card's height: icon (or cover and icon), the title's lines, the margin.
@@ -3052,7 +3052,7 @@ fn card_height(mtm: MainThreadMarker, title: &str, covered: bool) -> f64 {
         let l = text_label(mtm, "", 13.0, unsafe { objc2_app_kit::NSFontWeightRegular });
         set_title(&l, title);
         // The label's cell keeps 2 pt on each side of its text.
-        let n = measure_lines(&l, CARD_W - 2.0 * TEXT_X - 4.0).0.clamp(1, 4);
+        let n = measure_lines(&l, CARD_W - 2.0 * TEXT_X).0.clamp(1, 4);
         LINES.with(|c| c.borrow_mut().insert(title.to_string(), n));
         n
     });
@@ -3122,9 +3122,10 @@ fn place_face(icon: &NSView, check: &NSView, title: &NSTextField, covered: bool,
     let (iy, ty) = if covered { (46.0, 78.0) } else { (14.0, 46.0) };
     icon.setFrameOrigin(NSPoint::new(14.0, iy));
     check.setFrameOrigin(NSPoint::new(TEXT_X, iy));
+    // The label's cell keeps 2 pt each side: the text itself starts at TEXT_X.
     title.setFrame(NSRect::new(
-        NSPoint::new(TEXT_X, ty),
-        NSSize::new(CARD_W - 2.0 * TEXT_X, (h - ty - 4.0).max(16.0)),
+        NSPoint::new(TEXT_X - 2.0, ty),
+        NSSize::new(CARD_W - 2.0 * TEXT_X + 4.0, (h - ty - 4.0).max(16.0)),
     ));
 }
 

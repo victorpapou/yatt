@@ -114,7 +114,7 @@ impl Modal {
         let content = &panel;
         let title = NSTextField::textFieldWithString(ns_string!(""), mtm);
         title.setFont(Some(&NSFont::systemFontOfSize_weight(22.0, unsafe {
-            NSFontWeightMedium
+            objc2_app_kit::NSFontWeightRegular
         })));
         // `textFieldWithString` makes a read-only label; the title must be typed into.
         title.setEditable(true);
@@ -470,8 +470,9 @@ impl Modal {
             NSPoint::new(0.0, top),
             NSSize::new(w, header_h),
         ));
+        // The field's cell keeps 2 pt: the text itself starts at the pad.
         self.title.setFrame(NSRect::new(
-            NSPoint::new(pad, ty),
+            NSPoint::new(pad - 2.0, ty),
             NSSize::new(iw, title_h),
         ));
         // The look button is only the picker's anchor, at the pane's top right

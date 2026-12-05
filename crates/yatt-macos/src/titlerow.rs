@@ -148,7 +148,7 @@ impl TitleRow {
     fn layout(&self) {
         const H: f64 = 36.0;
         const GAP: f64 = 8.0;
-        let mut x = 22.0 + self.title_w + 18.0;
+        let mut x = 22.0 + self.title_w + 14.0;
         self.play.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(H, H)));
         x += H + GAP;
         self.pill.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(58.0, H)));
@@ -176,7 +176,14 @@ impl TitleRow {
         } else {
             ("play.fill", "Продолжить")
         };
-        self.play.setImage(crate::window::symbol(name, tip).as_deref());
+        let image = crate::window::symbol(name, tip).and_then(|i| {
+            let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
+                15.0,
+                unsafe { objc2_app_kit::NSFontWeightSemibold },
+            );
+            i.imageWithSymbolConfiguration(&config)
+        });
+        self.play.setImage(image.as_deref());
         self.play.setToolTip(Some(&NSString::from_str(tip)));
         let was = self.on.replace(on);
         if on {

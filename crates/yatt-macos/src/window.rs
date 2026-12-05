@@ -78,7 +78,7 @@ const GROUPING_KEY: &str = "grouping";
 /// this wide, otherwise three do and the rest scroll in.
 const COLUMN_MIN_W: f64 = 264.0;
 /// The board's least width: three columns of the least width.
-const MIN_BOARD_W: f64 = 3.0 * COLUMN_MIN_W;
+const MIN_BOARD_W: f64 = 2.25 * COLUMN_MIN_W;
 /// The inspector's width.
 const INSPECTOR_W: f64 = 400.0;
 /// Column chips: height and distance from the top of the board.
@@ -239,6 +239,10 @@ struct Column {
 
 impl MainWindow {
     pub fn new(mtm: MainThreadMarker, sink: Sink) -> Self {
+        // Text as the design draws it: no font smoothing (it thickens every stroke).
+        // (Read when the app starts: from the second launch on.)
+        objc2_foundation::NSUserDefaults::standardUserDefaults()
+            .setInteger_forKey(0, &NSString::from_str("AppleFontSmoothing"));
         // A double click (or the context menu) opens a task in a window of its own
         // whatever the setting: noted here, then it is an ordinary open.
         let force_window = Rc::new(Cell::new(false));
@@ -458,7 +462,7 @@ impl MainWindow {
         // The inspector's own section of the toolbar (right of the inspector's
         // tracking separator): palette, trash, close. Hidden while it is shut.
         let inspector_items: Vec<Retained<NSToolbarItem>> = [
-            ("yatt.look", "rectangle.on.rectangle", "Цвет, иконка, статус"),
+            ("yatt.look", "rectangle.on.rectangle.dashed", "Цвет, иконка, статус"),
             ("yatt.trash", "trash", "Удалить (⌘Z вернёт)"),
             ("yatt.closeTask", "xmark", "Закрыть (esc)"),
         ]
@@ -754,10 +758,14 @@ impl MainWindow {
         let title_row = crate::titlerow::TitleRow::new(mtm, &sink, &header.durations, &mut retained);
         // The new-task capsule floats over the cards, under the dragged ones.
         let (capsule, capsule_content) = style::glass(mtm, CAPSULE_H / 2.0);
+        // As drawn: a lighter glass than the board under it.
         // Nothing of the editor shows outside the capsule while it grows.
         capsule_content.setWantsLayer(true);
         if let Some(l) = capsule_content.layer() {
             l.setMasksToBounds(true);
+            // As drawn: lighter than the board under it.
+            l.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.08).CGColor()));
+            l.setCornerRadius(CAPSULE_H / 2.0);
         }
         // The capsule is a small editor of the same native kind as the notes: the first
         // line is the task's name, lines after it may be checklists, lists, #tags.
@@ -772,7 +780,7 @@ impl MainWindow {
             mtm,
         );
         placeholder.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        placeholder.setTextColor(Some(&NSColor::placeholderTextColor()));
+        placeholder.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.55)));
         capsule_content.addSubview_positioned_relativeTo(
             &placeholder,
             objc2_app_kit::NSWindowOrderingMode::Below,
@@ -1129,6 +1137,13 @@ impl MainWindow {
 
     pub fn show_settings(&self) {
         self.ui.show_settings();
+    }
+
+    /// Development aid: sets the window's frame to `w` × `h` points.
+    pub fn demo_set_size(&self, w: f64, h: f64) {
+        let mut f = self.ui.window.frame();
+        f.size = NSSize::new(w, h);
+        self.ui.window.setFrame_display(f, true);
     }
 
     pub fn capture_task_window_png(&self, path: &str) -> bool {
@@ -3175,7 +3190,7 @@ fn avatar() -> Option<Retained<NSImage>> {
     let home = std::env::var_os("HOME")?;
     let path = std::path::Path::new(&home).join("Library/Application Support/yatt/avatar.png");
     let source = NSImage::initWithContentsOfFile(<NSImage as objc2::AnyThread>::alloc(), &NSString::from_str(path.to_str()?))?;
-    let size = NSSize::new(28.0, 28.0);
+    let size = NSSize::new(32.0, 32.0);
     let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
         objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).addClip();
         source.drawInRect(rect);

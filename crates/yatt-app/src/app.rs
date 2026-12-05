@@ -221,6 +221,12 @@ pub fn run() -> anyhow::Result<()> {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(2000))
                     .await;
+                if let Some((w, h)) = std::env::var("YATT_SHOT_SIZE").ok().and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                }) {
+                    window.demo_set_size(w, h);
+                }
                 if std::env::var_os("YATT_SHOT_SCROLL").is_some() {
                     window.demo_scroll_to(0, 86.0);
                 }

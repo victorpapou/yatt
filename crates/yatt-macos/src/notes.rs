@@ -86,7 +86,7 @@ pub(crate) struct BoxLayer {
 
 pub(crate) const BOX: f64 = 18.0;
 /// The room over a checklist for its «Подзадачи» heading.
-const HEADING_ROOM: f64 = 40.0;
+const HEADING_ROOM: f64 = 33.0;
 /// What a collapsed `- ` takes in the line.
 const BULLET_W: f64 = 18.0;
 /// The height of a checklist line.
@@ -795,7 +795,8 @@ fn restyle(st: &Rc<State>) {
     unsafe {
         storage.setAttributes_range(None, full);
         storage.addAttribute_value_range(NSFontAttributeName, &body, full);
-        storage.addAttribute_value_range(NSForegroundColorAttributeName, &ink, full);
+        // Body text at 80% (as drawn); subtasks get the full ink below.
+        storage.addAttribute_value_range(NSForegroundColorAttributeName, &ink.colorWithAlphaComponent(0.8), full);
         storage.addAttribute_value_range(NSParagraphStyleAttributeName, &para, full);
     }
     let set = |name: &NSAttributedStringKey, value: &AnyObject, s: usize, e: usize| {
@@ -865,6 +866,10 @@ fn restyle(st: &Rc<State>) {
                 lp.setMaximumLineHeight(BOX_LINE);
                 let (ls, le) = line_range(&string, sp.start);
                 unsafe { set(NSParagraphStyleAttributeName, &lp, ls, (le + 1).min(total)) };
+                // The subtask's text at full ink (its marker stays hidden).
+                if sp.end < le {
+                    unsafe { set(NSForegroundColorAttributeName, &ink, sp.end, le.min(total)) };
+                }
             }
             Kind::Image => {
                 // Never the Markdown: the range is not drawn (no room, no spelling),
@@ -1095,7 +1100,7 @@ fn place_heading(st: &Rc<State>, text: &NotesTextView, first_box_y: Option<f64>)
     });
     let x = text.textContainerOrigin().x + 5.0;
     let w = text.bounds().size.width - 2.0 * x;
-    let top = y - 33.0;
+    let top = y - 38.0;
     label.setHidden(false);
     rule.setHidden(false);
     label.setFrame(NSRect::new(NSPoint::new(x - 2.0, top), NSSize::new(80.0, 20.0)));
@@ -1218,7 +1223,7 @@ pub(crate) fn make_box() -> BoxLayer {
     tick.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(BOX, BOX)));
     tick.setFillColor(None);
     tick.setStrokeColor(Some(&NSColor::whiteColor().CGColor()));
-    tick.setLineWidth(1.7);
+    tick.setLineWidth(2.2);
     unsafe { tick.setLineCap(kCALineCapRound) };
     tick.setLineJoin(unsafe { objc2_quartz_core::kCALineJoinRound });
     let path = CGMutablePath::new();
