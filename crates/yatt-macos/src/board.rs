@@ -87,12 +87,12 @@ const FIELD_TEXT_X: f64 = 20.0;
 const LIFT_BLUR: f64 = 5.0;
 /// List layout: first slot's top below the toolbar (and the column chips, which
 /// float over the cards), and the gap between cards.
-const LIST_TOP: f64 = 42.0;
+const LIST_TOP: f64 = 56.0;
 /// The overlay's layer z on the board: under the bottom fade (20) and the
 /// new-task capsule (30), over them while a card grows out of the capsule.
 pub const OVERLAY_Z: f64 = 10.0;
 const OVERLAY_Z_LIFTED: f64 = 40.0;
-const LIST_GAP: f64 = 10.0;
+const LIST_GAP: f64 = 8.0;
 const PITCH: f64 = CARD_H + LIST_GAP;
 /// Room left under the last card for the new-task field floating over the board.
 const LIST_BOTTOM: f64 = 96.0;
@@ -164,10 +164,10 @@ pub enum Grouping {
 }
 
 /// A symbol for each column's name: backlog, in progress, review, done.
-const COLUMN_SYMBOLS: [&str; 4] = ["tray.full.fill", "hammer.fill", "eye.fill", "checkmark.seal.fill"];
+const COLUMN_SYMBOLS: [&str; 4] = ["tray", "hammer", "eyes", "checkmark.seal"];
 
 /// The height of a group's title row in a list.
-const HEAD_H: f64 = 26.0;
+const HEAD_H: f64 = 36.0;
 /// How far under the toolbar's bottom edge a sticky group title holds: none, flush.
 const CHIP_STICK: f64 = 0.0;
 
@@ -472,7 +472,7 @@ impl Board {
             // The system keeps the list clear of the toolbar (a top content
             // inset, the scroller starting below it) and softens the edge where
             // the rows go under it.
-            scroll.setAutomaticallyAdjustsContentInsets(true);
+            scroll.setAutomaticallyAdjustsContentInsets(false);
             let doc = FlippedView::new(mtm, NSRect::ZERO);
             scroll.setDocumentView(Some(&doc));
             // The scroll view's home is a split-view item of the window (see
@@ -635,7 +635,7 @@ impl Board {
         // Grouped, the first title sits right under the toolbar (its row is the
         // gap); ungrouped, the first card keeps its breathing room.
         if self.grouping.get() == Grouping::None {
-            HEAD_H + 8.0
+            HEAD_H + 20.0
         } else {
             HEAD_H
         }
@@ -650,6 +650,18 @@ impl Board {
         top: f64,
     ) {
         self.top.set(top);
+        // Lists start under the titlebar and the title row.
+        for c in &self.cols {
+            let was = c.scroll.contentInsets().top;
+            if (was - top).abs() > 0.5 {
+                let at_top = c.scroll.contentView().bounds().origin.y <= -was + 0.5;
+                c.scroll.setContentInsets(objc2_foundation::NSEdgeInsets { top, left: 0.0, bottom: 0.0, right: 0.0 });
+                if at_top {
+                    c.scroll.contentView().scrollToPoint(NSPoint::new(0.0, -top));
+                    c.scroll.reflectScrolledClipView(&c.scroll.contentView());
+                }
+            }
+        }
         self.geom.set(geom);
         self.height.set(height);
         self.overlay_dy.set(overlay_dy);
@@ -754,14 +766,15 @@ impl Board {
             objc2_foundation::ns_string!(""),
             self.mtm,
         );
-        label.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe {
-            objc2_app_kit::NSFontWeightSemibold
+        label.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(14.0, unsafe {
+            objc2_app_kit::NSFontWeightRegular
         })));
-        label.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+        let grey = objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(0.54, 0.54, 0.54, 1.0);
+        label.setTextColor(Some(&grey));
         strip.addSubview(&material);
         strip.addSubview(&line);
         let icon = objc2_app_kit::NSImageView::new(self.mtm);
-        icon.setContentTintColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+        icon.setContentTintColor(Some(&grey));
         icon.setHidden(true);
         strip.addSubview(&icon);
         strip.addSubview(&label);
@@ -821,11 +834,17 @@ impl Board {
             // The blurred band and its hairline only while it holds over cards
             // going under it.
             let want = if y > natural + 0.5 { 1.0 } else { 0.0 };
+            // The column's own header always keeps its hairline (the design's grid).
+            if k == 0 && is_list {
+                h.line.setAlphaValue(1.0);
+            }
             if (h.material.alphaValue() - want).abs() > 0.01 {
                 let (m, l) = (h.material.clone(), h.line.clone());
                 animate(true, 0.15, move || {
                     m.animator().setAlphaValue(want);
-                    l.animator().setAlphaValue(want);
+                    if !(k == 0 && is_list) {
+                        l.animator().setAlphaValue(want);
+                    }
                 });
             }
             h.strip
@@ -846,21 +865,21 @@ impl Board {
                     None,
                 );
                 let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
-                    11.0,
-                    unsafe { objc2_app_kit::NSFontWeightSemibold },
+                    14.0,
+                    unsafe { objc2_app_kit::NSFontWeightRegular },
                 );
                 h.icon.setImage(img.and_then(|i| i.imageWithSymbolConfiguration(&config)).as_deref());
                 h.icon.setHidden(false);
                 h.icon
-                    .setFrame(NSRect::new(NSPoint::new(x, HEAD_H - 21.0), NSSize::new(16.0, 16.0)));
-                20.0
+                    .setFrame(NSRect::new(NSPoint::new(x, 8.0), NSSize::new(20.0, 20.0)));
+                26.0
             } else {
                 h.icon.setHidden(true);
                 0.0
             };
             h.label.setFrame(NSRect::new(
-                NSPoint::new(x - 2.0 + shift, HEAD_H - 20.0),
-                NSSize::new((width - x - shift).max(0.0), 16.0),
+                NSPoint::new(x - 2.0 + shift, 9.0),
+                NSSize::new((width - x - shift).max(0.0), 18.0),
             ));
             if h.strip.isHidden() {
                 h.strip.setAlphaValue(0.0);
@@ -1427,6 +1446,10 @@ impl Board {
         // The edge: the outline under everything, the white inner shadow over the
         // tint and under the text.
         let edges = style::Edges::new(mtm);
+        // The redesign's card is flat: no backdrop blur, no outline or inner glow.
+        glass.setHidden(true);
+        edges.outer.setHidden(true);
+        edges.inner.setHidden(true);
         for v in [
             &*edges.lift,
             &edges.ring,
@@ -3023,8 +3046,7 @@ impl Card {
             self.count
                 .setTextColor(Some(&ink.colorWithAlphaComponent(0.7)));
             let mtm = MainThreadMarker::new().expect("main thread");
-            let icon = style::glyph_view(mtm, glyph, hue);
-            icon.setFrame(self.icon.frame());
+            let icon = card_icon(mtm, glyph, hue);
             self.content.replaceSubview_with(&self.icon, &icon);
             self.icon = icon;
         }
@@ -3388,11 +3410,7 @@ pub(crate) fn card_face(mtm: MainThreadMarker, id: TaskId, title: &str, hue: usi
 
     // The glyph as a cached bitmap on a plain layer: an image view would
     // rasterise the vector symbol again on every layer update, for every card.
-    let icon = style::glyph_view(mtm, style::glyph_of(id), hue);
-    icon.setFrame(NSRect::new(
-        NSPoint::new(TEXT_X, 14.0),
-        NSSize::new(22.0, 22.0),
-    ));
+    let icon = card_icon(mtm, style::glyph_of(id), hue);
 
     // No "···": nothing on a card that does not do something.
 
@@ -3413,13 +3431,13 @@ pub(crate) fn card_face(mtm: MainThreadMarker, id: TaskId, title: &str, hue: usi
 
     // Title: two steps up in size, semibold, tracked in a little as display text
     // is, nearly full ink.
-    let title_label = text_label(mtm, "", 15.0, unsafe { NSFontWeightMedium });
+    let title_label = text_label(mtm, "", 13.0, unsafe { objc2_app_kit::NSFontWeightRegular });
     title_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     title_label.setFrame(NSRect::new(
         NSPoint::new(TEXT_X, TITLE_Y),
         NSSize::new(CARD_W - 2.0 * TEXT_X, 20.0),
     ));
-    title_label.setTextColor(Some(&ink.colorWithAlphaComponent(0.92)));
+    title_label.setTextColor(Some(&ink));
     set_title(&title_label, title);
     let title = title_label;
 
@@ -3444,8 +3462,23 @@ pub(crate) fn card_face(mtm: MainThreadMarker, id: TaskId, title: &str, hue: usi
     }
 }
 
+/// The card's icon: the glyph in a 24 pt tile of 10% white, corners 6.
+pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retained<NSView> {
+    let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(24.0, 24.0)));
+    tile.setWantsLayer(true);
+    if let Some(layer) = tile.layer() {
+        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.1).CGColor()));
+        style::round(&layer, 6.0);
+    }
+    let g = style::glyph_view(mtm, glyph, hue);
+    g.setFrame(NSRect::new(NSPoint::new(6.0, 6.0), NSSize::new(12.0, 12.0)));
+    g.setAlphaValue(0.75);
+    tile.addSubview(&g);
+    Retained::into_super(tile)
+}
+
 /// Tracking of a card's title and of its meta line, in points.
-const TITLE_KERN: f64 = -0.2;
+const TITLE_KERN: f64 = 0.0;
 const META_KERN: f64 = 0.15;
 
 /// A card's title, tracked.
@@ -3463,18 +3496,29 @@ fn fit_title(label: &NSTextField) {
         cell.setUsesSingleLineMode(false);
         cell.setTruncatesLastVisibleLine(true);
     }
-    label.setMaximumNumberOfLines(2);
+    label.setMaximumNumberOfLines(3);
     label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
     let width = CARD_W - 2.0 * TEXT_X;
     label.setPreferredMaxLayoutWidth(width);
-    style::refresh_tracked(label, TITLE_KERN);
-    let h = label.intrinsicContentSize().height;
-    let two = h > 24.0;
-    let lift = if two { 18.0 } else { 0.0 };
-    label.setFrame(NSRect::new(
-        NSPoint::new(TEXT_X, TITLE_Y - lift),
-        NSSize::new(width, 20.0 + lift),
-    ));
+    // 16 pt lines, top-aligned under the icon (as in the design).
+    let text = label.stringValue().to_string();
+    let para = objc2_app_kit::NSMutableParagraphStyle::new();
+    para.setMinimumLineHeight(16.0);
+    para.setMaximumLineHeight(16.0);
+    para.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    let attrs = objc2_foundation::NSMutableDictionary::<objc2_foundation::NSAttributedStringKey, objc2::runtime::AnyObject>::new();
+    unsafe {
+        if let Some(f) = label.font() {
+            attrs.insert(objc2_app_kit::NSFontAttributeName, &*Retained::into_super(Retained::into_super(f)));
+        }
+        if let Some(c) = label.textColor() {
+            attrs.insert(objc2_app_kit::NSForegroundColorAttributeName, &*Retained::into_super(c));
+        }
+        attrs.insert(objc2_app_kit::NSParagraphStyleAttributeName, &*Retained::into_super(Retained::into_super(para)));
+        let a = objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(&text), &attrs);
+        label.setAttributedStringValue(&a);
+    }
+    label.setFrame(NSRect::new(NSPoint::new(TEXT_X, 46.0), NSSize::new(width, 50.0)));
 }
 
 /// A card's meta line, tracked.
@@ -3537,7 +3581,12 @@ pub(crate) fn set_card_timer(label: &NSTextField, text: Option<String>) {
 /// run with the text. A title that would leave no room for them on its line (or
 /// a third line) steps down in size, one step at a time; the tags are never cut.
 pub(crate) fn place_dots(title: &NSTextField, dots: &objc2_app_kit::NSImageView, has_tags: bool) {
-    dots.setHidden(!has_tags);
+    // The redesign shows no tags on cards.
+    let _ = (title, has_tags);
+    dots.setHidden(true);
+    if true {
+        return;
+    }
     let (width, gap) = (CARD_W - 2.0 * TEXT_X, 7.0);
     // The dots' width (the image carries a 1 pt margin).
     let dots_w = dots.image().map_or(0.0, |i| i.size().width);

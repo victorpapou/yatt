@@ -36,6 +36,8 @@ mod timeedit;
 #[cfg(target_os = "macos")]
 mod style;
 #[cfg(target_os = "macos")]
+mod titlerow;
+#[cfg(target_os = "macos")]
 mod window;
 
 #[cfg(target_os = "macos")]

@@ -51,6 +51,7 @@ pub enum DemoMouse {
     Drag,
     Up,
 }
+use crate::titlerow::TITLE_ROW_H;
 use crate::classes::{
     ActionTarget, BottomFade, EditCmd, FadeLine, FieldDelegate, Fill, FillView, FlippedView,
     PassView, PlainToolbarItem, RootView, ToolbarDelegate, WindowDelegate, editing_in_web_view,
@@ -75,11 +76,11 @@ const PAD: f64 = 16.0;
 const GROUPING_KEY: &str = "grouping";
 /// A column is never narrower than this: four fit when the board is four times
 /// this wide, otherwise three do and the rest scroll in.
-const COLUMN_MIN_W: f64 = 270.0;
+const COLUMN_MIN_W: f64 = 264.0;
 /// The board's least width: three columns of the least width.
 const MIN_BOARD_W: f64 = 3.0 * COLUMN_MIN_W;
 /// The inspector's width.
-const INSPECTOR_W: f64 = 340.0;
+const INSPECTOR_W: f64 = 400.0;
 /// Column chips: height and distance from the top of the board.
 const CHIP_H: f64 = 16.0;
 const CHIP_TOP: f64 = 4.0;
@@ -89,7 +90,7 @@ const CHIP_PAD: f64 = 4.0;
 const CHIP_GAP: f64 = 1.0;
 /// The new-task capsule.
 const CAPSULE_H: f64 = 36.0;
-const CAPSULE_MAX_W: f64 = 460.0;
+const CAPSULE_MAX_W: f64 = 370.0;
 /// The bottom bar's height, as the toolbar's; the capsule is centred in it.
 const BOTTOM_BAR_H: f64 = 52.0;
 /// The colour swatch in the capsule's end: its size and its distance from the edge.
@@ -125,6 +126,7 @@ struct ExtraWin {
 }
 
 struct Ui {
+    title_row: crate::titlerow::TitleRow,
     mtm: MainThreadMarker,
     window: Retained<NSWindow>,
     root: Retained<RootView>,
@@ -458,7 +460,7 @@ impl MainWindow {
         // The inspector's own section of the toolbar (right of the inspector's
         // tracking separator): palette, trash, close. Hidden while it is shut.
         let inspector_items: Vec<Retained<NSToolbarItem>> = [
-            ("yatt.look", "paintpalette", "Цвет, иконка, статус"),
+            ("yatt.look", "rectangle.on.rectangle", "Цвет, иконка, статус"),
             ("yatt.trash", "trash", "Удалить (⌘Z вернёт)"),
             ("yatt.closeTask", "xmark", "Закрыть (esc)"),
         ]
@@ -497,10 +499,10 @@ impl MainWindow {
                 objc2_app_kit::NSMenuToolbarItem::alloc(mtm),
                 ns_string!("yatt.grouping"),
             );
-            item.setLabel(ns_string!("Группировка"));
+            item.setLabel(ns_string!("Профиль"));
             item.setToolTip(Some(ns_string!("Группировка карточек")));
-            item.setImage(symbol("rectangle.3.group", "Группировка").as_deref());
-            item.setShowsIndicator(true);
+            item.setImage(avatar().or_else(|| symbol("person.crop.circle.fill", "Профиль")).as_deref());
+            item.setShowsIndicator(false);
             let menu = objc2_app_kit::NSMenu::new(mtm);
             let saved = load_grouping();
             let mut menu_items: Vec<Retained<objc2_app_kit::NSMenuItem>> = Vec::new();
@@ -567,29 +569,14 @@ impl MainWindow {
         // beside it; the view, grouping and search at the right edge. The
         // separators follow the column dividers. The inspector's section is only
         // there while it is open (`Ui::set_inspector` adds and removes it).
-        let order: Vec<Retained<NSString>> = vec![
-            id(&items[0]),
-            space3,
-            id(&items[1]),
-            space4,
-            id(&items[2]),
-            space5,
-            id(&items[3]),
-            space.clone(),
-            id(&items[4]),
-            flexible,
-            id(&items[5]),
-            space2,
-            id(&items[14]),
-            flexible2_space,
-            id(&items[7]),
-        ];
+        // The design's titlebar: only search and the avatar, at the right.
+        let _ = (space2, space3, space4, space5, flexible2_space);
+        let order: Vec<Retained<NSString>> = vec![flexible, id(&items[7]), space.clone(), id(&items[14])];
         // The inspector's palette and trash in one bubble at the left of its section,
         // «close» in a bubble of its own at the right edge.
         let inspector_ids: Vec<Retained<NSString>> = vec![
             unsafe { objc2_app_kit::NSToolbarInspectorTrackingSeparatorItemIdentifier }.copy(),
             id(&items[10]),
-            id(&items[11]),
             unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy(),
             id(&items[12]),
         ];
@@ -713,6 +700,12 @@ impl MainWindow {
         // The toolbar after the columns are split items (its tracking separators
         // follow their dividers), before the controller becomes the content.
         window.setToolbar(Some(&toolbar));
+        // The design is dark, its board #1E1E1E.
+        window.setAppearance(
+            objc2_app_kit::NSAppearance::appearanceNamed(unsafe { objc2_app_kit::NSAppearanceNameDarkAqua }).as_deref(),
+        );
+        let ink = 0x1e as f64 / 255.0;
+        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0)));
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         window.setContentViewController(Some(&split_vc));
         split_vc.view().layoutSubtreeIfNeeded();
@@ -741,6 +734,7 @@ impl MainWindow {
         let heads = PassView::new(mtm);
         board.addSubview(&heads);
 
+        let title_row = crate::titlerow::TitleRow::new(mtm, &sink, &header.durations, &mut retained);
         // The new-task capsule floats over the cards, under the dragged ones.
         let (capsule, capsule_content) = style::glass(mtm, CAPSULE_H / 2.0);
         // Nothing of the editor shows outside the capsule while it grows.
@@ -757,10 +751,10 @@ impl MainWindow {
         new_task.set_inset(NSSize::new(CAPSULE_INSET, (CAPSULE_H - 17.0) / 2.0));
         capsule_content.addSubview(&new_task.view);
         let placeholder = NSTextField::labelWithString(
-            ns_string!("Новая задача  ·  ↩ в бэклог  ·  ⌘↩ в работу"),
+            ns_string!("Что еще сегодня сделаем…"),
             mtm,
         );
-        placeholder.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+        placeholder.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         placeholder.setTextColor(Some(&NSColor::placeholderTextColor()));
         capsule_content.addSubview_positioned_relativeTo(
             &placeholder,
@@ -792,10 +786,12 @@ impl MainWindow {
         bottom_fade.setHidden(true);
         pinned.addSubview(&bottom_fade);
         pinned.addSubview(&capsule);
+        pinned.addSubview(&title_row.view);
         for (v, z) in [
             (&*cards.overlay as &NSView, crate::board::OVERLAY_Z),
             (&bottom_fade, 20.0),
             (&capsule, 30.0),
+            (&title_row.view, 25.0),
         ] {
             v.setWantsLayer(true);
             if let Some(layer) = v.layer() {
@@ -889,6 +885,7 @@ impl MainWindow {
             columns,
             heads,
             capsule,
+            title_row,
             bottom_fade,
             new_task,
             placeholder,
@@ -945,9 +942,6 @@ impl MainWindow {
             ui.window.center();
         }
         ui.window.setFrameAutosaveName(frame_name);
-        if stacks_saved() {
-            ui.toggle_stack();
-        }
         ui.window.makeKeyAndOrderFront(None);
         ui.window.makeFirstResponder(Some(&ui.root));
         Self { ui }
@@ -1856,7 +1850,8 @@ impl Ui {
         if hues.is_empty() {
             hues.push(self.new_color.get());
         }
-        let image = crate::settings::pie_image(&hues[..hues.len().min(5)], SWATCH_D);
+        let image = yellow_dot(SWATCH_D);
+        let _ = hues.len();
         self.palette_button.setImage(Some(&image));
         self.palette_button.setContentTintColor(None);
         // One colour: ticked; several (mixed): none.
@@ -2088,7 +2083,12 @@ impl Ui {
         // The board runs under the toolbar, which blurs it as the system's own
         // bar does; what must stay clear of it starts `top` down. No rule
         // between them.
-        let top = self.top_inset.get();
+        let bar = self.top_inset.get();
+        let top = bar + TITLE_ROW_H;
+        self.title_row.view.setFrame(NSRect::new(
+            NSPoint::new(0.0, bar),
+            NSSize::new(self.hscroll.bounds().size.width, TITLE_ROW_H),
+        ));
         let board_h = size.height.max(100.0);
         self.board
             .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(size.width, board_h)));
@@ -2223,6 +2223,7 @@ impl Ui {
             return;
         }
         self.header.update(&snap.timer);
+        self.title_row.update(&snap.timer);
         yatt_platform::MenuBar::show(
             &self.status,
             &yatt_platform::menu_bar_look(snap.timer.menu_bar),
@@ -3224,6 +3225,35 @@ impl Column {
 
 // ---- helpers ----
 
+/// The user's picture from `avatar.png` beside the database, as a 32 pt circle.
+fn avatar() -> Option<Retained<NSImage>> {
+    let home = std::env::var_os("HOME")?;
+    let path = std::path::Path::new(&home).join("Library/Application Support/yatt/avatar.png");
+    let source = NSImage::initWithContentsOfFile(<NSImage as objc2::AnyThread>::alloc(), &NSString::from_str(path.to_str()?))?;
+    let size = NSSize::new(28.0, 28.0);
+    let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
+        objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).addClip();
+        source.drawInRect(rect);
+        objc2::runtime::Bool::YES
+    });
+    let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &block);
+    image.setTemplate(false);
+    Some(image)
+}
+
+/// The capsule's yellow dot (#FFD600) with its two hairlines.
+fn yellow_dot(d: f64) -> Retained<NSImage> {
+    let size = NSSize::new(d, d);
+    let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
+        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 214.0 / 255.0, 0.0, 1.0).setFill();
+        objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).fill();
+        objc2::runtime::Bool::YES
+    });
+    let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &block);
+    image.setTemplate(false);
+    image
+}
+
 /// The toolbar's material and hairline for a list scrolled `up` points under
 /// it: none at the top (or rubber-banding past it), all of it by
 /// [`BAR_FADE_IN`], in proportion between, so it never switches.
@@ -3246,7 +3276,7 @@ fn chip_frame(centre_x: f64, y: f64, tw: f64, cw: f64) -> NSRect {
 /// How far the toolbar digits sit below their box's geometric centre line.
 const DIGITS_DROP: f64 = 1.5;
 
-fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
+pub(crate) fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(
         &NSString::from_str(name),
         Some(&NSString::from_str(description)),

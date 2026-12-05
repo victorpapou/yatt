@@ -49,6 +49,7 @@ pub struct State {
     tag_colors: RefCell<HashMap<String, (u8, u8, u8)>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     text: RefCell<Option<Retained<NotesTextView>>>,
+    heading: RefCell<Option<(Retained<objc2_app_kit::NSTextField>, Retained<crate::classes::FillView>)>>,
     boxes: RefCell<Vec<BoxLayer>>,
     /// Decoded images by their URL (None: not decodable).
     images: RefCell<HashMap<String, Option<Retained<objc2_app_kit::NSImage>>>>,
@@ -83,13 +84,15 @@ pub(crate) struct BoxLayer {
     pub checked: Cell<bool>,
 }
 
-pub(crate) const BOX: f64 = 16.0;
+pub(crate) const BOX: f64 = 18.0;
+/// The room over a checklist for its «Подзадачи» heading.
+const HEADING_ROOM: f64 = 40.0;
 /// What a collapsed `- ` takes in the line.
 const BULLET_W: f64 = 18.0;
 /// The height of a checklist line.
 const BOX_LINE: f64 = 20.0;
 /// What a collapsed `- [ ] ` takes in the line.
-const BOX_W: f64 = 24.0;
+const BOX_W: f64 = 32.0;
 
 pub struct PinIvars {
     pinned: Cell<bool>,
@@ -365,6 +368,7 @@ impl NotesEditor {
             timer: RefCell::default(),
             text: RefCell::default(),
             boxes: RefCell::default(),
+            heading: RefCell::default(),
             images: RefCell::default(),
             image_layers: RefCell::default(),
             bullet_layers: RefCell::default(),
@@ -838,22 +842,23 @@ fn restyle(st: &Rc<State>) {
                 let c = ink.colorWithAlphaComponent(0.7);
                 unsafe { set(NSForegroundColorAttributeName, &c, sp.start, sp.end) };
             }
-            Kind::Done => {
-                let c = ink.colorWithAlphaComponent(0.45);
-                let v = NSNumber::new_isize(1);
-                unsafe {
-                    set(NSForegroundColorAttributeName, &c, sp.start, sp.end);
-                    set(NSStrikethroughStyleAttributeName, &v, sp.start, sp.end);
-                }
-            }
+            // A ticked subtask reads as the others do: only its box says so.
+            Kind::Done => {}
             Kind::Box { .. } => {
                 // Always a circle, whoever has the caret: the marker is collapsed to
                 // the width of the checkbox drawn in its place.
                 collapse(&storage, &string, sp.start, sp.end, BOX_W);
                 // A line of its own fixed height: the checkbox sits in the middle.
                 let lp = NSMutableParagraphStyle::new();
-                lp.setLineSpacing(if st.compact.get() { 0.0 } else { 3.0 });
-                lp.setParagraphSpacing(if st.compact.get() { 0.0 } else { 4.0 });
+                let (ls, _) = line_range(&string, sp.start);
+                if !st.compact.get() {
+                    // 12 pt between subtasks; the first leaves room for the heading.
+                    let first = !string.encode_utf16().take(ls).collect::<Vec<_>>().is_empty()
+                        && !previous_line_is_box(&string, ls)
+                        || ls == 0;
+                    lp.setParagraphSpacingBefore(if first { HEADING_ROOM } else { 12.0 });
+                    lp.setHeadIndent(BOX_W);
+                }
                 lp.setMinimumLineHeight(BOX_LINE);
                 lp.setMaximumLineHeight(BOX_LINE);
                 let (ls, le) = line_range(&string, sp.start);
@@ -1052,6 +1057,49 @@ fn line_range(string: &str, loc: usize) -> (usize, usize) {
     (start, end)
 }
 
+fn check_blue() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0x91 as f64 / 255.0, 1.0, 1.0)
+}
+
+fn previous_line_is_box(string: &str, line_start: usize) -> bool {
+    if line_start == 0 {
+        return false;
+    }
+    let (s, _) = line_range(string, line_start - 1);
+    parse(string)
+        .iter()
+        .any(|p| matches!(p.kind, Kind::Box { .. }) && p.start >= s && p.start < line_start)
+}
+
+/// «Подзадачи» and its rule over the first checklist, as in the design.
+fn place_heading(st: &Rc<State>, text: &NotesTextView, first_box_y: Option<f64>) {
+    let mut slot = st.heading.borrow_mut();
+    let Some(y) = first_box_y.filter(|_| !st.compact.get()) else {
+        if let Some((label, rule)) = slot.as_ref() {
+            label.setHidden(true);
+            rule.setHidden(true);
+        }
+        return;
+    };
+    let (label, rule) = slot.get_or_insert_with(|| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let label = objc2_app_kit::NSTextField::labelWithString(objc2_foundation::ns_string!("Подзадачи"), mtm);
+        label.setFont(Some(&NSFont::systemFontOfSize(BODY)));
+        label.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25)));
+        let rule = crate::classes::FillView::new(mtm, crate::classes::Fill::Separator);
+        text.addSubview(&label);
+        text.addSubview(&rule);
+        (label, rule)
+    });
+    let x = text.textContainerOrigin().x + 5.0;
+    let w = text.bounds().size.width - 2.0 * x;
+    let top = y - 33.0;
+    label.setHidden(false);
+    rule.setHidden(false);
+    label.setFrame(NSRect::new(NSPoint::new(x - 2.0, top), NSSize::new(80.0, 20.0)));
+    rule.setFrame(NSRect::new(NSPoint::new(x + 87.0, top + 10.0), NSSize::new((w - 87.0).max(0.0), 1.0)));
+}
+
 /// Lays the checkbox layers over the collapsed markers.
 fn place_boxes(st: &Rc<State>) {
     let Some(text) = st.text.borrow().clone() else {
@@ -1101,15 +1149,16 @@ fn place_boxes(st: &Rc<State>) {
         let frame = NSRect::new(
             NSPoint::new(
                 (origin.x + rect.origin.x).round(),
-                (origin.y + used.origin.y + (BOX_LINE - BOX) / 2.0).round(),
+                (origin.y + used.origin.y + used.size.height - BOX_LINE + (BOX_LINE - BOX) / 2.0).round(),
             ),
             NSSize::new(BOX, BOX),
         );
         bl.root.setHidden(false);
         crate::motion::quietly(|| bl.root.setFrame(frame));
         bl.ring.setStrokeColor(Some(&ink.colorWithAlphaComponent(0.4).CGColor()));
-        bl.fill
-            .setBackgroundColor(Some(&NSColor::controlAccentColor().CGColor()));
+        bl.ring.setStrokeColor(None);
+        bl.ring.setFillColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.08).CGColor()));
+        bl.fill.setBackgroundColor(Some(&check_blue().CGColor()));
         if bl.checked.replace(checked) != checked {
             animate_box(bl, checked);
         } else {
@@ -1120,6 +1169,7 @@ fn place_boxes(st: &Rc<State>) {
         }
         hits.push((frame, start + 3));
     }
+    place_heading(st, &text, hits.first().map(|(r, _)| r.origin.y));
     *st.hits.borrow_mut() = hits;
     drop(layers);
     place_images(st, &text, &lm, &container, origin);
@@ -1145,7 +1195,7 @@ pub(crate) fn make_box() -> BoxLayer {
     root.setBounds(NSRect::new(NSPoint::ZERO, NSSize::new(BOX, BOX)));
     let fill = CALayer::new();
     fill.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(BOX, BOX)));
-    fill.setCornerRadius(BOX / 2.0);
+    fill.setCornerRadius(6.5);
     fill.setOpacity(0.0);
     let ring = CAShapeLayer::new();
     ring.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(BOX, BOX)));
@@ -1153,10 +1203,12 @@ pub(crate) fn make_box() -> BoxLayer {
     ring.setLineWidth(1.5);
     let circle = CGMutablePath::new();
     unsafe {
-        CGMutablePath::add_ellipse_in_rect(
+        CGMutablePath::add_rounded_rect(
             Some(&circle),
             std::ptr::null(),
             NSRect::new(NSPoint::new(0.75, 0.75), NSSize::new(BOX - 1.5, BOX - 1.5)),
+            5.75,
+            5.75,
         );
     }
     ring.setPath(Some(&circle));
@@ -1169,9 +1221,9 @@ pub(crate) fn make_box() -> BoxLayer {
     tick.setLineJoin(unsafe { objc2_quartz_core::kCALineJoinRound });
     let path = CGMutablePath::new();
     unsafe {
-        CGMutablePath::move_to_point(Some(&path), std::ptr::null(), 4.6, 8.4);
-        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 7.0, 10.8);
-        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 11.6, 5.6);
+        CGMutablePath::move_to_point(Some(&path), std::ptr::null(), 5.2, 9.4);
+        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 7.9, 12.1);
+        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 13.0, 6.3);
     }
     tick.setPath(Some(&path));
     tick.setStrokeEnd(0.0);

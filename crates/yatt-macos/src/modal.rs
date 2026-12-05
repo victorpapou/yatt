@@ -29,7 +29,7 @@ use crate::window::Sink;
 
 /// The time entries' line at the bottom.
 const FOOTER_H: f64 = 52.0;
-const PANEL_PAD: f64 = 20.0;
+const PANEL_PAD: f64 = 24.0;
 
 pub struct Modal {
     /// The inspector's content view.
@@ -107,9 +107,16 @@ impl Modal {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         panel.addSubview(&material);
+        // The design's pane is a flat near-black.
+        material.setHidden(true);
+        panel.setWantsLayer(true);
+        if let Some(layer) = panel.layer() {
+            let ink = 0x0f as f64 / 255.0;
+            layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
+        }
         let content = &panel;
         let title = NSTextField::textFieldWithString(ns_string!(""), mtm);
-        title.setFont(Some(&NSFont::systemFontOfSize_weight(20.0, unsafe {
+        title.setFont(Some(&NSFont::systemFontOfSize_weight(22.0, unsafe {
             NSFontWeightMedium
         })));
         // `textFieldWithString` makes a read-only label; the title must be typed into.
@@ -440,24 +447,20 @@ impl Modal {
     /// down, below the toolbar.
     pub fn layout(&self, top: f64) {
         self.top.set(top);
-        // The footer is as tall as the toolbar over the top of the board.
-        let footer_h = if top > 30.0 { top } else { FOOTER_H };
         self.material.setFrame(self.panel.bounds());
         let size = self.panel.bounds().size;
         let (w, h) = (size.width, size.height);
         let pad = PANEL_PAD;
         let iw = (w - 2.0 * pad).max(0.0);
-        let ty = top + 16.0;
-        let tags_y = ty + 56.0;
-        // Tags live in the notes' text only; no badges in the header.
+        let ty = top + 12.0;
+        // Tags live in the notes' text only; the design's header is the title.
         self.tags.view.setHidden(true);
-        let tags_h = 0.0;
-        self.tags.view.setFrame(NSRect::new(
-            NSPoint::new(0.0, tags_y),
-            NSSize::new(w, tags_h),
-        ));
-        // The header is as tall as its title, stats and tags (rows of them wrap).
-        let header_h = (tags_y + tags_h + 4.0) - top;
+        self.stats.setHidden(true);
+        self.times.setHidden(true);
+        for r in &self.rules {
+            r.setHidden(true);
+        }
+        let header_h = 40.0;
         self.rename.setFrame(NSRect::new(
             NSPoint::new(0.0, top),
             NSSize::new(w, header_h),
@@ -480,22 +483,14 @@ impl Modal {
             NSPoint::new(0.0, top + header_h),
             NSSize::new(w, 1.0),
         ));
-        let editor_top = top + header_h + 1.0;
-        let editor_size = NSSize::new(w, (h - editor_top - footer_h).max(0.0));
+        let editor_top = top + header_h;
+        let editor_size = NSSize::new(w, (h - editor_top).max(0.0));
         self.editor_clip
             .setFrame(NSRect::new(NSPoint::new(0.0, editor_top), editor_size));
         self.editor
             .view()
             .setFrame(NSRect::new(NSPoint::ZERO, editor_size));
         self.editor.set_page_width(w);
-        self.rules[1].setFrame(NSRect::new(
-            NSPoint::new(0.0, h - footer_h),
-            NSSize::new(w, 1.0),
-        ));
-        self.times.setFrame(NSRect::new(
-            NSPoint::new(pad, h - footer_h + (footer_h - 20.0) / 2.0),
-            NSSize::new(iw, 20.0),
-        ));
     }
 
     /// Shows `snap` in the inspector (the pane itself opens in the window).

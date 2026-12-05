@@ -28,9 +28,9 @@ use yatt_core::TaskId;
 use crate::classes::FlippedView;
 
 /// Card size; the height keeps the clip's 2.27 : 1 proportion.
-pub const CARD_W: f64 = 230.0;
-pub const CARD_H: f64 = 101.0;
-pub const CARD_RADIUS: f64 = 18.0;
+pub const CARD_W: f64 = 216.0;
+pub const CARD_H: f64 = 106.0;
+pub const CARD_RADIUS: f64 = 14.0;
 /// Blur of what shows through a card, in points.
 pub const CARD_BLUR: f64 = 4.0;
 /// Saturation boost of what shows through a card.
@@ -323,7 +323,12 @@ fn rgb((r, g, b): Rgb, alpha: f64) -> Retained<NSColor> {
 
 /// The card's tint: translucent, so the cards and board behind it show through
 /// the blur.
-pub fn fill(hue: usize) -> Retained<NSColor> {
+pub fn fill(_hue: usize) -> Retained<NSColor> {
+    // The redesign: every card is the same flat dark tile (#1E1E1E).
+    if true {
+        return NSColor::colorWithSRGBRed_green_blue_alpha(0x1e as f64 / 255.0, 0x1e as f64 / 255.0, 0x1e as f64 / 255.0, 1.0);
+    }
+    let hue = _hue;
     // Dense enough that text behind is only a soft patch under the light blur.
     // Over the system's glass the tint is lighter, so less of the frost shows
     // through as colour mud; over the plain blur it is denser.
@@ -388,7 +393,12 @@ pub fn deep_swatch(hue: usize) -> Retained<NSColor> {
     rgb(palette()[hue % HUES.len()].0, 1.0)
 }
 
-pub fn text(hue: usize) -> Retained<NSColor> {
+pub fn text(_hue: usize) -> Retained<NSColor> {
+    // The redesign: white ink at 96% on every card.
+    if true {
+        return NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.96);
+    }
+    let hue = _hue;
     // In an inactive window every card's ink is the grey card's.
     let hue = if inactive() { NEUTRAL_HUE } else { hue };
     rgb(palette()[hue % HUES.len()].1, 1.0)

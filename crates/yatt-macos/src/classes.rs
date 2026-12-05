@@ -467,7 +467,7 @@ define_class!(
                 Fill::Card { .. } if crate::style::real_glass() => NSColor::clearColor(),
                 Fill::Card { hue, .. } => crate::style::fill(hue),
                 Fill::Chip(i) => crate::style::column_color(i).colorWithAlphaComponent(0.14),
-                Fill::Separator => NSColor::separatorColor(),
+                Fill::Separator => NSColor::colorWithWhite_alpha(1.0, 0.05),
                 Fill::Tint(i) => crate::style::column_color(i).colorWithAlphaComponent(0.045),
                 Fill::Dim => NSColor::blackColor().colorWithAlphaComponent(0.28),
                 // The panel's look comes from the card material inside it.
@@ -484,7 +484,9 @@ define_class!(
                     // No stroke or shadow: the card's edge, and the selection ring
                     // outside it, are layers of their own (`style::Edges`). A
                     // running timer shows as ● in the text.
-                    layer.setBorderWidth(0.0);
+                    // The redesign: a 1 pt hairline of 8% white inside the edge.
+                    layer.setBorderWidth(1.0);
+                    layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.08).CGColor()));
                 }
                 Fill::Chip(_) => crate::style::round(&layer, 9.0),
                 Fill::Sheet => {
