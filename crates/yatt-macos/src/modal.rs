@@ -533,6 +533,12 @@ impl Modal {
 
     /// Lays the content out in the panel's current size; the header starts `top`
     /// down, below the toolbar.
+    /// The pane's own material: on in a window of its own; off in the
+    /// inspector, where the split view's inspector background shows.
+    pub fn set_material(&self, on: bool) {
+        self.material.setHidden(!on);
+    }
+
     pub fn layout(&self, top: f64) {
         self.top.set(top);
         self.material.setFrame(self.panel.bounds());

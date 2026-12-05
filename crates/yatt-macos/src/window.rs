@@ -192,6 +192,10 @@ struct Ui {
     task_window: crate::taskwindow::TaskWindow,
     /// The inspector's view controller: the pane goes back to it from the window.
     inspector_vc: Retained<objc2_app_kit::NSViewController>,
+    /// The inspector's own view: clips the pane, which keeps its width inside.
+    pane_host: Retained<crate::classes::PanelView>,
+    /// The pane's width while it slides (0 when it follows the host).
+    pane_full: Rc<Cell<f64>>,
     /// Whether the pane is in the task window now (not in the inspector).
     in_window: Cell<bool>,
     /// The open task goes to its own window whatever the setting (a double click).
@@ -716,9 +720,21 @@ impl MainWindow {
         }
         // The open task lives in an inspector pane on the right, as in Calendar:
         // collapsed until a card is opened.
+        // The pane's content keeps its width while the pane slides: it sits in
+        // a clipping host, anchored to the host's left edge, so the slide
+        // uncovers it instead of squeezing it (the text never reflows).
+        let pane_full: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
+        let pane_host = crate::classes::PanelView::new(mtm);
+        pane_host.setClipsToBounds(true);
+        pane_host.addSubview(&modal.panel);
+        modal.set_material(false);
+        *pane_host.ivars().on_layout.borrow_mut() = Some(Box::new({
+            let (host, panel, full) = (pane_host.clone(), modal.panel.clone(), pane_full.clone());
+            move || lay_out_pane(&host, &panel, full.get())
+        }));
         let inspector = {
             let vc = objc2_app_kit::NSViewController::new(mtm);
-            vc.setView(&modal.panel);
+            vc.setView(&pane_host);
             let item = objc2_app_kit::NSSplitViewItem::inspectorWithViewController(&vc);
             item.setMinimumThickness(INSPECTOR_W);
             item.setMaximumThickness(640.0);
@@ -1029,6 +1045,8 @@ impl MainWindow {
             settings,
             task_window,
             inspector_vc,
+            pane_host,
+            pane_full,
             in_window: Cell::new(false),
             force_window,
             extra: RefCell::default(),
@@ -1907,9 +1925,8 @@ impl Ui {
         let ch = self.capsule_h.get();
         let capsule = NSRect::new(
             NSPoint::new(
-                // As drawn: 8 pt right of centre (the design's bar is 754 wide
-                // over the 738 pt board).
-                ((view_w - cw) / 2.0 + 8.0).round(),
+                // Centred in what shows of the board, pane open or shut.
+                ((view_w - cw) / 2.0).round(),
                 board_h - (self.top_inset.get() - CAPSULE_H) / 2.0 - ch,
             ),
             NSSize::new(cw, ch),
@@ -2041,6 +2058,7 @@ impl Ui {
                 }
                 self.in_window.set(true);
                 self.task_window.attach(&self.modal.panel);
+                self.modal.set_material(true);
                 self.modal.layout(self.panel_top());
                 // The pane was fading out for the inspector: it shows whole here.
                 let panel = self.modal.panel.clone();
@@ -2065,7 +2083,9 @@ impl Ui {
     fn leave_window(&self) {
         let blank = objc2_app_kit::NSView::new(self.mtm);
         self.task_window.detach(&blank);
-        self.inspector_vc.setView(&self.modal.panel);
+        self.modal.set_material(false);
+        self.pane_host.addSubview(&self.modal.panel);
+        lay_out_pane(&self.pane_host, &self.modal.panel, self.pane_full.get());
     }
 
     fn apply_settings(self: &Rc<Self>) {
@@ -2653,6 +2673,7 @@ impl Ui {
                     let total = split.bounds().size.width;
                     split.setPosition_ofDividerAtIndex(total - w.max(1.0) - split.dividerThickness(), 0);
                     ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
+                    ui._split_view.layoutSubtreeIfNeeded();
                     ui.fit_root();
                 });
                 *self.pane_w.borrow_mut() = Some(a.clone());
@@ -2660,14 +2681,22 @@ impl Ui {
             }
         };
         self.pane_closing.set(!show);
+        // The content keeps the full width all the way.
+        self.pane_full.set(full);
+        lay_out_pane(&self.pane_host, &self.modal.panel, full);
         if show {
             if anim.value() < 1.0 {
                 anim.set(0.0);
             }
             let item = item.clone();
+            let weak = self._inspector_ui.borrow().clone();
             anim.to(full, Some(Box::new(move || {
                 item.setMinimumThickness(INSPECTOR_W);
                 item.setCanCollapse(true);
+                if let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) {
+                    ui.pane_full.set(0.0);
+                    lay_out_pane(&ui.pane_host, &ui.modal.panel, 0.0);
+                }
             })));
         } else {
             item.setMinimumThickness(0.0);
@@ -2718,6 +2747,7 @@ impl Ui {
         crate::motion::quietly(|| self.inspector.setCollapsed(true));
         self.pane_closing.set(false);
         self.inspector.setMinimumThickness(INSPECTOR_W);
+        self.pane_full.set(0.0);
         let base = self.base_toolbar_len.get();
         while self.toolbar.items().len() > base {
             self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
@@ -2749,6 +2779,18 @@ impl Ui {
         // Shut, the pane's own section of the toolbar never stays behind,
         // whatever shut it.
         // Not while the pane's edge is held: the toolbar would jump mid-drag.
+        // Shut (even while the edge is still held), the pane's buttons are
+        // hidden at once: they belong to the pane, never to the header.
+        {
+            let shut = self.inspector.isCollapsed();
+            let items = self.toolbar.items();
+            for k in self.base_toolbar_len.get()..items.len() {
+                let it = items.objectAtIndex(k);
+                if it.isHidden() != shut {
+                    it.setHidden(shut);
+                }
+            }
+        }
         if self.inspector.isCollapsed() && objc2_app_kit::NSEvent::pressedMouseButtons() == 0 {
             let base = self.base_toolbar_len.get();
             while base > 0 && self.toolbar.items().len() > base {
@@ -2846,6 +2888,20 @@ impl Ui {
             .convertRect_fromView(self.hscroll.bounds(), Some(&self.hscroll));
         if self.pinned.frame() != pinned {
             self.pinned.setFrame(pinned);
+            // What is pinned follows the visible board at once, every frame
+            // of the pane's slide: the title row, the fade and the capsule.
+            if !self.minimal.get() {
+                let view_w = pinned.size.width;
+                let mut row = self.title_row.view.frame();
+                row.size.width = view_w;
+                self.title_row.view.setFrame(row);
+                let board_h = self.board.frame().size.height;
+                self.bottom_fade.setFrame(NSRect::new(
+                    NSPoint::new(0.0, board_h - BOTTOM_FADE_H),
+                    NSSize::new(view_w, BOTTOM_FADE_H),
+                ));
+                self.place_capsule(false);
+            }
         }
     }
 
@@ -3718,3 +3774,17 @@ fn save_grouping(g: crate::board::Grouping) {
         .setInteger_forKey(v, &NSString::from_str(GROUPING_KEY));
 }
 
+
+/// The pane in its clipping host: as wide as the host, or `full` while it
+/// slides, anchored to the host's left edge.
+fn lay_out_pane(host: &NSView, panel: &NSView, full: f64) {
+    if unsafe { panel.superview() }.is_none_or(|s| !std::ptr::eq(&*s, host)) {
+        return;
+    }
+    let b = host.bounds();
+    let w = b.size.width.max(full);
+    let f = NSRect::new(NSPoint::ZERO, NSSize::new(w, b.size.height));
+    if panel.frame() != f {
+        panel.setFrame(f);
+    }
+}

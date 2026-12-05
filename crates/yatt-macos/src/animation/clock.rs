@@ -8,7 +8,7 @@ use std::rc::Rc;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSView;
-use objc2_foundation::{NSDefaultRunLoopMode, NSRunLoop, NSRunLoopCommonModes};
+use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
 use objc2_quartz_core::CADisplayLink;
 
 use crate::classes::ActionTarget;
@@ -71,53 +71,23 @@ impl DisplayClock {
             return;
         }
         let Some(mtm) = MainThreadMarker::new() else { return };
-        // Not on screen yet: a display link would never fire; a timer at the
-        // display's rate stands in until the next motion.
-        if self.host.window().is_none() || std::env::var_os("YATT_SHOT").is_some() {
-            let strong = self.inner.clone();
-            let block = block2::RcBlock::new(move |t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
-                frame(&strong);
-                let mut i = strong.borrow_mut();
-                if i.ticks.is_empty() {
-                    unsafe { t.as_ref().invalidate() };
-                    i.timer = None;
-                }
-            });
-            let timer = unsafe { objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(1.0 / 120.0, true, &block) };
-            unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
-            inner.timer = Some(timer);
-            return;
-        }
-        // The link holds the clock: it lives as long as its host's window,
-        // paused whenever nothing moves.
+        // A timer at 120 Hz in the common modes (so it keeps going while the
+        // mouse drags or a menu tracks). A display link on the host view was
+        // tried first and did not fire on every Mac, which made motion jump
+        // straight to its end.
+        let _ = (mtm, &self.host);
         let strong = self.inner.clone();
-        let target = ActionTarget::new(mtm, move || frame(&strong));
-        let link = unsafe { self.host.displayLinkWithTarget_selector(&target, ActionTarget::sel()) };
-        unsafe {
-            let rl = NSRunLoop::mainRunLoop();
-            link.addToRunLoop_forMode(&rl, NSRunLoopCommonModes);
-            let _ = NSDefaultRunLoopMode;
-        }
-        inner.link = Some(link);
-        inner._target = Some(target);
-        drop(inner);
-        // A link that does not fire (the window off every screen) must not
-        // freeze what moves: if no frame came, finish on a timer.
-        let weak = Rc::downgrade(&self.inner);
-        let check = block2::RcBlock::new(move |_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
-            let Some(inner) = weak.upgrade() else { return };
-            let stuck = { let i = inner.borrow(); !i.ticks.is_empty() && i.last == 0.0 };
-            if stuck {
-                for _ in 0..240 {
-                    frame(&inner);
-                    if inner.borrow().ticks.is_empty() {
-                        break;
-                    }
-                    inner.borrow_mut().last -= 1.0 / 60.0;
-                }
+        let block = block2::RcBlock::new(move |t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+            frame(&strong);
+            let mut i = strong.borrow_mut();
+            if i.ticks.is_empty() {
+                unsafe { t.as_ref().invalidate() };
+                i.timer = None;
             }
         });
-        let _ = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.15, false, &check) };
+        let timer = unsafe { objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(1.0 / 120.0, true, &block) };
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        inner.timer = Some(timer);
     }
 }
 
