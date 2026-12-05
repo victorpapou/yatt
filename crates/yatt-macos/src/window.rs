@@ -722,7 +722,7 @@ impl MainWindow {
             layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
-            layer.setBorderWidth(0.67);
+            layer.setBorderWidth(1.0);
             layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
         }
         split_vc.view().layoutSubtreeIfNeeded();
