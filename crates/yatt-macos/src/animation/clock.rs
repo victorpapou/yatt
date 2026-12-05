@@ -100,6 +100,11 @@ fn frame(inner: &Rc<RefCell<Inner>>) {
         (std::mem::take(&mut i.ticks), last)
     };
     let dt = if last > 0.0 { (now - last).clamp(1.0 / 240.0, 1.0 / 30.0) } else { 1.0 / 120.0 };
+    // Development aid: `YATT_SLOW=n` runs every motion n times slower.
+    thread_local! {
+        static SLOW: f64 = std::env::var("YATT_SLOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    }
+    let dt = dt / SLOW.with(|s| *s);
     ticks.retain_mut(|t| t(dt));
     let mut i = inner.borrow_mut();
     ticks.append(&mut i.ticks);

@@ -259,6 +259,13 @@ pub fn run() -> anyhow::Result<()> {
                     if let Ok(Some(id)) = id {
                         sink(yatt_macos::UiEvent::OpenTask(id));
                     }
+                    // `YATT_SHOT_FIRST`: the first opening, frame by frame.
+                    if std::env::var_os("YATT_SHOT_FIRST").is_some() {
+                        for k in 0..24 {
+                            cx.background_executor().timer(std::time::Duration::from_millis(12)).await;
+                            window.capture_png(&format!("{path}.o{k:04}.png"));
+                        }
+                    }
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(1200))
                         .await;
