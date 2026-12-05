@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker};
 use objc2_app_kit::{NSButton, NSColor, NSFont, NSFontWeightBold, NSFontWeightMedium, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use objc2_quartz_core::CALayer;

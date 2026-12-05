@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSColor, NSFont, NSFontWeightMedium, NSTextField};
+use objc2_app_kit::{NSFont, NSFontWeightMedium, NSTextField};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::classes::FlippedView;

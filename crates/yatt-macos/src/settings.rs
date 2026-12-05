@@ -28,7 +28,6 @@ const COLOR_KEY: &str = "defaultTaskColor";
 const OPEN_KEY: &str = "openTaskIn";
 const RECOLOR_KEY: &str = "recolorByTag";
 const GROUPING_KEY: &str = "grouping";
-const STACKS_KEY: &str = "yatt.stacked";
 const TAG_COLORS_KEY: &str = "tagColors";
 
 /// A new card's colour unless one is picked: yellow (an index into the palette).
@@ -86,14 +85,7 @@ pub fn set_grouping(g: usize) {
     defaults().setInteger_forKey(g as isize, &NSString::from_str(GROUPING_KEY));
 }
 
-/// Whether the columns are stacks instead of lists.
-pub fn stacked() -> bool {
-    defaults().boolForKey(&NSString::from_str(STACKS_KEY))
-}
 
-pub fn set_stacked(on: bool) {
-    defaults().setBool_forKey(on, &NSString::from_str(STACKS_KEY));
-}
 
 /// The colours picked for tags (name to palette index).
 pub fn tag_colors() -> std::collections::HashMap<String, usize> {
@@ -615,18 +607,10 @@ impl SettingsWindow {
             false,
             grouping(),
         );
-        let stacks = switch(mtm, stacked());
         {
             let changed = changed.clone();
             on_pick(mtm, &grouping_pop, &mut retained, move |i| {
                 set_grouping(i);
-                changed();
-            });
-        }
-        {
-            let changed = changed.clone();
-            on_switch(mtm, &stacks, &mut retained, move |on| {
-                set_stacked(on);
                 changed();
             });
         }
@@ -636,23 +620,12 @@ impl SettingsWindow {
             20.0,
             vec![
                 control_row(mtm, "Группировка карточек", None, &grouping_pop),
-                control_row(
-                    mtm,
-                    "Колонки стопками",
-                    Some("Карточки колонки складываются в стопку"),
-                    &stacks,
-                ),
             ],
         );
         {
-            let (grouping_pop, stacks) = (grouping_pop.clone(), stacks.clone());
+            let grouping_pop = grouping_pop.clone();
             refresh.borrow_mut().push(Box::new(move || {
                 grouping_pop.selectItemAtIndex(grouping() as isize);
-                stacks.setState(if stacked() {
-                    NSControlStateValueOn
-                } else {
-                    NSControlStateValueOff
-                });
             }));
         }
         let view_tab = tab(mtm, "Вид", "rectangle.3.group", &view, 150.0, &mut retained);

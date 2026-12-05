@@ -184,14 +184,6 @@ impl Opening {
 /// about a fifth of a second).
 pub const OPEN_MAX_SPEED: f64 = 5.0;
 
-/// A card's place at openness `q`: on the straight way from `pile` to `fan`
-/// (x, y, turn), and on past either end while the openness overshoots.
-pub fn fan_mix(pile: (f64, f64, f64), fan: (f64, f64, f64), q: f64) -> (f64, f64, f64) {
-    // Never past the pile: a pile turned the other way reads as a glitch.
-    let q = q.max(0.0);
-    let mix = |a: f64, b: f64| a + (b - a) * q;
-    (mix(pile.0, fan.0), mix(pile.1, fan.1), mix(pile.2, fan.2))
-}
 
 /// The weighted tilt of a moving card: it leans into its sideways motion, about
 /// 3° per 1000 pt/s and at most 7°, following through a damped response
@@ -576,22 +568,6 @@ pub const FAN_FLING: f64 = 40.0;
 /// nearer.
 pub const FAN_SNAP_IDLE: f64 = 0.12;
 
-/// How open a stack is while the fingers hold it, `down` points of travel
-/// from where they took it at openness `start`: one for one with the fingers
-/// ([`FAN_SCRUB`] points to fully open), and past either end on a rubber band
-/// that gives less the further it is pulled, never more than [`FAN_STRETCH`].
-pub fn fan_pull(start: f64, down: f64) -> f64 {
-    let q = start + down / FAN_SCRUB;
-    let band = |over: f64| FAN_STRETCH * (1.0 - (-over / FAN_STRETCH).exp());
-    if q > 1.0 {
-        1.0 + band(q - 1.0)
-    } else if q < 0.0 {
-        // Folded is as far as it goes.
-        0.0
-    } else {
-        q
-    }
-}
 
 /// The most a held fan stretches past fully open or folded.
 pub const FAN_STRETCH: f64 = 0.08;
@@ -632,49 +608,14 @@ impl Swipe {
     }
 }
 
-/// Where a fan let go at openness `at`, moving at `v` (openness a second),
-/// goes: open if it would coast past the middle braking as the fall brakes,
-/// folded if not; and the speed it leaves the fingers with (capped at
-/// [`FAN_THROW_MAX`]), which the fall then carries on.
-pub fn fan_release(at: f64, v: f64) -> (bool, f64) {
-    let coast = v * v.abs() / (2.0 * FALL_OPEN.brake);
-    let open = at + coast > 0.5;
-    // Opening keeps the flick (its recoil); folding keeps nothing.
-    (
-        open,
-        if open {
-            v.clamp(0.0, FAN_THROW_MAX)
-        } else {
-            0.0
-        },
-    )
-}
 
-/// How far past fully open a fan let go opening at `v` (openness a second)
-/// recoils: what that speed coasts braking as a fall brakes, never more than
-/// [`FAN_RECOIL_MAX`]; a slow let-go, nothing.
-pub fn fan_recoil(v: f64) -> f64 {
-    let v = (v - FAN_RECOIL_FROM).max(0.0);
-    (v * v / (2.0 * FALL_OPEN.brake)).min(FAN_RECOIL_MAX)
-}
 
 /// Opening speed (openness a second) under which a let-go adds no recoil.
 pub const FAN_RECOIL_FROM: f64 = 0.4;
 /// The most a flick carries a fan past fully open.
 pub const FAN_RECOIL_MAX: f64 = 0.07;
 
-/// How open a stack is (0 folded, 1 fanned) after a scroll of `down` points.
-pub fn fan_scrub(open: f64, down: f64) -> f64 {
-    if down.abs() >= FAN_FLING {
-        return if down > 0.0 { 1.0 } else { 0.0 };
-    }
-    (open + down / FAN_SCRUB).clamp(0.0, 1.0)
-}
 
-/// Where a part-open fan left alone goes: open when past half.
-pub fn fan_snap(open: f64) -> bool {
-    open > 0.5
-}
 
 /// The fastest a card may still be moving when it is let go, in points a
 /// second: enough for a little overshoot (about 3-4% of a column's move), never a fly-off.
@@ -694,29 +635,7 @@ fn wrap(a: f64) -> f64 {
 pub const FAN_JITTER: f64 = 1.0;
 const JITTER_MAX: f64 = 4.0;
 
-/// A card's own stray from its fan place, fixed by `seed` (its id), so it is
-/// the same every time the fan opens: (turn in degrees, out in points, round
-/// in degrees).
-pub fn fan_jitter(seed: u64) -> (f64, f64, f64) {
-    let mut z = seed;
-    let mut next = || {
-        // splitmix64
-        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut x = z;
-        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        x ^= x >> 31;
-        (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
-    };
-    let a = JITTER_MAX * FAN_JITTER;
-    (next() * a, next() * a, next() * a)
-}
 
-/// The top of something `tall` high centred between `top` and `bottom`, but
-/// never closer than 10 pt under `top`.
-pub fn centred_top(top: f64, bottom: f64, tall: f64) -> f64 {
-    top + ((bottom - top - tall) / 2.0).max(10.0)
-}
 
 /// The `i`-th card of a collapsed stack (0 = top): how far down its centre sits
 /// and its scale. The cards behind are a touch narrower and peek out below the
@@ -735,75 +654,13 @@ const FAN_START: f64 = -86.0;
 const FAN_SWEEP: f64 = 320.0;
 const FAN_TURN: f64 = 108.0;
 
-/// How far a fanned card's centre sits from the fan's centre: wider with more
-/// cards: about 0.17 card widths for three, 0.36 for nine, so each card hides
-/// most of the one under it (fitted to the
-/// reference frames).
-pub fn fan_radius(n: usize, w: f64) -> f64 {
-    w * (0.08 + 0.031 * n.min(FAN_SHOWN) as f64).min(0.45)
-}
 
-/// The swatch fan of the reference frames (docs/reference/tima/swatch): card
-/// `i` (0 = the newest, on top of the stack) of `n`. From the newest just right
-/// of the top, the cards wind clockwise round one centre, down the right, round
-/// the bottom and up the left to the oldest, about 40° apart (fewer cards go less far
-/// round), each turned about 13° further clockwise than the next newer one: from
-/// about −70° for the newest to about +38° for the oldest of nine. Returns the
-/// card's centre offset from the fan's centre and its turn in degrees (positive
-/// is clockwise). Past [`FAN_SHOWN`] cards the steps get finer instead of going
-/// round further; deeper cards stay on the stack.
-pub fn fan(i: usize, n: usize, w: f64) -> (f64, f64, f64) {
-    let n = n.min(FAN_SHOWN);
-    if n <= 1 || i >= n {
-        return (0.0, 0.0, 0.0);
-    }
-    let gaps = (n - 1) as f64;
-    let sweep = (125.0 * gaps).min(FAN_SWEEP);
-    let turn = (37.0 * gaps).min(FAN_TURN);
-    let t = i as f64 / gaps;
-    let at = (FAN_START + sweep * t).to_radians();
-    let r = fan_radius(n, w);
-    (r * at.cos(), r * at.sin(), -0.65 * turn + turn * t)
-}
 
 /// The smallest a fan may shrink its cards to fit its column, so their text stays
 /// legible; past that it draws fewer cards.
 pub const FAN_MIN_SCALE: f64 = 0.6;
 
-/// The fan's bounding box around its centre at full size: (min x, min y, max x,
-/// max y) of the turned cards.
-pub fn fan_bounds(n: usize, (w, h): (f64, f64)) -> (f64, f64, f64, f64) {
-    let k = n.clamp(1, FAN_SHOWN);
-    let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for i in 0..k {
-        let (x, y, deg) = fan(i, k, w);
-        let (c, s) = (deg.to_radians().cos().abs(), deg.to_radians().sin().abs());
-        let (hx, hy) = ((w * c + h * s) / 2.0, (w * s + h * c) / 2.0);
-        b = (
-            b.0.min(x - hx),
-            b.1.min(y - hy),
-            b.2.max(x + hx),
-            b.3.max(y + hy),
-        );
-    }
-    b
-}
 
-/// How many of `n` stacked cards a fan draws and at what scale, so the whole
-/// rosette fits a box `room` (width, height) wide: the reference layout, shrunk
-/// uniformly (angles unchanged), never below [`FAN_MIN_SCALE`]; where even that
-/// is too big, fewer cards.
-pub fn fan_fit(n: usize, card: (f64, f64), room: (f64, f64)) -> (usize, f64) {
-    let mut k = n.clamp(1, FAN_SHOWN);
-    loop {
-        let (x0, y0, x1, y1) = fan_bounds(k, card);
-        let scale = (room.0 / (x1 - x0)).min(room.1 / (y1 - y0)).min(1.0);
-        if scale >= FAN_MIN_SCALE || k <= 2 {
-            return (k, scale);
-        }
-        k -= 1;
-    }
-}
 
 /// Left edge of a `card_w` wide card centred on a column at `x` that is `w` wide.
 pub fn centred_left(x: f64, w: f64, card_w: f64) -> f64 {
@@ -867,41 +724,6 @@ mod tests {
         assert!(past > 5.0 && past < 19.0, "past by {past}");
     }
 
-    #[test]
-    fn a_stack_opens_and_folds_as_one_spring() {
-        // Opening from folded, and back: a little past the end on an opening
-        // (3-5%), none on a fold, at rest within 0.5 s, never a jump between frames.
-        for (from, to) in [(0.0, 1.0), (1.0, 0.0), (0.3, 1.0)] {
-            let mut o = Opening {
-                at: from,
-                ..Default::default()
-            };
-            let (mut t, mut prev, mut past) = (0.0, from, 0.0_f64);
-            while o.step(to, 1.0 / 120.0) {
-                t += 1.0 / 120.0;
-                past = past.max((o.at - to) * (to - from).signum());
-                assert!((o.at - prev).abs() < 0.06, "jumped at {t}s");
-                prev = o.at;
-                assert!(t < 0.9, "{from}→{to} still moving");
-            }
-            if to > from {
-                assert!(past > 0.02 * (to - from).abs() && past < 0.06, "{from}→{to}: past by {past}");
-            } else {
-                assert!(past < 1e-6, "folding went past the pile by {past}");
-            }
-            assert!(t < 0.9, "settled in {t}s");
-        }
-        // A part-open scroll step lands without passing.
-        let mut o = Opening {
-            at: 0.2,
-            ..Default::default()
-        };
-        let mut most = 0.0_f64;
-        while o.step(0.5, 1.0 / 120.0) {
-            most = most.max(o.at);
-        }
-        assert!(most <= 0.5 + 1e-9, "{most}");
-    }
 
     #[test]
     fn position_settles_without_overshoot() {
@@ -985,69 +807,8 @@ mod tests {
         assert!(most <= 40.0 * 1.2, "turned past to {most}");
     }
 
-    #[test]
-    fn a_stack_centres_between_the_header_and_the_capsule() {
-        // A 110 pt pile in a column from 40 to 600: its middle at 320.
-        let y = centred_top(40.0, 600.0, 110.0);
-        assert!((y + 55.0 - 320.0).abs() < 1e-9);
-        // No room: kept just under the header.
-        assert_eq!(centred_top(40.0, 100.0, 110.0), 50.0);
-    }
 
-    #[test]
-    fn a_held_fan_follows_the_fingers_and_a_flick_decides() {
-        // One for one with the fingers, a rubber band past fully open, nothing
-        // past folded.
-        assert!((fan_pull(0.0, FAN_SCRUB / 2.0) - 0.5).abs() < 1e-9);
-        assert!((fan_pull(0.2, FAN_SCRUB * 0.3) - 0.5).abs() < 1e-9);
-        let far = fan_pull(0.0, FAN_SCRUB * 10.0);
-        assert!(far > 1.05 && far <= 1.0 + FAN_STRETCH, "{far}");
-        assert_eq!(fan_pull(0.3, -FAN_SCRUB), 0.0);
-        // The further pulled past the end, the less it gives.
-        let (a, b) = (
-            fan_pull(1.0, 10.0) - 1.0,
-            fan_pull(1.0, 20.0) - fan_pull(1.0, 10.0),
-        );
-        assert!(b < a);
-        // Let go: a slow drag decides by where it is, a flick by its speed.
-        assert!(fan_release(0.6, 0.0).0);
-        assert!(!fan_release(0.4, 0.0).0);
-        assert!(fan_release(0.2, 3.0).0, "a flick open from near folded");
-        assert!(!fan_release(0.8, -3.0).0, "a flick shut from near open");
-        assert!(!fan_release(0.3, 0.5).0, "a nudge is not a flick");
-        assert_eq!(fan_release(0.5, 40.0).1, FAN_THROW_MAX);
-        // Let go folding, it brings no speed along.
-        assert_eq!(fan_release(0.3, -4.0), (false, 0.0));
-        // A gentle let-go: no recoil.
-        assert_eq!(fan_recoil(0.3), 0.0);
-        assert!(fan_recoil(1.2) > 0.0 && fan_recoil(1.2) < fan_recoil(1.5));
-        // The fingers' speed: steady steps read as their speed; a pause
-        // before lifting them throws nothing.
-        let mut s = Swipe::default();
-        for k in 0..20 {
-            s.feed(5.0, 1.0 + k as f64 / 120.0);
-        }
-        let t = 1.0 + 19.0 / 120.0;
-        assert!((s.speed(t) - 600.0).abs() < 10.0, "{}", s.speed(t));
-        assert!(s.speed(t + 0.3) < 1.0);
-    }
 
-    #[test]
-    fn the_fan_follows_the_scroll() {
-        let p = fan_scrub(0.0, 14.0);
-        assert!((p - 0.1).abs() < 1e-9, "{p}");
-        let mut p = 0.0;
-        for _ in 0..5 {
-            p = fan_scrub(p, 7.0);
-        }
-        assert!((p - 0.25).abs() < 1e-9 && !fan_snap(p));
-        assert_eq!(fan_scrub(0.9, 30.0), 1.0);
-        assert_eq!(fan_scrub(p, -20.0), 0.25 - 20.0 / FAN_SCRUB);
-        assert!(fan_snap(0.6));
-        // A fling goes all the way.
-        assert_eq!(fan_scrub(0.1, 60.0), 1.0);
-        assert_eq!(fan_scrub(0.9, -60.0), 0.0);
-    }
 
     #[test]
     fn no_card_runs_wild_under_random_handling() {
@@ -1102,15 +863,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fan_jitter_is_small_and_fixed_per_card() {
-        assert_eq!(fan_jitter(42), fan_jitter(42));
-        assert_ne!(fan_jitter(42), fan_jitter(43));
-        for s in 0..200 {
-            let (a, b, c) = fan_jitter(s);
-            assert!(a.abs() <= JITTER_MAX && b.abs() <= JITTER_MAX && c.abs() <= JITTER_MAX);
-        }
-    }
 
     #[test]
     fn a_chain_link_trails_one_step() {
@@ -1320,59 +1072,7 @@ mod tests {
         assert!(low > -1e-6, "{low}");
     }
 
-    #[test]
-    fn the_fan_matches_the_reference_and_has_no_right_angles() {
-        let w = 230.0;
-        // Nine cards, measured from docs/reference/tima/swatch/n9.png: newest on
-        // top just right of the top, turned about −70°; oldest upper left, about
-        // +38°; about 40° apart round the centre and 13.5° apart in turn.
-        let (x0, y0, r0) = fan(0, 9, w);
-        let (x8, y8, r8) = fan(8, 9, w);
-        assert!(x0.abs() < 0.15 * w && y0 < 0.0, "newest at {x0}, {y0}");
-        assert!((r0 + 70.0).abs() < 4.0, "newest turned {r0}");
-        assert!(
-            x8 < 0.0 && y8 < 0.0 && (r8 - 38.0).abs() < 4.0,
-            "oldest {x8} {y8} {r8}"
-        );
-        assert!((fan_radius(9, w) / w - 0.36).abs() < 0.02);
-        for n in [3, 5, 7, 8, 9, 12, 30] {
-            let k = n.min(FAN_SHOWN);
-            let arms: Vec<(f64, f64, f64)> = (0..k).map(|i| fan(i, n, w)).collect();
-            for pair in arms.windows(2) {
-                // Neighbours turn by the same small step, never a right angle.
-                let d = (pair[1].2 - pair[0].2).abs();
-                assert!(d > 1.0 && d < 45.0, "{n} cards: neighbours {d}° apart");
-            }
-            // Never more than once round: the first and last never coincide.
-            let a = arms[0].1.atan2(arms[0].0);
-            let b = arms[k - 1].1.atan2(arms[k - 1].0);
-            assert!((a - b).abs() > 0.1);
-        }
-        // A stable size: the most it draws or thirty, the same fan.
-        assert_eq!(fan(5, FAN_SHOWN, w), fan(5, 30, w));
-        assert_eq!(fan(FAN_SHOWN, 30, w), (0.0, 0.0, 0.0));
-    }
 
-    #[test]
-    fn the_fan_fits_a_320_pt_column() {
-        let card = (230.0, 101.0);
-        for n in 3..=12 {
-            let (k, scale) = fan_fit(n, card, (320.0 - 16.0, 2000.0));
-            let (x0, _, x1, _) = fan_bounds(k, card);
-            assert!(
-                (x1 - x0) * scale <= 304.0 + 1e-6,
-                "{n} cards: {} wide",
-                (x1 - x0) * scale
-            );
-            assert!(
-                (FAN_MIN_SCALE - 1e-9..=1.0).contains(&scale),
-                "{n} cards at {scale}"
-            );
-            assert!(k <= n);
-        }
-        // A wide column needs no shrinking for a few cards.
-        assert_eq!(fan_fit(3, card, (800.0, 800.0)), (3, 1.0));
-    }
 
     /// The time a card takes onto a place `d` points away on the stack law.
     fn settle_time(d: f64, folding: bool) -> f64 {

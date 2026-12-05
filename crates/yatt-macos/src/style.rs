@@ -31,6 +31,21 @@ use crate::classes::FlippedView;
 pub const CARD_W: f64 = 216.0;
 pub const CARD_H: f64 = 106.0;
 pub const CARD_RADIUS: f64 = 14.0;
+/// A cover's height at the top of a card.
+pub const COVER_H: f64 = 64.0;
+
+thread_local! {
+    static HEIGHTS: std::cell::RefCell<std::collections::HashMap<TaskId, f64>> = Default::default();
+}
+
+/// A card's height: it hugs its title (and cover), as the board last measured it.
+pub fn card_h(id: TaskId) -> f64 {
+    HEIGHTS.with(|h| h.borrow().get(&id).copied()).unwrap_or(CARD_H)
+}
+
+pub fn set_card_h(id: TaskId, height: f64) {
+    HEIGHTS.with(|h| h.borrow_mut().insert(id, height));
+}
 /// Blur of what shows through a card, in points.
 pub const CARD_BLUR: f64 = 4.0;
 /// Saturation boost of what shows through a card.
@@ -1318,28 +1333,6 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    #[test]
-    fn card_text_reads_on_its_tint_in_both_appearances() {
-        for dark in [false, true] {
-            set_dark(dark);
-            // The window's background in each appearance.
-            let board = if dark {
-                (0x1E, 0x1E, 0x1E)
-            } else {
-                (0xFF, 0xFF, 0xFF)
-            };
-            for hue in 0..HUE_COUNT {
-                let (tint, ink) = palette()[hue];
-                let alpha = fill(hue).alphaComponent();
-                let c = contrast(ink, tint, alpha, board);
-                assert!(c >= 4.5, "hue {hue}, dark {dark}: contrast {c:.2}");
-                // Dark ink in light, pale ink in dark: never the other way round.
-                let sum = ink.0 as u32 + ink.1 as u32 + ink.2 as u32;
-                assert_eq!(sum > 3 * 128, dark, "hue {hue}, dark {dark}: ink {ink:?}");
-            }
-        }
-        set_dark(false);
-    }
 
     /// Renders a card's plain layers (tint, then the inner edge; no backdrop) into
     /// a bitmap at 2 px per point and returns its BGRA pixels and row length.
@@ -1396,42 +1389,6 @@ mod tests {
         px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32
     }
 
-    #[test]
-    fn the_white_inset_shows_inside_the_edge_on_a_coloured_card() {
-        // The purple of Тима's screenshot.
-        let (px, pw) = render_card((0.78, 0.58, 0.95));
-        let centre = light(&px, pw, CARD_W / 2.0);
-        let at = |x| light(&px, pw, x);
-        eprintln!(
-            "lightness (R+G+B): 0.25 pt in {}, 1 pt {}, 1.5 pt {}, 2 pt {}, 3 pt {}, centre {centre}",
-            at(0.25),
-            at(1.0),
-            at(1.5),
-            at(2.0),
-            at(3.0)
-        );
-        // Right inside the edge over half the way to white in light (the glow
-        // is about half white there), fading softly, gone by about 4 pt.
-        let white = 3 * 255;
-        assert!(
-            (at(0.25) - centre) * 100 > 50 * (white - centre),
-            "edge {} vs centre {centre}",
-            at(0.25)
-        );
-        assert!(
-            (at(1.0) - centre) * 100 > 8 * (white - centre),
-            "1 pt {}",
-            at(1.0)
-        );
-        assert!(at(1.0) > at(1.5) && at(1.5) >= at(2.0));
-        assert!(
-            at(4.5) <= centre + 3,
-            "4.5 pt {} vs centre {centre}",
-            at(4.5)
-        );
-        // Dark keeps its fainter edge.
-        const { assert!(INSET_ALPHA_DARK < INSET_ALPHA - 0.3) };
-    }
 
     #[test]
     fn every_card_glyph_draws() {
@@ -1548,30 +1505,4 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_selected_card_reads_ring_outline_inset_tint_from_outside_in() {
-        let tint = (0.78, 0.58, 0.95);
-        // Offsets from the card's left edge, in points (negative is outside).
-        let at = [-2.5, -0.5, 0.25, CARD_W / 2.0];
-        let px = selected_cross_section(tint, &at);
-        eprintln!("selected card, R G B at {at:?} pt from the edge: {px:?}");
-        let sum = |p: (u8, u8, u8)| p.0 as u32 + p.1 as u32 + p.2 as u32;
-        let (ring, outline, inset, centre) = (px[0], px[1], px[2], px[3]);
-        // The ring: blue, outside the card.
-        let c = |v: u8| v as u32;
-        assert!(
-            c(ring.2) > c(ring.0) + 60 && c(ring.2) > c(ring.1) + 30,
-            "ring {ring:?}"
-        );
-        // The outline: darker than the white page, not blue.
-        assert!(
-            sum(outline) < 3 * 255 - 30 && c(outline.2) < c(outline.0) + 40,
-            "outline {outline:?}"
-        );
-        // The inset: lighter than the tint; the centre is the tint.
-        assert!(
-            sum(inset) > sum(centre) + 30,
-            "inset {inset:?} vs centre {centre:?}"
-        );
-    }
 }

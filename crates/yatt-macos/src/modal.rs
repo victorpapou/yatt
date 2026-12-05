@@ -126,9 +126,13 @@ impl Modal {
         title.setBezeled(false);
         title.setDrawsBackground(false);
         title.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
-        title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        title.setUsesSingleLineMode(false);
+        title.setMaximumNumberOfLines(3);
         if let Some(cell) = title.cell() {
             cell.setSendsActionOnEndEditing(true);
+            cell.setScrollable(false);
+            cell.setWraps(true);
         }
         {
             let (sink, open, known) = (sink.clone(), open.clone(), title_known.clone());
@@ -460,14 +464,18 @@ impl Modal {
         for r in &self.rules {
             r.setHidden(true);
         }
-        let header_h = 40.0;
+        let title_h = self.title.cell().map_or(28.0, |c| {
+            c.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(iw, 90.0))).height
+        });
+        let title_h = title_h.clamp(28.0, 84.0);
+        let header_h = title_h + 12.0;
         self.rename.setFrame(NSRect::new(
             NSPoint::new(0.0, top),
             NSSize::new(w, header_h),
         ));
         self.title.setFrame(NSRect::new(
             NSPoint::new(pad, ty),
-            NSSize::new(iw, 28.0),
+            NSSize::new(iw, title_h),
         ));
         // The look button is only the picker's anchor, at the pane's top right
         // (its real button is in the toolbar's inspector section).
@@ -598,6 +606,7 @@ impl Modal {
     pub fn update(&self, snap: &CardSnap, status: Status) {
         if self.title.currentEditor().is_none() && *self.title_known.borrow() != snap.title {
             self.title.setStringValue(&NSString::from_str(&snap.title));
+            self.layout(self.top.get());
         }
         *self.title_known.borrow_mut() = snap.title.clone();
         // Notes changed elsewhere (undo): reload the editor.

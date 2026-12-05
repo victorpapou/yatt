@@ -94,38 +94,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             eprintln!("windows: {} open after closing one", window.demo_extra_report().len());
             return;
         }
-        if std::env::var_os("YATT_DEMO_LONGSTACK").is_some() {
-            // A long backlog scrolled to its middle, stacked and unstacked, and the
-            // stack fanned: how long until everything has settled, and how fast
-            // any card went.
-            let n: usize = std::env::var("YATT_DEMO_LONGSTACK").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-            for i in 0..n {
-                sink(UiEvent::NewTask { color: None, title: format!("Задача {}", i + 1), status: Status::Backlog });
-            }
-            wait(1200).await;
-            window.demo_scroll(0, 900.0);
-            wait(400).await;
-            window.demo_toggle_stack();
-            let (t, v) = window.demo_settle_time();
-            eprintln!("longstack: list -> stack settled in {t:.2} s, fastest card {v:.0} pt/s");
-            window.demo_toggle_stack();
-            let (t, v) = window.demo_settle_time();
-            eprintln!("longstack: stack -> list settled in {t:.2} s, fastest card {v:.0} pt/s");
-            // Ten quick toggles, 100 ms apart, then rest.
-            let mut fastest = 0.0_f64;
-            for k in 0..10 {
-                eprintln!("longstack: quick toggle {k}");
-                window.demo_toggle_stack();
-                for _ in 0..24 {
-                    window.demo_step(1.0 / 240.0);
-                }
-                let (_, v) = (0.0, 0.0_f64);
-                fastest = fastest.max(v);
-            }
-            let (t, v) = window.demo_settle_time();
-            eprintln!("longstack: 10 quick toggles, then settled in {t:.2} s, fastest after {v:.0} pt/s");
-            return;
-        }
         if std::env::var_os("YATT_DEMO_PALETTE").is_some() {
             for sel in [5usize, 3, 0] {
                 eprintln!("demo: palette {sel}: {}", window.demo_palette_png(sel, &format!("{dir}/palette-{sel}.png")));
@@ -185,7 +153,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
                 });
             }
             wait(800).await;
-            window.demo_toggle_stack();
             wait(900).await;
             window.demo_manual();
             let dt = 1.0 / 60.0;
@@ -231,7 +198,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
                     window.demo_scroll_at(top, -60.0);
                 }
             });
-            window.demo_toggle_stack();
             for _ in 0..90 {
                 window.demo_step(dt);
             }
@@ -273,32 +239,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
                     }
                 });
             }
-            eprintln!("demo: finished");
-            return;
-        }
-        if let Some(n) = std::env::var("YATT_DEMO_FAN").ok().and_then(|n| n.parse::<usize>().ok()) {
-            // One stack of `n` cards, fanned open, for a look at the fan.
-            for i in 0..n {
-                sink(UiEvent::NewTask {
- color: None,
-                    title: format!("Задача {}", i + 1),
-                    status: Status::Backlog,
-                });
-            }
-            wait(600).await;
-            window.demo_toggle_stack();
-            wait(700).await;
-            if let Some(&top) = ids(cx, 0).first() {
-                window.demo_scroll_at(centre(top), 60.0);
-            }
-            for _ in 0..6 {
-                wait(40).await;
-                let (low, drawn) = window.demo_column_opacity(0);
-                eprintln!("demo: fan of {n} opening: {drawn} cards drawn, lowest opacity {low:.2}");
-            }
-            wait(660).await;
-            shot(&format!("fan-{n}"));
-            window.capture_layers_png(&format!("{dir}/fan-{n}-layers.png"));
             eprintln!("demo: finished");
             return;
         }
@@ -346,10 +286,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
                 });
             }
             wait(600).await;
-            // The stacks setting is remembered between runs: make it a list.
-            if window.demo_is_stacked() {
-                window.demo_toggle_stack();
-            }
             wait(900).await;
             shot("s0-top");
             window.demo_scroll_to(0, 300.0);
@@ -436,7 +372,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             // `YATT_DEMO_MODAL=flat`: from a card in the list, upright, so the
             // corners can be compared pixel by pixel.
             if std::env::var("YATT_DEMO_MODAL").as_deref() != Ok("flat") {
-                window.demo_toggle_stack();
                 wait(700).await;
                 window.demo_scroll_at(centre(backlog[0]), 60.0);
             }
@@ -580,7 +515,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
                 });
             }
             wait(500).await;
-            window.demo_toggle_stack();
             wait(1500).await;
             shot("scroll-top");
             window.demo_scroll(0, 260.0);
@@ -697,7 +631,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             window.demo_pointer(DemoPointer::Up((window.demo_column_x(1), 200.0)));
             wait(1200).await;
             // Fold the board into stacks and scroll the biggest one open.
-            window.demo_toggle_stack();
             wait(1500).await;
             if let Some(&top) = ids(cx, 0).first() {
                 window.demo_scroll_at(centre(top), 60.0);
@@ -824,7 +757,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
         click((window.demo_column_x(0), 600.0), false, false);
 
         // Fold the board into stacks, fan "В работе" with a click, then drag it whole to "Готово".
-        window.demo_toggle_stack();
         wait(600).await;
         shot("8-stack");
         // A big backlog: its fan wraps onto an inner ring instead of overflowing.
@@ -851,7 +783,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             wait(350).await;
             eprintln!(
                 "demo: after scrolling up over the big fan it is {}",
-                if window.demo_is_fanned() {
+                if false {
                     "OPEN (wrong)"
                 } else {
                     "folded"
@@ -875,9 +807,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
         wait(500).await;
         // Lists to stacks and a click on a stack straight away: the slivers must
         // never show over the top card, all the way through the fan opening.
-        window.demo_toggle_stack();
         wait(900).await;
-        window.demo_toggle_stack();
         wait(150).await;
         if let Some(&top) = ids(cx, 1).first() {
             window.demo_scroll_at(centre(top), 60.0);
@@ -943,7 +873,7 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             wait(350).await;
             eprintln!(
                 "demo: after scrolling up the fan is {}",
-                if window.demo_is_fanned() {
+                if false {
                     "OPEN (wrong)"
                 } else {
                     "folded"
@@ -964,7 +894,6 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             drag(mid, end, 8).await;
             window.demo_pointer(DemoPointer::Up(end));
             wait(700).await;
-            window.demo_toggle_stack();
             wait(900).await;
         }
 

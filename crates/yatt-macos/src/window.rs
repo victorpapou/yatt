@@ -25,7 +25,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSEvent,
-    NSEventModifierFlags, NSEventType, NSFloatingWindowLevel, NSFocusRingType, NSFont,
+    NSEventModifierFlags, NSEventType, NSFloatingWindowLevel, NSFont,
     NSFontWeightMedium, NSFontWeightRegular, NSImage, NSLineBreakMode, NSNormalWindowLevel,
     NSPasteboard, NSPasteboardTypeString, NSSearchField, NSSearchToolbarItem, NSTextAlignment,
     NSTextField, NSToolbar, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier,
@@ -53,7 +53,7 @@ pub enum DemoMouse {
 }
 use crate::titlerow::TITLE_ROW_H;
 use crate::classes::{
-    ActionTarget, BottomFade, EditCmd, FadeLine, FieldDelegate, Fill, FillView, FlippedView,
+    ActionTarget, BottomFade, EditCmd, Fill, FillView, FlippedView,
     PassView, PlainToolbarItem, RootView, ToolbarDelegate, WindowDelegate, editing_in_web_view,
     editing_text,
 };
@@ -215,8 +215,6 @@ struct Header {
     skip: Retained<NSButton>,
     stop: Retained<NSButton>,
     mini: Retained<NSButton>,
-    /// Lists or stacks, for the whole board.
-    stack: Retained<NSButton>,
     ring: Ring,
     /// The 🍅 in the toolbar: a click starts or pauses, the chevron opens the
     /// pomodoro's lengths.
@@ -544,7 +542,6 @@ impl MainWindow {
             bar.stopwatch.clone(),
             bar.skip.clone(),
             bar.stop.clone(),
-            bar.stack.clone(),
             bar.mini.clone(),
             Retained::into_super(search_item.clone()),
             seps[0].clone(),
@@ -571,17 +568,17 @@ impl MainWindow {
         // there while it is open (`Ui::set_inspector` adds and removes it).
         // The design's titlebar: only search and the avatar, at the right.
         let _ = (space2, space3, space4, space5, flexible2_space);
-        let order: Vec<Retained<NSString>> = vec![flexible, id(&items[7]), space.clone(), id(&items[14])];
+        let order: Vec<Retained<NSString>> = vec![flexible, id(&items[6]), space.clone(), id(&items[13])];
         // The inspector's palette and trash in one bubble at the left of its section,
         // «close» in a bubble of its own at the right edge.
         let inspector_ids: Vec<Retained<NSString>> = vec![
             unsafe { objc2_app_kit::NSToolbarInspectorTrackingSeparatorItemIdentifier }.copy(),
-            id(&items[10]),
+            id(&items[9]),
             unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy(),
-            id(&items[12]),
+            id(&items[11]),
         ];
         let order = if crate::model::MINIMAL_MODE {
-            [order, vec![id(&items[6])]].concat()
+            [order, vec![id(&items[5])]].concat()
         } else {
             order
         };
@@ -1110,8 +1107,6 @@ impl MainWindow {
         self.ui.cards.demo_card_state(id)
     }
 
-    /// Development aid: a scroll of `down` points over `at`: over a stack,
-    /// down fans it out and up folds it.
     pub fn show_settings(&self) {
         self.ui.show_settings();
     }
@@ -1124,9 +1119,6 @@ impl MainWindow {
         self.ui.settings.capture_png(path)
     }
 
-    pub fn demo_is_stacked(&self) -> bool {
-        self.ui.cards.is_stacked()
-    }
 
     pub fn demo_scroll_to(&self, ci: usize, y: f64) {
         self.ui.cards.demo_scroll_to(ci, y);
@@ -1168,10 +1160,6 @@ impl MainWindow {
         }
     }
 
-    /// Development aid: true while a stack is fanned out.
-    pub fn demo_is_fanned(&self) -> bool {
-        self.ui.cards.is_fanned()
-    }
 
     /// Development aid: the task panel's frame, angle, openness and alphas (dim, panel,
     /// controls, card text).
@@ -1279,10 +1267,6 @@ impl MainWindow {
             .collect()
     }
 
-    /// Development aid: the board's list/stack toggle.
-    pub fn demo_toggle_stack(&self) {
-        self.ui.toggle_stack();
-    }
 
     /// Development aid: types a task into the new-task field and submits it.
     pub fn demo_new_task(&self, title: &str, in_progress: bool) {
@@ -1651,23 +1635,6 @@ impl Ui {
         this._retained
             .borrow_mut()
             .push(Retained::into_super(Retained::into_super(target)));
-        let target = ActionTarget::new(this.mtm, {
-            let weak = weak.clone();
-            move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.toggle_stack();
-                }
-            }
-        });
-        unsafe {
-            this.header.stack.setTarget(Some(&target));
-            this.header.stack.setAction(Some(ActionTarget::sel()));
-            this.header.bar.stack.setTarget(Some(&target));
-            this.header.bar.stack.setAction(Some(ActionTarget::sel()));
-        }
-        this._retained
-            .borrow_mut()
-            .push(Retained::into_super(Retained::into_super(target)));
 
         // Return files the task into the backlog, ⌘Return straight into "В работе",
         // ⇧Return and ⌥Return break the line.
@@ -1924,7 +1891,7 @@ impl Ui {
 
     fn apply_settings(self: &Rc<Self>) {
         self.set_new_color(crate::settings::default_color());
-        // The board's grouping and stacks follow the settings (and the toolbar, the
+        // The board's grouping follows the settings (and the toolbar, the
         // other way, writes the same preferences the window reads when it opens).
         let g = match crate::settings::grouping() {
             1 => crate::board::Grouping::Tag,
@@ -1933,9 +1900,6 @@ impl Ui {
         };
         if self.cards.grouping() != g {
             self.set_grouping(g);
-        }
-        if self.cards.is_stacked() != crate::settings::stacked() {
-            self.toggle_stack();
         }
         // Where an open task shows follows the setting at once.
         if self.modal.open_task().is_some() && self.in_window.get() != (crate::settings::open_in_window() || self.force_window.get()) {
@@ -1963,11 +1927,6 @@ impl Ui {
         self.settings.show();
     }
 
-    fn toggle_stack(&self) {
-        self.cards.toggle_stack();
-        self.header.update_stack_icon(self.cards.is_stacked());
-        save_stacks(self.cards.is_stacked());
-    }
 
     fn key_down(&self, event: &NSEvent) -> bool {
         let mods = event.modifierFlags()
@@ -2682,7 +2641,6 @@ impl Header {
                 &NSString::from_str(id),
             )
         };
-        let stack_item = icon_item("yatt.stack");
         let mini_item = icon_item("yatt.mini");
 
         // Target and action are set in `Ui::wire`: minimal mode is window state, not an event.
@@ -2691,13 +2649,6 @@ impl Header {
         mini.setBordered(false);
         mini.setToolTip(Some(ns_string!("Только таймер (⇧⌘M)")));
         view.addSubview(&mini);
-        // Target and action are set in `Ui::wire`: the layout is board state, not an event.
-        let stack =
-            unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
-        stack.setBordered(false);
-        stack.setWantsLayer(true);
-        view.addSubview(&stack);
-
         let ring = Ring::new(mtm);
         view.addSubview(&ring.view);
 
@@ -2713,7 +2664,6 @@ impl Header {
             skip,
             stop,
             mini,
-            stack,
             ring,
             durations,
             bar: Bar {
@@ -2721,33 +2671,12 @@ impl Header {
                 stopwatch: stopwatch_item,
                 skip: skip_item,
                 stop: stop_item,
-                stack: stack_item,
                 mini: mini_item,
             },
             minimal: Cell::new(false),
         };
         header.update_mini_icon();
-        header.update_stack_icon(false);
         header
-    }
-
-    fn update_stack_icon(&self, stacked: bool) {
-        motion::soften(&self.stack);
-        let (symbol, tip) = if stacked {
-            ("list.bullet", "Списками")
-        } else {
-            ("square.stack", "Стопками")
-        };
-        let tip = NSString::from_str(tip);
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(symbol),
-            Some(&tip),
-        );
-        self.stack.setImage(image.as_deref());
-        self.stack.setToolTip(Some(&tip));
-        self.bar.stack.setImage(image.as_deref());
-        self.bar.stack.setToolTip(Some(&tip));
-        self.bar.stack.setLabel(&tip);
     }
 
     fn update_mini_icon(&self) {
@@ -2783,7 +2712,6 @@ impl Header {
         // Only the timer: the ring and the digits.
         self.phase.setHidden(true);
         self.tasks.setHidden(true);
-        self.stack.setHidden(minimal);
         if minimal {
             self.primary.setHidden(false);
             self.mini.setHidden(false);
@@ -2838,7 +2766,6 @@ impl Header {
             &self.stopwatch,
             &self.skip,
             &self.stop,
-            &self.stack,
             &self.mini,
         ] {
             b.setHidden(true);
@@ -3100,14 +3027,12 @@ fn numeric_morph(layer: &CALayer, size: (f64, f64), from: DigitPose, to: DigitPo
 /// Stiffness of the digits' spring: settled in about 0.3 s.
 const DIGIT_STIFFNESS: f64 = 300.0;
 
-/// The toolbar's control items, each its own bubble; the two view switches,
-/// side by side, share one.
+/// The toolbar's control items, each its own bubble; then the view switch.
 struct Bar {
     start: Retained<NSToolbarItem>,
     stopwatch: Retained<NSToolbarItem>,
     skip: Retained<NSToolbarItem>,
     stop: Retained<NSToolbarItem>,
-    stack: Retained<NSToolbarItem>,
     mini: Retained<NSToolbarItem>,
 }
 
@@ -3448,14 +3373,6 @@ mod tests {
     }
 }
 
-const STACKS_KEY: &str = "yatt.stacked";
-
-/// Whether the board was in stack mode when the app last ran.
-fn stacks_saved() -> bool {
-    objc2_foundation::NSUserDefaults::standardUserDefaults()
-        .boolForKey(&NSString::from_str(STACKS_KEY))
-}
-
 fn load_grouping() -> crate::board::Grouping {
     use crate::board::Grouping;
     // `YATT_GROUPING=tag|color`: a grouping whatever was saved (for the demo).
@@ -3484,7 +3401,3 @@ fn save_grouping(g: crate::board::Grouping) {
         .setInteger_forKey(v, &NSString::from_str(GROUPING_KEY));
 }
 
-fn save_stacks(on: bool) {
-    objc2_foundation::NSUserDefaults::standardUserDefaults()
-        .setBool_forKey(on, &NSString::from_str(STACKS_KEY));
-}

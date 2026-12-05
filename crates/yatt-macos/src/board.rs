@@ -59,28 +59,12 @@ use crate::window::{Sink, animate};
 
 /// Pixels the pointer (or fingers) must travel before a press becomes a drag.
 const DRAG_THRESHOLD: f64 = 4.0;
-/// Cards of a folded stack that draw: the top one and two slivers. The rest fade
-/// out as they fall into the pile, and leave the render tree once in it, until
-/// the stack opens again.
-const STACK_SHOWN: usize = 3;
-/// Over this much of a stack's openness, next to folded, the cards that draw
-/// only when it is open fade in or out, and the cards behind the top one let
-/// their text show or fade: nothing a stack shows appears or goes at once.
-const STACK_FADE: f64 = 0.3;
-/// The shortest a stack card fades in or out, in seconds, however fast the fan moves.
-const STACK_FADE_MIN: f64 = 0.22;
 /// How far beyond a column's visible area list rows stay drawn, in screens:
 /// enough that a fast scroll never shows an empty slot, few enough glass views.
 const ROW_OVERSCAN: f64 = 0.5;
 /// The longest a landing group keeps its flight order, in case a card never
 /// comes to rest.
 const LANDING_MAX_SECS: f64 = 2.0;
-/// Room a fan keeps from the canvas's sides, when it has room.
-const FAN_MARGIN: f64 = 8.0;
-/// How far a fan may stick out past its column on each side before it shrinks.
-const FAN_PEEK: f64 = 36.0;
-/// A fanned card under the pointer grows a little, keeping its place in the order.
-const HOVER_SCALE: f64 = 1.03;
 /// The new-task field's text inset from the capsule's left edge.
 const FIELD_TEXT_X: f64 = 20.0;
 /// Content blur on a lifted card, in points.
@@ -93,7 +77,6 @@ const LIST_TOP: f64 = 56.0;
 pub const OVERLAY_Z: f64 = 10.0;
 const OVERLAY_Z_LIFTED: f64 = 40.0;
 const LIST_GAP: f64 = 8.0;
-const PITCH: f64 = CARD_H + LIST_GAP;
 /// Room left under the last card for the new-task field floating over the board.
 const LIST_BOTTOM: f64 = 96.0;
 /// What the new-task capsule takes at the board's bottom (with its gap): a
@@ -190,75 +173,9 @@ pub(crate) const HUE_NAMES: [&str; 15] = [
     "Фиолетовый",
 ]; 
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Layout {
-    List,
-    Stack { fanned: bool },
-}
 
-/// A stack held by the fingers on the trackpad: the openness they took it at,
-/// how far they have moved since, and how fast.
-#[derive(Clone, Copy, Debug)]
-struct Held {
-    start: f64,
-    down: f64,
-    swipe: physics::Swipe,
-}
 
-/// A card's place in a stack, both ways: folded on the pile and laid out on
-/// the fan, with the stack's centre and the card's size and visibility each
-/// way. Where it is headed at any moment lies between them at the stack's
-/// openness ([`physics::Opening`]); it falls onto that place ([`Body::fall_to`]).
-#[derive(Clone, Copy, Debug)]
-struct StackPlace {
-    col: usize,
-    pile: (f64, f64, f64),
-    fan: (f64, f64, f64),
-    /// The stack's centre, folded and fanned, less half a card (the frame of
-    /// `Body::x, y`).
-    pile_centre: (f64, f64),
-    fan_centre: (f64, f64),
-    pile_scale: f64,
-    fan_scale: f64,
-    /// Whether it draws on the pile, and on the fan.
-    on_pile: bool,
-    on_fan: bool,
-    /// Its text shows on the pile (only the top card's does).
-    pile_text: bool,
-}
 
-impl StackPlace {
-    /// Where it is headed at openness `q`, and the stack's centre then.
-    fn at(&self, q: f64) -> ((f64, f64, f64), (f64, f64)) {
-        let (cx, cy, _) = physics::fan_mix(
-            (self.pile_centre.0, self.pile_centre.1, 0.0),
-            (self.fan_centre.0, self.fan_centre.1, 0.0),
-            q,
-        );
-        (physics::fan_mix(self.pile, self.fan, q), (cx, cy))
-    }
-
-    fn scale(&self, q: f64) -> f64 {
-        self.pile_scale + (self.fan_scale - self.pile_scale) * q.clamp(0.0, 1.0)
-    }
-
-    /// How opaque it is at openness `q`: what draws only open fades in over the
-    /// first stretch of the opening, what draws only folded fades out over it.
-    fn fade(&self, q: f64) -> f64 {
-        let f = |on: bool| if on { 1.0 } else { 0.0 };
-        let t = (q / STACK_FADE).clamp(0.0, 1.0);
-        f(self.on_pile) + (f(self.on_fan) - f(self.on_pile)) * t
-    }
-
-    /// How much of its text shows at openness `q`.
-    fn text(&self, q: f64) -> f64 {
-        if self.pile_text {
-            1.0
-        } else {
-            (q / STACK_FADE).clamp(0.0, 1.0)
-        }
-    }
-}
 
 #[derive(Clone, PartialEq)]
 enum Look {
@@ -272,6 +189,10 @@ enum Look {
 }
 
 struct Card {
+    /// Height: the card hugs its cover and title.
+    h: f64,
+    cover: Retained<NSView>,
+    cover_path: Option<std::path::PathBuf>,
     view: Retained<FlippedView>,
     face: Retained<FillView>,
     content: Retained<FlippedView>,
@@ -312,12 +233,6 @@ struct Card {
     light: bool,
     /// Carried: its lift shadow shows.
     lifted: bool,
-    /// In a stack: its place there, both ways ([`StackPlace`]).
-    stack: Option<StackPlace>,
-    /// The openness its stack place was last taken at: as the openness
-    /// moves, the card rides along with its place exactly, and only the
-    /// openness itself springs (no second overshoot of the card's own).
-    stack_q: Option<f64>,
     /// The view's opacity as a stack sets it, and the share of its text that
     /// shows; set only when they change, so other fades are left alone.
     fade: f64,
@@ -400,16 +315,6 @@ pub struct Board {
     /// `YATT_DUMP`: the glass's layer tree has been printed once.
     dumped: Cell<bool>,
     started: Cell<f64>,
-    layouts: Cell<[Layout; COLS]>,
-    /// How open each column's stack should be (0 folded, 1 fanned; between
-    /// while a scroll drives it), and when that scroll last moved it (media
-    /// time).
-    open_p: Cell<[f64; COLS]>,
-    /// How open each column's stack is: falling toward `open_p`, or held by
-    /// the fingers on the trackpad (`held`).
-    opening: Cell<[physics::Opening; COLS]>,
-    held: Cell<[Option<Held>; COLS]>,
-    scrubbed: Cell<[f64; COLS]>,
     /// Selected cards, and the one a ⇧-click range starts from.
     selected: RefCell<HashSet<TaskId>>,
     /// Called when the selection changed (the colour button follows it).
@@ -428,8 +333,6 @@ pub struct Board {
     /// comparison with the reference clip.
     manual: Cell<bool>,
     fixed_dt: Cell<Option<f64>>,
-    /// `YATT_PERF`: when a stack was clicked open, until its first frame.
-    fan_clicked: Cell<Option<f64>>,
     /// The card under the pointer, for the glass highlight in a fanned stack.
     hover: Cell<Option<TaskId>>,
     /// The card standing in for the open task modal, kept invisible.
@@ -508,11 +411,6 @@ impl Board {
             cards: RefCell::new(HashMap::new()),
             dumped: Cell::new(false),
             started: Cell::new(CACurrentMediaTime()),
-            layouts: Cell::new([Layout::List; COLS]),
-            open_p: Cell::new([0.0; COLS]),
-            opening: Cell::new(Default::default()),
-            held: Cell::new([None; COLS]),
-            scrubbed: Cell::new([0.0; COLS]),
             selected: RefCell::new(HashSet::new()),
             on_selection: RefCell::new(None),
             last_selection: RefCell::new(Vec::new()),
@@ -522,7 +420,6 @@ impl Board {
             hover: Cell::new(None),
             stacking: RefCell::new(Default::default()),
             restack_due: Cell::new(false),
-            fan_clicked: Cell::new(None),
             landing: RefCell::new(None),
             manual: Cell::new(false),
             fixed_dt: Cell::new(None),
@@ -544,7 +441,7 @@ impl Board {
                     b.cull_lists();
                     b.report_scroll();
                     // The group titles stick under the column's chip as it scrolls.
-                    if b.layouts.get()[ci] == Layout::List {
+                    if ci < COLS {
                         b.place_heads(ci, b.grouping.get() != Grouping::None);
                     }
                 }
@@ -602,9 +499,7 @@ impl Board {
     pub fn report_scroll(&self) {
         let up = self
             .cols
-            .iter()
-            .zip(self.layouts.get())
-            .filter(|(_, l)| *l == Layout::List)
+            .iter().zip(0..)
             .map(|(c, _)| c.scroll.contentView().bounds().origin.y + c.scroll.contentInsets().top)
             .fold(0.0_f64, f64::max);
         if let Some(f) = self.on_scrolled.borrow().as_ref() {
@@ -790,7 +685,7 @@ impl Board {
     fn place_heads(&self, ci: usize, show: bool) {
         let col = &self.cols[ci];
         let mut heads = col.heads.borrow_mut();
-        let is_list = self.layouts.get()[ci] == Layout::List;
+        let is_list = true;
         let groups: Vec<(usize, String)> = if show && is_list {
             self.group_starts.borrow()[ci]
                 .iter()
@@ -806,7 +701,7 @@ impl Board {
             items.push((0.0, self.col_titles.borrow()[ci].clone()));
         }
         for (i, g) in &groups {
-            items.push((self.list_y(ci, *i) - HEAD_H, g.clone()));
+            items.push((self.list_y(ci, *i, &[]) - HEAD_H, g.clone()));
         }
         while heads.len() < items.len() {
             let h = self.new_head(&col.doc);
@@ -906,11 +801,18 @@ impl Board {
     }
 
     /// The top of slot `i` of a list column: the group titles above it count.
-    fn list_y(&self, ci: usize, i: usize) -> f64 {
+    fn list_y(&self, ci: usize, i: usize, skip: &[TaskId]) -> f64 {
         let starts = self.group_starts.borrow();
         let s = &starts[ci];
         let heads = s.iter().take(i + 1).filter(|g| g.is_some()).count();
-        self.doc_top() + i as f64 * PITCH + heads as f64 * HEAD_H
+        let order = self.order.borrow();
+        let above: f64 = order[ci]
+            .iter()
+            .filter(|id| !skip.contains(id))
+            .take(i)
+            .map(|id| style::card_h(*id) + LIST_GAP)
+            .sum();
+        self.doc_top() + above + heads as f64 * HEAD_H
     }
 
     pub fn render(self: &Rc<Self>, columns: &[ColumnSnap; COLS]) {
@@ -918,6 +820,7 @@ impl Board {
             for snap in &col.cards {
                 style::set_look(snap.id, snap.color, snap.icon.as_deref());
                 style::set_first_tag(snap.id, snap.tags.first().map(String::as_str));
+                style::set_card_h(snap.id, card_height(self.mtm, &snap.title, cover_of(&snap.notes).is_some()));
             }
         }
         let (grouped, starts) = self.grouped(columns);
@@ -1010,7 +913,7 @@ impl Board {
             let (ox, oy) = self.offset(c.space);
             NSRect::new(
                 NSPoint::new(c.body.tx + ox, c.body.ty + oy),
-                NSSize::new(CARD_W, CARD_H),
+                NSSize::new(CARD_W, c.h),
             )
         })
     }
@@ -1126,8 +1029,7 @@ impl Board {
                 .values()
                 .map(|c| (c.body.y - c.body.ty).abs().max((c.body.x - c.body.tx).abs()))
                 .fold(0.0_f64, f64::max);
-            let in_stack = cards.values().filter(|c| c.stack.is_some()).count();
-            eprintln!("demo_settle_time: farthest card {far:.0} pt from its place, {in_stack} cards in stacks, window {:.0} pt", self.height.get());
+            eprintln!("demo_settle_time: farthest card {far:.0} pt from its place, window {:.0} pt", self.height.get());
         }
         while t < 4.0 {
             self.demo_step(dt);
@@ -1137,10 +1039,7 @@ impl Board {
                 for c in cards.values() {
                     fastest = fastest.max(c.body.vx.hypot(c.body.vy));
                 }
-                let opening = self.opening.get();
-                let still = (0..COLS).all(|ci| opening[ci].at == self.open_goal(ci) && opening[ci].v == 0.0);
-                still
-                    && cards.values().all(|c| {
+                cards.values().all(|c| {
                         // Settled to the eye: within a point, and nearly still.
                         c.culled
                             || (c.parked.get() && c.view.isHidden())
@@ -1169,7 +1068,7 @@ impl Board {
         let (ox, oy) = self.offset(c.space);
         Some((
             c.body.x + ox + CARD_W / 2.0,
-            c.body.y + oy + CARD_H / 2.0,
+            c.body.y + oy + c.h / 2.0,
             c.body.r,
             c.scale,
         ))
@@ -1192,27 +1091,8 @@ impl Board {
         self.kick();
     }
 
-    /// True while some stack is fanned out.
-    pub fn is_fanned(&self) -> bool {
-        self.layouts.get().contains(&Layout::Stack { fanned: true })
-    }
 
-    pub fn is_stacked(&self) -> bool {
-        self.layouts.get()[0] != Layout::List
-    }
 
-    /// Switches the whole board between lists and collapsed stacks.
-    pub fn toggle_stack(self: &Rc<Self>) {
-        let layout = if self.is_stacked() {
-            Layout::List
-        } else {
-            Layout::Stack { fanned: false }
-        };
-        self.layouts.set([layout; COLS]);
-        self.open_p.set([0.0; COLS]);
-        self.retarget();
-        self.kick();
-    }
 
     /// Esc: drops the selection and folds fanned stacks. Returns true when there was any.
     /// The selected cards in board order: column by column, top to bottom.
@@ -1248,7 +1128,7 @@ impl Board {
     }
 
     pub fn clear_selection(self: &Rc<Self>) -> bool {
-        let had = !self.selected.borrow().is_empty() || self.unfan();
+        let had = !self.selected.borrow().is_empty();
         self.selected.borrow_mut().clear();
         self.retarget();
         self.kick();
@@ -1304,15 +1184,8 @@ impl Board {
             .position(|g| x >= g.x && x < g.x + g.w)
     }
 
-    /// Where the `i`-th card of a column sits, ignoring drags.
     fn slot(&self, ci: usize, i: usize) -> (f64, f64) {
-        match self.layouts.get()[ci] {
-            Layout::List => (self.list_x(ci), self.list_y(ci, i)),
-            Layout::Stack { .. } => {
-                let a = self.stack_anchor(ci);
-                (a.0, a.1 + physics::pile(i).0)
-            }
-        }
+        (self.list_x(ci), self.list_y(ci, i, &[]))
     }
 
     /// A list card's left edge in its column's document view.
@@ -1320,13 +1193,8 @@ impl Board {
         physics::centred_left(0.0, self.geom.get()[ci].w, CARD_W)
     }
 
-    /// Where a column's cards live: its scroll view's document as a list, the
-    /// canvas as a stack.
     fn home_of(&self, ci: usize) -> Space {
-        match self.layouts.get()[ci] {
-            Layout::List => Space::Doc(ci),
-            Layout::Stack { .. } => Space::Canvas,
-        }
+        Space::Doc(ci)
     }
 
     fn parent(&self, space: Space) -> &NSView {
@@ -1355,22 +1223,13 @@ impl Board {
         self.cols[ci].scroll.contentView().bounds().origin.y
     }
 
-    /// Top-left of a stack's top card: the pile centred in the column both ways.
-    fn stack_anchor(&self, ci: usize) -> (f64, f64) {
-        let g = self.geom.get()[ci];
-        let pile = CARD_H + physics::pile(2).0;
-        (
-            physics::centred_left(g.x, g.w, CARD_W),
-            physics::centred_top(self.list_top(), self.height.get() - CAPSULE_ROOM, pile),
-        )
-    }
 
     // ---- cards ----
 
     fn make_card(self: &Rc<Self>, snap: &CardSnap) -> Card {
         let mtm = self.mtm;
         let hue = style::hue_of(snap.id);
-        let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, CARD_H));
+        let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, style::card_h(snap.id)));
         let view = FlippedView::new(mtm, bounds);
         // Scaling shrinks the frame and keeps card-sized bounds; the parts must not
         // follow the frame, or they would shrink twice.
@@ -1482,7 +1341,15 @@ impl Board {
             style::dump_tree(&view, 0);
         }
         let parts = [glass.clone(), Retained::into_super(face.clone())];
+        let cover = cover_view(mtm);
+        content.addSubview(&cover);
+        // The icon sits on the cover's lower edge.
+        content.addSubview(&icon);
+        content.addSubview(&check);
         let mut card = Card {
+            h: style::card_h(snap.id),
+            cover,
+            cover_path: None,
             view,
             face,
             content,
@@ -1516,8 +1383,6 @@ impl Board {
             muted: false,
             light: false,
             lifted: false,
-            stack: None,
-            stack_q: None,
             fade: 1.0,
             text: 1.0,
             parts,
@@ -1575,26 +1440,12 @@ impl Board {
         let drag = self.drag.borrow();
         let drag_ids = drag.as_ref().map(|d| d.ids.clone()).unwrap_or_default();
         let order = self.order.borrow().clone();
-        let layouts = self.layouts.get();
         let selected = self.selected.borrow();
-        let hover = self.hover.get();
         // Cards that need not draw: deep in a folded stack, or far down a dragged
         // group's tail, right under the cards in front.
         let mut parked: HashSet<TaskId> = HashSet::new();
         let mut at_once: HashSet<TaskId> = HashSet::new();
         let mut cards = self.cards.borrow_mut();
-        let (w, h) = (CARD_W, CARD_H);
-        // Only the cards laid out in a stack below keep a stack place.
-        let was_stacked: HashSet<TaskId> = cards
-            .iter()
-            .filter(|(_, c)| c.stack.is_some())
-            .map(|(id, _)| *id)
-            .collect();
-        for card in cards.values_mut() {
-            card.stack = None;
-            card.stack_q = None;
-        }
-
         for (ci, ids) in order.iter().enumerate() {
             let ids: Vec<TaskId> = ids
                 .iter()
@@ -1602,179 +1453,78 @@ impl Board {
                 .filter(|id| !drag_ids.contains(id))
                 .collect();
             let n = ids.len();
-            match layouts[ci] {
-                Layout::Stack { .. } => {
-                    self.place_heads(ci, false);
-                    // Every card of a stack has two places: on the pile and on the
-                    // fan. It is headed for the point between them at the stack's
-                    // openness, which falls toward the openness the stack should
-                    // have (`tick`), and falls onto it round the stack's centre.
-                    let a = self.stack_anchor(ci);
-                    // The swatch fan of the reference, newest card on top, shrunk
-                    // as a whole (angles unchanged) to fit its column and the board's
-                    // height (sticking out past the column a little first), and
-                    // centred in the column both ways below the chips.
-                    let g = self.geom.get()[ci];
-                    let tall = self.height.get() - self.list_top() - CAPSULE_ROOM;
-                    let room = (
-                        g.w - 2.0 * FAN_MARGIN + 2.0 * FAN_PEEK,
-                        tall - 2.0 * FAN_MARGIN,
-                    );
-                    let (shown_n, scale) = if n > 1 {
-                        physics::fan_fit(n, (w, h), room)
-                    } else {
-                        (0, 1.0)
-                    };
-                    let (x0, y0, x1, y1) = physics::fan_bounds(shown_n.max(1), (w, h));
-                    let centre = (
-                        g.x + g.w / 2.0 - (x0 + x1) / 2.0 * scale,
-                        self.list_top() + tall / 2.0 - (y0 + y1) / 2.0 * scale,
-                    );
-                    let q = self.opening.get()[ci].at;
-                    let goal = self.open_goal(ci);
-                    for (i, id) in ids.iter().enumerate() {
-                        let Some(card) = cards.get_mut(id) else {
-                            continue;
-                        };
-                        let (py, ps) = physics::pile(i);
-                        let pile = (a.0, a.1 + py, 0.0);
-                        let on_fan = i < shown_n;
-                        let fan = if on_fan {
-                            let (dx, dy, deg) = physics::fan(i, shown_n, w);
-                            // Each card strays a little from its place, its own way.
-                            let (turn, out, round) = physics::fan_jitter(seed_of(*id));
-                            let (an, r) = (dy.atan2(dx) + round.to_radians(), dx.hypot(dy) + out);
-                            (
-                                centre.0 + r * an.cos() * scale - w / 2.0,
-                                centre.1 + r * an.sin() * scale - h / 2.0,
-                                deg + turn,
-                            )
-                        } else {
-                            pile
-                        };
-                        let place = StackPlace {
-                            col: ci,
-                            pile,
-                            fan,
-                            pile_centre: a,
-                            fan_centre: (centre.0 - w / 2.0, centre.1 - h / 2.0),
-                            pile_scale: ps,
-                            fan_scale: if on_fan {
-                                scale * if hover == Some(*id) { HOVER_SCALE } else { 1.0 }
-                            } else {
-                                ps
-                            },
-                            on_pile: i < STACK_SHOWN,
-                            on_fan,
-                            pile_text: i == 0,
-                        };
-                        let (to, c) = place.at(q);
-                        let entering = !was_stacked.contains(id);
-                        self.send_home(card, Space::Canvas, to);
-                        // A card coming into a stack from far down or up a long list
-                        // starts no further out than the window and a margin, so what
-                        // it travels is bounded by the window, not by the list
-                        // (the stack law takes the same time however near).
-                        if entering {
-                            let (lo, hi) = (
-                                -physics::OFFSCREEN_MARGIN,
-                                self.height.get() + physics::OFFSCREEN_MARGIN,
-                            );
-                            if card.body.y < lo || card.body.y > hi {
-                                card.body.y = card.body.y.clamp(lo, hi);
-                                card.body.vy = 0.0;
-                            }
-                        }
-                        card.body.fall_to(to, c);
-                        card.body.folding = goal < q;
-                        card.stack = Some(place);
-                        card.stack_q = Some(q);
-                        // Out of the render tree once it lies hidden in the pile,
-                        // faded out on its way there.
-                        if place.fade(goal) == 0.0 {
-                            parked.insert(*id);
-                        }
-                        // Newer cards on top, as on the stack.
-                        card.z = (n - i) as f64;
-                        card.target_scale = place.scale(q);
-                        card.set_look(Look::Solid, true);
-                    }
+            // Make room where the dragged cards would land.
+            let gap = match drag.as_ref() {
+                // One card's room, however many come: they land as a stack.
+                Some(d) if d.target == Some(ci) => Some((d.index, 1)),
+                _ => None,
+            };
+            let x = self.list_x(ci);
+            // The document is as tall as the list (room for the gap included).
+            let gap_h = gap.map_or(0.0, |_| {
+                drag_ids.first().map_or(CARD_H, |id| style::card_h(*id)) + LIST_GAP
+            });
+            let cards_h: f64 = ids.iter().map(|id| style::card_h(*id) + LIST_GAP).sum::<f64>() + gap_h;
+            let heads = self.group_starts.borrow()[ci].iter().filter(|g| g.is_some()).count();
+            // A short list must not scroll at all (card flush under the toolbar,
+            // its group title stuck over it): the document is then no taller
+            // than what shows below the toolbar, less one more inset's worth.
+            let inset = self.cols[ci].scroll.contentInsets().top.max(self.top.get());
+            let doc_h = (self.doc_top()
+                + cards_h
+                + heads as f64 * HEAD_H
+                + LIST_BOTTOM)
+                .max(self.height.get() - 2.0 * inset);
+            // A list that fits does not scroll at all, not even elastically; one
+            // that overflows rubber-bands as usual.
+            let content_h = self.doc_top()
+                + cards_h
+                + heads as f64 * HEAD_H
+                + LIST_BOTTOM;
+            let overflows = content_h > self.height.get() - inset;
+            self.cols[ci].scroll.setVerticalScrollElasticity(if overflows {
+                NSScrollElasticity::Automatic
+            } else {
+                NSScrollElasticity::None
+            });
+            let doc = &self.cols[ci].doc;
+            if doc.frame().size.height != doc_h
+                || doc.frame().size.width != self.geom.get()[ci].w
+            {
+                motion::quietly(|| {
+                    doc.setFrameSize(NSSize::new(self.geom.get()[ci].w, doc_h))
+                });
+            }
+            self.place_heads(ci, true);
+            for (i, id) in ids.iter().enumerate() {
+                let Some(card) = cards.get_mut(id) else {
+                    continue;
+                };
+                let shift = match gap {
+                    Some((at, _)) if i >= at => gap_h,
+                    _ => 0.0,
+                };
+                let y = self.list_y(ci, i, &drag_ids) + shift;
+                self.send_home(card, Space::Doc(ci), (x, y, 0.0));
+                // Rows far out of sight jump to their slot: only what can be
+                // seen animates, however long the list.
+                if (card.space == Space::Doc(ci)
+                    && !self.row_near(ci, y)
+                    && !self.row_near(ci, card.body.y))
+                {
+                    card.body.settle();
                 }
-                Layout::List => {
-                    // Make room where the dragged cards would land.
-                    let gap = match drag.as_ref() {
-                        // One card's room, however many come: they land as a stack.
-                        Some(d) if d.target == Some(ci) => Some((d.index, 1)),
-                        _ => None,
-                    };
-                    let x = self.list_x(ci);
-                    // The document is as tall as the list (room for the gap included).
-                    let slots = n + gap.map_or(0, |(_, k)| k);
-                    let heads = self.group_starts.borrow()[ci].iter().filter(|g| g.is_some()).count();
-                    // A short list must not scroll at all (card flush under the toolbar,
-                    // its group title stuck over it): the document is then no taller
-                    // than what shows below the toolbar, less one more inset's worth.
-                    let inset = self.cols[ci].scroll.contentInsets().top.max(self.top.get());
-                    let doc_h = (self.doc_top()
-                        + slots as f64 * PITCH
-                        + heads as f64 * HEAD_H
-                        + LIST_BOTTOM)
-                        .max(self.height.get() - 2.0 * inset);
-                    // A list that fits does not scroll at all, not even elastically; one
-                    // that overflows rubber-bands as usual.
-                    let content_h = self.doc_top()
-                        + slots as f64 * PITCH
-                        + heads as f64 * HEAD_H
-                        + LIST_BOTTOM;
-                    let overflows = content_h > self.height.get() - inset;
-                    self.cols[ci].scroll.setVerticalScrollElasticity(if overflows {
-                        NSScrollElasticity::Automatic
-                    } else {
-                        NSScrollElasticity::None
-                    });
-                    let doc = &self.cols[ci].doc;
-                    if doc.frame().size.height != doc_h
-                        || doc.frame().size.width != self.geom.get()[ci].w
-                    {
-                        motion::quietly(|| {
-                            doc.setFrameSize(NSSize::new(self.geom.get()[ci].w, doc_h))
-                        });
-                    }
-                    self.place_heads(ci, true);
-                    for (i, id) in ids.iter().enumerate() {
-                        let Some(card) = cards.get_mut(id) else {
-                            continue;
-                        };
-                        let slot = match gap {
-                            Some((at, k)) if i >= at => i + k,
-                            _ => i,
-                        };
-                        let y = self.list_y(ci, slot);
-                        self.send_home(card, Space::Doc(ci), (x, y, 0.0));
-                        // Rows far out of sight jump to their slot: only what can be
-                        // seen animates, however long the list.
-                        let leaving_pile_unseen =
-                            was_stacked.contains(id) && i >= STACK_SHOWN && !self.row_near(ci, y);
-                        if (card.space == Space::Doc(ci)
-                            && !self.row_near(ci, y)
-                            && !self.row_near(ci, card.body.y))
-                            || leaving_pile_unseen
-                        {
-                            card.body.settle();
-                        }
-                        card.set_muted(false);
-                        // Arriving cards land (and swing a little); the ones already
-                        // there just glide over to make room.
-                        card.body.spring = if card.space == Space::Doc(ci) {
-                            physics::SHIFT
-                        } else {
-                            physics::SLOT
-                        };
-                        card.z = 1.0;
-                        card.target_scale = 1.0;
-                        card.set_look(Look::Solid, true);
-                    }
-                }
+                card.set_muted(false);
+                // Arriving cards land (and swing a little); the ones already
+                // there just glide over to make room.
+                card.body.spring = if card.space == Space::Doc(ci) {
+                    physics::SHIFT
+                } else {
+                    physics::SLOT
+                };
+                card.z = 1.0;
+                card.target_scale = 1.0;
+                card.set_look(Look::Solid, true);
             }
         }
 
@@ -1840,19 +1590,8 @@ impl Board {
                 card.set_lifted(false);
             }
             card.set_parked(parked.contains(id), at_once.contains(id));
-            match card.stack {
-                Some(place) => {
-                    let q = self.opening.get()[place.col].at;
-                    // Its fade follows in `tick`, over at least STACK_FADE_MIN:
-                    // set here, a flick (one retarget per scroll event) blinked
-                    // the cards past the pile out.
-                    if hidden != Some(*id) && motion::reduce_motion() {
-                        card.set_fade(place.fade(q));
-                    }
-                    card.set_text(place.text(q));
-                }
-                None if hidden != Some(*id) => card.set_fade(1.0),
-                None => {}
+            if hidden != Some(*id) {
+                card.set_fade(1.0);
             }
             if card.flying {
                 card.body.spring = physics::FLY;
@@ -1880,18 +1619,15 @@ impl Board {
         let Ok(mut cards) = self.cards.try_borrow_mut() else {
             return;
         };
-        let layouts = self.layouts.get();
         let drag_ids = self.dragged();
         let overlay_dy = self.overlay_dy.get();
-        for (ci, layout) in layouts.iter().enumerate() {
-            let list = *layout == Layout::List;
+        for ci in 0..COLS {
             let near = |y: f64| self.row_near(ci, y);
             for id in self.order.borrow()[ci].iter() {
                 let Some(card) = cards.get_mut(id) else {
                     continue;
                 };
-                let far = list
-                    && card.space == Space::Doc(ci)
+                let far = card.space == Space::Doc(ci)
                     && !drag_ids.contains(id)
                     && !near(card.body.y)
                     && !near(card.body.ty);
@@ -1990,18 +1726,6 @@ impl Board {
 
     fn tick(self: &Rc<Self>) {
         let now = CACurrentMediaTime();
-        // A part-open fan left alone opens or folds, whichever is nearer.
-        let mut part = false;
-        let held = self.held.get();
-        for (ci, p) in self.open_p.get().into_iter().enumerate() {
-            if p > 0.0 && p < 1.0 && held[ci].is_none() {
-                if now - self.scrubbed.get()[ci] > physics::FAN_SNAP_IDLE {
-                    self.set_fanned(ci, physics::fan_snap(p));
-                } else {
-                    part = true;
-                }
-            }
-        }
         let dt = match self.fixed_dt.take() {
             Some(dt) => dt,
             None => (now - self.last_tick.replace(now)).clamp(0.0, 1.0 / 30.0),
@@ -2040,9 +1764,10 @@ impl Board {
             let pointer = (drag.cursor.0 - drag.grab.0, drag.cursor.1 - drag.grab.1);
             if let Some(lead) = drag.ids.first().and_then(|id| cards.get_mut(id)) {
                 let s = lead.scale;
-                drag.grip.step(drag.cursor, dt, (CARD_W * s, CARD_H * s));
+                let h = lead.h;
+                drag.grip.step(drag.cursor, dt, (CARD_W * s, h * s));
                 let (cx, cy) = drag.grip.centre();
-                let (x, y, r) = (cx - CARD_W / 2.0, cy - CARD_H / 2.0, drag.grip.theta);
+                let (x, y, r) = (cx - CARD_W / 2.0, cy - h / 2.0, drag.grip.theta);
                 let spring = lead.body.spring;
                 lead.body = Body {
                     spring,
@@ -2070,69 +1795,7 @@ impl Board {
             }
         }
 
-        // Each stack's openness falls toward what it should be, and every card
-        // of the stack is headed for its place at that openness.
-        let mut opening = self.opening.get();
-        let mut opened = [false; COLS];
-        for (ci, o) in opening.iter_mut().enumerate() {
-            // The fingers move the goal (`on_scroll`), the openness follows it on
-            // its spring: never frozen by the fingers, never waiting for them.
-            let goal = self.open_goal(ci);
-            if o.at != goal || o.v != 0.0 {
-                if reduce {
-                    *o = physics::Opening {
-                        at: goal,
-                        ..Default::default()
-                    };
-                } else {
-                    o.step(goal, dt);
-                }
-                opened[ci] = true;
-            }
-        }
-        self.opening.set(opening);
-        let hidden = self.hidden.get();
-        let mut fading = false;
-        for (id, card) in cards.iter_mut() {
-            let Some(place) = card.stack else { continue };
-            let q = opening[place.col].at;
-            // A card the fan hides or shows fades over at least STACK_FADE_MIN,
-            // however fast the swipe: with the openness alone a quick fold
-            // blinked the cards past the pile out.
-            let fade = {
-                let to = place.fade(q);
-                let step = dt / STACK_FADE_MIN;
-                if reduce || hidden == Some(*id) || card.removing {
-                    to
-                } else {
-                    card.fade + (to - card.fade).clamp(-step, step)
-                }
-            };
-            if !opened[place.col] && (fade - card.fade).abs() < 1e-3 {
-                continue;
-            }
-            fading |= (fade - place.fade(q)).abs() >= 1e-3;
-            let (to, c) = place.at(q);
-            // Ride with the openness: the card moves by exactly as much as its
-            // place did, so what is left to fall is only its own offset (a new
-            // place, a drop), never a lag behind the fan.
-            if let Some(q0) = card.stack_q {
-                let (from, _) = place.at(q0);
-                card.body.x += to.0 - from.0;
-                card.body.y += to.1 - from.1;
-                card.body.r += to.2 - from.2;
-            }
-            card.stack_q = Some(q);
-            card.body.fall_to(to, c);
-            card.body.folding = self.open_goal(place.col) < q;
-            card.target_scale = place.scale(q);
-            if hidden != Some(*id) {
-                card.set_fade(fade);
-            }
-            card.set_text(place.text(q));
-        }
-
-        let mut moving = dragging || part || fading || opened.contains(&true);
+        let mut moving = dragging;
         let drag_ids = self.dragged();
         let started = now;
         for card in cards.values_mut() {
@@ -2141,7 +1804,6 @@ impl Board {
             if card.parked.get()
                 && !card.view.isHidden()
                 && card.body.at_rest()
-                && (card.stack.is_none() || card.fade < 0.01)
             {
                 card.view.setHidden(true);
             }
@@ -2254,14 +1916,6 @@ impl Board {
             *self.landing.borrow_mut() = None;
             self.retarget();
         }
-        if let Some(t0) = self.fan_clicked.take()
-            && self.perf.borrow().is_some()
-        {
-            eprintln!(
-                "perf: stack click to its first fan frame: {:.1} ms",
-                (CACurrentMediaTime() - t0) * 1000.0
-            );
-        }
         if dragging && let Some(perf) = self.perf.borrow_mut().as_mut() {
             perf.push((dt, CACurrentMediaTime() - started));
         }
@@ -2284,9 +1938,6 @@ impl Board {
         else {
             return;
         };
-        if self.layouts.get()[ci] != Layout::List {
-            return;
-        }
         let h = self.height.get();
         let speed = if y > h - AUTOSCROLL_EDGE {
             (y - (h - AUTOSCROLL_EDGE)) / AUTOSCROLL_EDGE
@@ -2551,11 +2202,10 @@ impl Board {
                 ))
             });
             crate::eventlog::log(format!(
-                "board: down at ({:.0}, {:.0}) clicks {clicks} shift {shift} cmd {cmd} on {}; layouts {:?}",
+                "board: down at ({:.0}, {:.0}) clicks {clicks} shift {shift} cmd {cmd} on {}",
                 at.x,
                 at.y,
-                what.unwrap_or_else(|| "no card".into()),
-                self.layouts.get()
+                what.unwrap_or_else(|| "no card".into())
             ));
         }
         if let Some(id) = id {
@@ -2626,39 +2276,7 @@ impl Board {
         }
     }
 
-    /// How open column `ci`'s stack should be: fanned 1, folded 0, part open
-    /// while a scroll drives it.
-    fn open_goal(&self, ci: usize) -> f64 {
-        match self.layouts.get()[ci] {
-            Layout::Stack { fanned: true } => 1.0,
-            Layout::Stack { fanned: false } => self.open_p.get()[ci].clamp(0.0, 1.0),
-            Layout::List => 0.0,
-        }
-    }
 
-    /// Fans out a stack (`open`) or folds it back, one column on its own; any
-    /// number of stacks can stand fanned at once.
-    fn set_fanned(self: &Rc<Self>, ci: usize, open: bool) {
-        let mut layouts = self.layouts.get();
-        let want = Layout::Stack { fanned: open };
-        let mut p = self.open_p.get();
-        let part = p[ci] > 0.0 && p[ci] < 1.0;
-        p[ci] = if open { 1.0 } else { 0.0 };
-        self.open_p.set(p);
-        if !matches!(layouts[ci], Layout::Stack { .. }) || (layouts[ci] == want && !part) {
-            return;
-        }
-        if open && self.order.borrow()[ci].len() < 2 {
-            return;
-        }
-        layouts[ci] = want;
-        self.layouts.set(layouts);
-        if open {
-            self.fan_clicked.set(Some(CACurrentMediaTime()));
-        }
-        self.retarget();
-        self.kick();
-    }
 
     /// `YATT_PERF`: prints the frame times of the drag that just ended.
     fn report_perf(&self, cards: usize) {
@@ -2699,20 +2317,6 @@ impl Board {
         cursor.set();
     }
 
-    /// Folds fanned stacks back. Returns true when one was fanned.
-    fn unfan(&self) -> bool {
-        let mut layouts = self.layouts.get();
-        let mut any = false;
-        for l in &mut layouts {
-            if *l == (Layout::Stack { fanned: true }) {
-                *l = Layout::Stack { fanned: false };
-                any = true;
-            }
-        }
-        self.layouts.set(layouts);
-        self.open_p.set([0.0; COLS]);
-        any
-    }
 
     /// The topmost card under the point.
     fn hit(&self, p: NSPoint) -> Option<TaskId> {
@@ -2738,133 +2342,20 @@ impl Board {
             return;
         }
         if let (Some(ci), Some(event)) = (ci, event)
-            && self.layouts.get()[ci] == Layout::List
         {
             self.cols[ci].scroll.scrollWheel(event);
         }
     }
 
     /// Scrolling is native: a column's scroll view gets the events. A two-finger
-    /// swipe that starts sideways over a card drags it instead; until that is
-    /// decided the events are held, then replayed to the scroll view if it scrolls.
-    /// Trackpad and wheel scrolling: over a list it is the column's own (its
-    /// native scroll view); over a stack, scrolling down fans it out and
-    /// scrolling up folds it back.
+    /// swipe that starts sideways over a card drags it instead.
     fn on_scroll(self: &Rc<Self>, s: Scroll) {
-        // The fingers lifted: every stack they held is let go, wherever the
-        // pointer is now.
-        if s.touch == Touch::Release {
-            self.let_go();
-        }
         let col = self.column_at(s.at.x);
-        // A sideways scroll is the board's own, whatever lies under the pointer
-        // (a stack or a fan included): at once, before anything else.
-        if let Some(event) = s.event.as_deref()
-            && event.scrollingDeltaX().abs() > event.scrollingDeltaY().abs()
-        {
-            self.forward(col, Some(event));
-            return;
-        }
-        if let Some(ci) = col
-            && matches!(self.layouts.get()[ci], Layout::Stack { .. })
-        {
-            if self.order.borrow()[ci].len() < 2 {
-                return;
-            }
-            match s.touch {
-                // On the trackpad the stack is in the fingers: it opens one
-                // for one with them, stretches past its ends, and a stack
-                // still moving is caught where it is.
-                Touch::Hold => self.hold(ci, s.down),
-                // After the fingers lift the fall carries it on; the system's
-                // momentum steps are not the fingers.
-                Touch::Release | Touch::Coast => {}
-                // A mouse wheel: each step moves how open it should be; a
-                // fling goes all the way.
-                Touch::Wheel => self.wheel(ci, s.down),
-            }
-            return;
-        }
         self.forward(col, s.event.as_deref());
     }
 
-    /// The fingers move a stack `down` points: its goal follows them one for one
-    /// (stretching a little past the ends), and the stack's own spring follows the
-    /// goal, so the fan moves with the fingers without ever being held still by
-    /// them, and a new scroll is taken up at once.
-    fn hold(self: &Rc<Self>, ci: usize, down: f64) {
-        let now = CACurrentMediaTime();
-        let opening = self.opening.get();
-        let mut held = self.held.get();
-        let h = held[ci].get_or_insert(Held {
-            start: self.open_p.get()[ci].max(opening[ci].at.min(1.0)),
-            down: 0.0,
-            swipe: physics::Swipe::default(),
-        });
-        h.down += down;
-        h.swipe.feed(down, now);
-        let at = physics::fan_pull(h.start, h.down).clamp(0.0, 1.0);
-        self.held.set(held);
-        let mut layouts = self.layouts.get();
-        layouts[ci] = Layout::Stack { fanned: false };
-        self.layouts.set(layouts);
-        let mut ps = self.open_p.get();
-        ps[ci] = at;
-        self.open_p.set(ps);
-        let mut t = self.scrubbed.get();
-        t[ci] = now;
-        self.scrubbed.set(t);
-        self.retarget();
-        self.kick();
-    }
 
-    /// Lets go every held stack: each goes open or folded by where it is and
-    /// how fast the fingers threw it, and falls there from that speed.
-    fn let_go(self: &Rc<Self>) {
-        let now = CACurrentMediaTime();
-        let mut held = self.held.get();
-        for ci in 0..COLS {
-            let Some(h) = held[ci].take() else { continue };
-            self.held.set(held);
-            let mut opening = self.opening.get();
-            let (open, v) =
-                physics::fan_release(opening[ci].at, h.swipe.speed(now) / physics::FAN_SCRUB);
-            opening[ci].v = v;
-            opening[ci].past = if open { physics::fan_recoil(v) } else { 0.0 };
-            self.opening.set(opening);
-            self.set_fanned(ci, open);
-        }
-        self.held.set(held);
-        self.retarget();
-        self.kick();
-    }
 
-    /// A mouse wheel step of `down` points over a stack.
-    fn wheel(self: &Rc<Self>, ci: usize, down: f64) {
-        if down == 0.0 {
-            return;
-        }
-        let fanned = self.layouts.get()[ci] == (Layout::Stack { fanned: true });
-        let from = if fanned { 1.0 } else { self.open_p.get()[ci] };
-        let p = physics::fan_scrub(from, down);
-        if p >= 1.0 {
-            self.set_fanned(ci, true);
-        } else if p <= 0.0 {
-            self.set_fanned(ci, false);
-        } else {
-            let mut layouts = self.layouts.get();
-            layouts[ci] = Layout::Stack { fanned: false };
-            self.layouts.set(layouts);
-            let mut ps = self.open_p.get();
-            ps[ci] = p;
-            self.open_p.set(ps);
-            let mut at = self.scrubbed.get();
-            at[ci] = CACurrentMediaTime();
-            self.scrubbed.set(at);
-            self.retarget();
-            self.kick();
-        }
-    }
 
     fn begin_drag(self: &Rc<Self>, id: TaskId, start: NSPoint, p: NSPoint) {
         let Some(col) = self.column_of(id) else {
@@ -2873,10 +2364,8 @@ impl Board {
         };
         let mut ids = vec![id];
         let selected = self.selected.borrow().clone();
-        if self.layouts.get()[col] == (Layout::Stack { fanned: false }) {
-            // A folded stack goes as a whole.
-            ids.extend(self.order.borrow()[col].iter().filter(|x| **x != id));
-        } else if selected.contains(&id) && selected.len() > 1 {
+        let _ = col;
+        if selected.contains(&id) && selected.len() > 1 {
             for o in self.order.borrow().iter() {
                 ids.extend(o.iter().filter(|x| **x != id && selected.contains(x)));
             }
@@ -2896,7 +2385,7 @@ impl Board {
         let group = ids.len() > 1;
         // Held where it was grabbed: that point, from the card's centre, in the
         // card's own unturned frame.
-        let centre = (body.x + CARD_W / 2.0, body.y + CARD_H / 2.0);
+        let centre = (body.x + CARD_W / 2.0, body.y + style::card_h(id) / 2.0);
         let r = physics::turn((start.x - centre.0, start.y - centre.1), -body.r);
         *self.drag.borrow_mut() = Some(Drag {
             ids,
@@ -2920,14 +2409,18 @@ impl Board {
             let Some(drag) = drag.as_mut() else { return };
             drag.cursor = (p.x, p.y);
             let index = match target {
-                Some(ci) if self.layouts.get()[ci] == Layout::List => {
+                Some(ci) => {
                     let n = self.order.borrow()[ci]
                         .iter()
                         .filter(|id| !drag.ids.contains(id))
                         .count();
-                    let centre = p.y - drag.grab.1 + CARD_H / 2.0 - self.offset(Space::Doc(ci)).1;
+                    let lead = drag.ids.first().map_or(CARD_H, |id| style::card_h(*id));
+                    let centre = p.y - drag.grab.1 + lead / 2.0 - self.offset(Space::Doc(ci)).1;
                     (0..n)
-                        .take_while(|&i| centre + LIST_GAP / 2.0 >= self.list_y(ci, i) + PITCH)
+                        .take_while(|&i| {
+                            centre + LIST_GAP / 2.0
+                                >= self.list_y(ci, i + 1, &drag.ids)
+                        })
                         .count()
                 }
                 _ => 0,
@@ -3024,6 +2517,21 @@ impl Card {
             place_dots(&self.title, &self.dots, !snap.tags.is_empty());
             self.title_key = (snap.title.clone(), snap.tags.clone(), self.hue);
         }
+        let cover = cover_of(&snap.notes);
+        if cover != self.cover_path {
+            set_cover(&self.cover, cover.as_deref());
+            self.cover_path = cover;
+        }
+        let covered = self.cover_path.is_some();
+        self.cover.setHidden(!covered);
+        let h = style::card_h(snap.id);
+        if (h - self.h).abs() > 0.5 {
+            self.h = h;
+            self.placed.set([f64::NAN; 8]);
+            self.shadow_size.set((0.0, 0.0));
+            self.end_size();
+        }
+        place_face(&self.icon, &self.check, &self.title, covered, h);
         set_card_timer(&self.time, snap.tracking.then(|| format_duration(snap.total_ms)));
         self.tracking = snap.tracking;
         self.refill();
@@ -3124,11 +2632,23 @@ impl Card {
         self.look = look;
     }
 
+    /// The parts at the card's size.
+    fn end_size(&self) {
+        let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, self.h));
+        self.view.setFrameSize(bounds.size);
+        self.view.setBoundsSize(bounds.size);
+        for part in &self.parts {
+            part.setFrame(bounds);
+        }
+        self.content.setFrame(bounds);
+        self.content.setBoundsSize(bounds.size);
+    }
+
     /// Finishes the capsule-to-card morph: everything back to card size.
     fn end_grow(&mut self) {
         self.grow = None;
         self.placed.set([f64::NAN; 8]);
-        let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, CARD_H));
+        let bounds = NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, self.h));
         for part in &self.parts {
             part.setFrame(bounds);
         }
@@ -3248,7 +2768,7 @@ impl Card {
             // Capsule → card: the frame grows, the typed text (now the title) slides
             // to its place, the colour and the rest of the card fade in.
             let lerp = |a: f64, b: f64| a + (b - a) * t;
-            let (w, h) = (lerp(from.width, CARD_W), lerp(from.height, CARD_H));
+            let (w, h) = (lerp(from.width, CARD_W), lerp(from.height, self.h));
             self.view.setFrameCenterRotation(0.0);
             self.view
                 .setFrame(NSRect::new(NSPoint::new(b.x, b.y + dy), NSSize::new(w, h)));
@@ -3260,13 +2780,13 @@ impl Card {
             // Where the title sits so that it covers the text in the field.
             let start = (
                 FIELD_TEXT_X - TEXT_X,
-                (from.height - 20.0) / 2.0 + 1.0 - TITLE_Y,
+                (from.height - 20.0) / 2.0 + 1.0 - self.title.frame().origin.y,
             );
             self.content.setFrame(NSRect::new(
                 NSPoint::new(lerp(start.0, 0.0), lerp(start.1, 0.0)),
-                NSSize::new(CARD_W, CARD_H),
+                NSSize::new(CARD_W, self.h),
             ));
-            self.content.setBoundsSize(NSSize::new(CARD_W, CARD_H));
+            self.content.setBoundsSize(NSSize::new(CARD_W, self.h));
             for v in [&*self.icon as &NSView, &self.time, &self.face] {
                 v.setAlphaValue(t);
             }
@@ -3292,10 +2812,10 @@ impl Card {
             return;
         }
         let (sx, sy) = (1.0, 1.0);
-        let (w, h) = (CARD_W * s * sx, CARD_H * s * sy);
+        let (w, h) = (CARD_W * s * sx, self.h * s * sy);
         self.view.setFrameCenterRotation(0.0);
         self.view.setFrame(NSRect::new(
-            NSPoint::new(b.x + (CARD_W - w) / 2.0, b.y + dy + (CARD_H - h) / 2.0),
+            NSPoint::new(b.x + (CARD_W - w) / 2.0, b.y + dy + (self.h - h) / 2.0),
             NSSize::new(w, h),
         ));
         // Scale by sizing the parts, not the card's bounds: the blur layer ignores
@@ -3309,7 +2829,7 @@ impl Card {
         }
         self.cut_shadows(w, h, self.scale);
         self.content.setFrame(local);
-        self.content.setBoundsSize(NSSize::new(CARD_W, CARD_H));
+        self.content.setBoundsSize(NSSize::new(CARD_W, self.h));
         // The column label a touch above the middle, the count under it.
         self.label.setFrame(NSRect::new(
             NSPoint::new(8.0 * s, h / 2.0 - 24.0 * s),
@@ -3342,11 +2862,11 @@ impl Card {
     /// Point-in-card test that respects the card's rotation.
     fn contains(&self, p: NSPoint) -> bool {
         let b = &self.body;
-        let (cx, cy) = (b.x + CARD_W / 2.0, b.y + CARD_H / 2.0);
+        let (cx, cy) = (b.x + CARD_W / 2.0, b.y + self.h / 2.0);
         let t = (-b.r).to_radians();
         let (dx, dy) = (p.x - cx, p.y - cy);
         let (lx, ly) = (dx * t.cos() - dy * t.sin(), dx * t.sin() + dy * t.cos());
-        lx.abs() <= self.scale * CARD_W / 2.0 && ly.abs() <= self.scale * CARD_H / 2.0
+        lx.abs() <= self.scale * CARD_W / 2.0 && ly.abs() <= self.scale * self.h / 2.0
     }
 }
 
@@ -3467,7 +2987,8 @@ pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retai
     let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(24.0, 24.0)));
     tile.setWantsLayer(true);
     if let Some(layer) = tile.layer() {
-        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.1).CGColor()));
+        // 10% white over the card, solid, so it also reads on a cover.
+        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(0.206, 1.0).CGColor()));
         style::round(&layer, 6.0);
     }
     let g = style::glyph_view(mtm, glyph, hue);
@@ -3496,7 +3017,7 @@ fn fit_title(label: &NSTextField) {
         cell.setUsesSingleLineMode(false);
         cell.setTruncatesLastVisibleLine(true);
     }
-    label.setMaximumNumberOfLines(3);
+    label.setMaximumNumberOfLines(4);
     label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
     let width = CARD_W - 2.0 * TEXT_X;
     label.setPreferredMaxLayoutWidth(width);
@@ -3518,7 +3039,93 @@ fn fit_title(label: &NSTextField) {
         let a = objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(&text), &attrs);
         label.setAttributedStringValue(&a);
     }
-    label.setFrame(NSRect::new(NSPoint::new(TEXT_X, 46.0), NSSize::new(width, 50.0)));
+    label.setFrame(NSRect::new(NSPoint::new(TEXT_X, 46.0), NSSize::new(width, 66.0)));
+}
+
+/// A card's height: icon (or cover and icon), the title's lines, the margin.
+fn card_height(mtm: MainThreadMarker, title: &str, covered: bool) -> f64 {
+    thread_local! {
+        static LINES: RefCell<std::collections::HashMap<String, usize>> = Default::default();
+    }
+    let known = LINES.with(|l| l.borrow().get(title).copied());
+    let lines = known.unwrap_or_else(|| {
+        let l = text_label(mtm, "", 13.0, unsafe { objc2_app_kit::NSFontWeightRegular });
+        set_title(&l, title);
+        // The label's cell keeps 2 pt on each side of its text.
+        let n = measure_lines(&l, CARD_W - 2.0 * TEXT_X - 4.0).0.clamp(1, 4);
+        LINES.with(|c| c.borrow_mut().insert(title.to_string(), n));
+        n
+    });
+    let (top, bottom) = if covered { (78.0, 12.0) } else { (46.0, 14.0) };
+    top + 16.0 * lines as f64 + bottom
+}
+
+/// A card's cover: the first image the note shows (`![…](path)`), if the file
+/// is there. Relative paths are taken from the notes folder.
+fn cover_of(notes: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let at = notes.find("![")?;
+    let rest = &notes[at..];
+    let open = rest.find("](")? + 2;
+    let close = rest[open..].find(')')? + open;
+    let raw = rest[open..close].trim().trim_start_matches("file://").replace("%20", " ");
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let path = if let Some(r) = raw.strip_prefix("~/") {
+        home.join(r)
+    } else if raw.starts_with('/') {
+        PathBuf::from(raw)
+    } else {
+        let dir = std::env::var_os("YATT_NOTES").map(PathBuf::from).unwrap_or_else(|| {
+            std::env::var_os("YATT_DB")
+                .and_then(|db| PathBuf::from(db).parent().map(|p| p.join("notes")))
+                .unwrap_or_else(|| home.join("Library/Application Support/yatt/notes"))
+        });
+        dir.join(raw)
+    };
+    path.is_file().then_some(path)
+}
+
+fn cover_view(mtm: MainThreadMarker) -> Retained<NSView> {
+    // Only the top corners are round: the picture is a radius taller than the
+    // strip that shows it, so its bottom corners are cut off.
+    let strip = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, style::COVER_H)));
+    strip.setWantsLayer(true);
+    if let Some(layer) = strip.layer() {
+        layer.setMasksToBounds(true);
+    }
+    let picture = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, style::COVER_H + style::CARD_RADIUS)));
+    picture.setWantsLayer(true);
+    if let Some(layer) = picture.layer() {
+        style::round(&layer, style::CARD_RADIUS);
+        layer.setMasksToBounds(true);
+        layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
+    }
+    strip.addSubview(&picture);
+    strip.setHidden(true);
+    Retained::into_super(strip)
+}
+
+fn set_cover(view: &NSView, path: Option<&std::path::Path>) {
+    use objc2::AnyThread;
+    let Some(layer) = view.subviews().firstObject().and_then(|p| p.layer()) else { return };
+    let image = path.and_then(|p| {
+        objc2_app_kit::NSImage::initWithContentsOfFile(
+            objc2_app_kit::NSImage::alloc(),
+            &NSString::from_str(&p.to_string_lossy()),
+        )
+    });
+    unsafe { layer.setContents(image.as_deref().map(|i| i.as_ref() as &objc2::runtime::AnyObject)) };
+}
+
+/// Icon and title under the cover, when there is one.
+fn place_face(icon: &NSView, check: &NSView, title: &NSTextField, covered: bool, h: f64) {
+    let (iy, ty) = if covered { (46.0, 78.0) } else { (14.0, 46.0) };
+    icon.setFrameOrigin(NSPoint::new(14.0, iy));
+    check.setFrameOrigin(NSPoint::new(TEXT_X, iy));
+    title.setFrame(NSRect::new(
+        NSPoint::new(TEXT_X, ty),
+        NSSize::new(CARD_W - 2.0 * TEXT_X, (h - ty - 4.0).max(16.0)),
+    ));
 }
 
 /// A card's meta line, tracked.

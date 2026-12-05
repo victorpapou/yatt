@@ -1,5 +1,7 @@
 # Design notes
 
+> Стопок и веера в приложении больше нет: доска повторяет макет Sketch, колонки это списки. Разделы ниже про стопки описывают прежнюю версию (ветка `pre-redesign`).
+
 ## Seamlessness (бесшовность)
 
 The guiding rule for every transition: the same element morphs, keeping its

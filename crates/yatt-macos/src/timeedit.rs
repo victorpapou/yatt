@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSControlSize, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle,
+    NSButton, NSColor, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle,
     NSFont, NSGridCellPlacement, NSGridView, NSImage, NSImageSymbolConfiguration, NSPopover,
     NSPopoverBehavior, NSScrollView, NSTextField, NSView, NSViewController,
 };
