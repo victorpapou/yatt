@@ -213,6 +213,21 @@ pub fn run() -> anyhow::Result<()> {
         if let Ok(dir) = std::env::var("YATT_DEMO") {
             demo::start(cx, dir, workspace.clone(), window.clone(), sink.clone());
         }
+        // Development aid: `YATT_OPEN_FIRST=1` opens the first card a moment
+        // after launch (to look at the pane live).
+        if std::env::var_os("YATT_OPEN_FIRST").is_some() {
+            let (sink, ws) = (sink.clone(), workspace.clone());
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let id = ws.read_with(cx, |ws, _| {
+                    ws.snapshot().columns.iter().find_map(|c| c.cards.first().map(|c| c.id))
+                });
+                if let Ok(Some(id)) = id {
+                    sink(yatt_macos::UiEvent::OpenTask(id));
+                }
+            })
+            .detach();
+        }
         // Development aid: `YATT_SHOT=<file.png>` saves the real window (the real
         // database, or the one in `YATT_DB`) after a moment and quits.
         if let Ok(path) = std::env::var("YATT_SHOT") {
@@ -271,12 +286,17 @@ pub fn run() -> anyhow::Result<()> {
                             }
                             for _ in 0..40 {
                                 cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
-                                window.capture_png(&format!("{path}.f{f:04}.png"));
+                                if std::env::var_os("YATT_NOCAP").is_none() {
+                                    window.capture_png(&format!("{path}.f{f:04}.png"));
+                                }
                                 eprintln!("cycle {c} {} f{f:04}: {}", if open { "open" } else { "close" }, window.debug_toolbar());
                                 f += 1;
                             }
                         }
                     }
+                }
+                if std::env::var_os("YATT_SHOT_TREE").is_some() {
+                    eprintln!("TREE\n{}", window.debug_tree());
                 }
                 if let Some(n) = std::env::var("YATT_SHOT_DRAG").ok().and_then(|v| v.parse::<usize>().ok()) {
                     window.debug_drag(&path, n);

@@ -784,11 +784,14 @@ impl MainWindow {
             if let Some(split) = sv.downcast_ref::<objc2_app_kit::NSSplitView>() {
                 split.setArrangesAllSubviews(false);
             }
-            let under_fx = objc2_app_kit::NSVisualEffectView::new(mtm);
+            // The system's inspector glass, one sheet under the whole window:
+            // what shows round the board's corners and the pane itself are
+            // the same material (the pane's own glass is switched off, see
+            // `unify_pane_glass`).
+            let under_fx = objc2_app_kit::NSGlassEffectView::new(mtm);
             let under = &under_fx;
-            under.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
-            under.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
-            under.setState(objc2_app_kit::NSVisualEffectState::Active);
+            under.setStyle(objc2_app_kit::NSGlassEffectViewStyle::Regular);
+            under.setCornerRadius(0.0);
             under.setFrame(sv.bounds());
             under.setAutoresizingMask(
                 objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
@@ -1314,6 +1317,29 @@ impl MainWindow {
         let down = ev(NSEventType::LeftMouseDown, p0.x);
         eprintln!("drag down at {:?} edge {edge}", p0);
         self.ui.window.sendEvent(&down);
+    }
+
+    /// Development aid: the window's view tree (class, frame, material).
+    pub fn debug_tree(&self) -> String {
+        fn walk(v: &NSView, depth: usize, out: &mut String) {
+            let cls = v.class().name().to_string_lossy().into_owned();
+            let f = v.frame();
+            let mut extra = String::new();
+            if let Some(fx) = v.downcast_ref::<objc2_app_kit::NSVisualEffectView>() {
+                extra = format!(" material={:?} blend={:?} hidden={}", fx.material(), fx.blendingMode(), fx.isHidden());
+            }
+            if v.isHidden() { extra.push_str(" HIDDEN"); }
+            out.push_str(&format!("{}{} ({:.0},{:.0} {:.0}x{:.0}){}\n", "  ".repeat(depth), cls, f.origin.x, f.origin.y, f.size.width, f.size.height, extra));
+            if depth < 7 {
+                for c in v.subviews().iter() { walk(&c, depth + 1, out); }
+            }
+        }
+        let mut out = String::new();
+        if let Some(c) = self.ui.window.contentView() {
+            let top = unsafe { c.superview() }.unwrap_or(c);
+            walk(&top, 0, &mut out);
+        }
+        out
     }
 
     /// Development aid: closes the open task (as its close button does).
@@ -2749,11 +2775,18 @@ impl Ui {
                     }
                     let split = &ui._split_view;
                     let total = split.bounds().size.width;
+                    let t0 = unsafe { objc2_quartz_core::CACurrentMediaTime() };
                     let pos = total - w.max(1.0) - split.dividerThickness();
                     split.setPosition_ofDividerAtIndex(pos, 0);
                     ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
+                    let ta = unsafe { objc2_quartz_core::CACurrentMediaTime() };
                     ui._split_view.layoutSubtreeIfNeeded();
+                    let tb = unsafe { objc2_quartz_core::CACurrentMediaTime() };
                     ui.fit_root();
+                    if std::env::var_os("YATT_FRAMES").is_some() {
+                        let t1 = unsafe { objc2_quartz_core::CACurrentMediaTime() };
+                        eprintln!("frame t={t0:.4} w={w:.1} cost={:.1}ms setpos={:.1} layout={:.1} fit={:.1}", (t1 - t0) * 1000.0, (ta-t0)*1000.0, (tb-ta)*1000.0, (t1-tb)*1000.0);
+                    }
                 });
                 *self.pane_w.borrow_mut() = Some(a.clone());
                 a
@@ -2839,24 +2872,75 @@ impl Ui {
 
     /// While the strip glides, lays it out again every frame.
     fn tick_strip(&self) {
+        use crate::animation::clock::{Clock, DisplayClock};
         let Some(weak) = self._inspector_ui.borrow().clone() else { return };
-        let block = RcBlock::new(move |timer: NonNull<objc2_foundation::NSTimer>| {
-            if let Some(ui) = weak.upgrade() {
+        // On the window's one clock, in step with the pane's slide: one
+        // layout a frame, never two timers out of phase.
+        let Some(content) = self.window.contentView() else { return };
+        DisplayClock::of_window(&content).run(Box::new(move |_dt| {
+            let Some(ui) = weak.upgrade() else { return false };
+            // The pane's slide lays the board out every frame already.
+            if ui.pane_full.get() == 0.0 && !ui.pane_closing.get() {
                 ui.fit_root();
-                if ui.strip_anim.borrow().is_none() {
-                    unsafe { timer.as_ref().invalidate() };
-                }
-            } else {
-                unsafe { timer.as_ref().invalidate() };
             }
-        });
-        let _ = unsafe {
-            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block)
-        };
+            ui.strip_anim.borrow().is_some()
+        }));
+    }
+
+    /// The inspector's own glass would be a second sheet over the window's
+    /// one (a lighter pane, a darker hole round the board's corners): the
+    /// pane leaves it and stands on the window's glass like everything else.
+    fn unify_pane_glass(&self) {
+        if std::env::var_os("YATT_NO_UNIFY").is_some() {
+            return;
+        }
+        // The pane is taken out of the inspector's own glass and stands on
+        // the item's wrapper itself, the glass hidden: what shows behind it
+        // is the window's one sheet, the same as round the board's corners.
+        let host: &NSView = &self.pane_host;
+        let Some(parent) = (unsafe { host.superview() }) else { return };
+        // Already moved: keep it as large as the wrapper.
+        if parent.class().name().to_bytes().ends_with(b"NSSplitViewItemViewWrapper") {
+            let b = parent.bounds();
+            if host.frame() != b {
+                host.setFrame(b);
+            }
+            for sub in parent.subviews().iter() {
+                if sub.downcast_ref::<objc2_app_kit::NSGlassEffectView>().is_some() && !sub.isHidden() {
+                    sub.setHidden(true);
+                }
+            }
+            return;
+        }
+        let mut v: Option<Retained<NSView>> = Some(parent.clone());
+        let mut glass: Option<Retained<NSView>> = None;
+        while let Some(cur) = v {
+            if cur.downcast_ref::<objc2_app_kit::NSGlassEffectView>().is_some() {
+                glass = Some(cur);
+                break;
+            }
+            if std::ptr::eq(Retained::as_ptr(&cur) as *const u8, &*self._split_view as *const _ as *const u8) {
+                break;
+            }
+            v = unsafe { cur.superview() };
+        }
+        if let Some(glass) = glass {
+            if let Some(wrapper) = unsafe { glass.superview() } {
+                glass.setHidden(true);
+                host.removeFromSuperview();
+                wrapper.addSubview(host);
+                host.setFrame(wrapper.bounds());
+                host.setAutoresizingMask(
+                    objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                        | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+                );
+            }
+        }
     }
 
     /// The board is what is left of the split view left of the inspector.
     fn fit_root(&self) {
+        self.unify_pane_glass();
         // The pane's own section of the toolbar exists exactly while the pane
         // does: shut (even while its edge is still held), it goes at once, so
         // the board's buttons reach the window's edge with the board; dragged
@@ -2946,8 +3030,10 @@ impl Ui {
                 Some(a) => {
                     a.target = target_w;
                     let dt = (now - a.at).clamp(0.0, 0.1);
-                    a.at = now;
-                    let steps = (dt / (1.0 / 240.0)).ceil().max(1.0) as usize;
+                    // Several layouts in one frame step it once: the same
+                    // width each time, so the board is laid out once.
+                    let dt = if dt < 0.002 { 0.0 } else { a.at = now; dt };
+                    let steps = (dt / (1.0 / 240.0)).ceil() as usize;
                     let h = dt / steps as f64;
                     let (k, c) = (physics::GLIDE.k, physics::GLIDE.damping());
                     for _ in 0..steps {
@@ -2968,6 +3054,10 @@ impl Ui {
             w
         };
         self.strip_shown.set(strip_w);
+        // On the pixel grid (as AppKit keeps the frame): a fraction of a
+        // point more than the frame holds would lay the board out again for
+        // nothing on every call.
+        let strip_w = (strip_w * 2.0).round() / 2.0;
         let strip = NSRect::new(NSPoint::ZERO, NSSize::new(strip_w, viewport.height));
         if self.strip.frame() != strip {
             self.strip.setFrame(strip);
