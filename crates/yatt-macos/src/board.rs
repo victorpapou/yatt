@@ -747,7 +747,8 @@ impl Board {
             h.material
                 .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, HEAD_H)));
             // Finder's section rule: 1 pt.
-            let px = 1.0; // 1 pt (2 px on Retina), as Finder's
+            // As drawn: the header box's 0.67 pt hairline of 5% white.
+            let px = 0.67;
             h.line.setFrame(NSRect::new(
                 NSPoint::new(0.0, HEAD_H - px),
                 NSSize::new(width, px),
@@ -1307,7 +1308,7 @@ impl Board {
         let edges = style::Edges::new(mtm);
         // The redesign's card is flat: no backdrop blur, no outline or inner glow.
         glass.setHidden(true);
-        edges.outer.setHidden(true);
+        // The outer edge is the design's drop shadow (6% black, 2 down, 4 blur).
         edges.inner.setHidden(true);
         for v in [
             &*edges.lift,
@@ -2555,6 +2556,7 @@ impl Card {
                 .setTextColor(Some(&ink.colorWithAlphaComponent(0.7)));
             let mtm = MainThreadMarker::new().expect("main thread");
             let icon = card_icon(mtm, glyph, hue);
+            icon.setFrameOrigin(self.icon.frame().origin);
             self.content.replaceSubview_with(&self.icon, &icon);
             self.icon = icon;
         }
@@ -2982,9 +2984,17 @@ pub(crate) fn card_face(mtm: MainThreadMarker, id: TaskId, title: &str, hue: usi
     }
 }
 
-/// The card's icon: the glyph in a 24 pt tile of 10% white, corners 6.
+/// The card's icon as drawn: a 32 pt backing of the card's colour (corners 10,
+/// so on a cover it rims the tile), and on it the glyph in a 24 pt tile of 10%
+/// white, corners 6.
 pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retained<NSView> {
-    let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(24.0, 24.0)));
+    let back = FlippedView::new(mtm, NSRect::new(NSPoint::new(10.0, 10.0), NSSize::new(32.0, 32.0)));
+    back.setWantsLayer(true);
+    if let Some(layer) = back.layer() {
+        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0).CGColor()));
+        style::round(&layer, 10.0);
+    }
+    let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(4.0, 4.0), NSSize::new(24.0, 24.0)));
     tile.setWantsLayer(true);
     if let Some(layer) = tile.layer() {
         // 10% white over the card, solid, so it also reads on a cover.
@@ -2993,9 +3003,10 @@ pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retai
     }
     let g = style::glyph_view(mtm, glyph, hue);
     g.setFrame(NSRect::new(NSPoint::new(6.0, 6.0), NSSize::new(12.0, 12.0)));
-    g.setAlphaValue(0.75);
+    g.setAlphaValue(0.6);
     tile.addSubview(&g);
-    Retained::into_super(tile)
+    back.addSubview(&tile);
+    Retained::into_super(back)
 }
 
 /// Tracking of a card's title and of its meta line, in points.
@@ -3120,7 +3131,7 @@ fn set_cover(view: &NSView, path: Option<&std::path::Path>) {
 /// Icon and title under the cover, when there is one.
 fn place_face(icon: &NSView, check: &NSView, title: &NSTextField, covered: bool, h: f64) {
     let (iy, ty) = if covered { (46.0, 78.0) } else { (14.0, 46.0) };
-    icon.setFrameOrigin(NSPoint::new(14.0, iy));
+    icon.setFrameOrigin(NSPoint::new(10.0, iy - 4.0));
     check.setFrameOrigin(NSPoint::new(TEXT_X, iy));
     // The label's cell keeps 2 pt each side: the text itself starts at TEXT_X.
     title.setFrame(NSRect::new(

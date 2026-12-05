@@ -95,6 +95,12 @@ const CAPSULE_MAX_W: f64 = 370.0;
 const BOTTOM_BAR_H: f64 = 52.0;
 /// The colour swatch in the capsule's end: its size and its distance from the edge.
 const SWATCH_D: f64 = 24.0;
+/// The design's hairline: 0.67 pt (one device pixel at 1.5x, as Sketch draws it).
+const HAIR: f64 = 0.67;
+/// The column divider beside a header, as drawn: dashes (top, length) down
+/// from the header's top, then solid from `HEAD_SOLID` on.
+const HEAD_DASHES: [(f64, f64); 5] = [(0.0, 2.0), (5.5, 3.5), (12.5, 3.5), (20.0, 3.5), (27.0, 3.5)];
+const HEAD_SOLID: f64 = 34.0;
 /// The text's margin from the capsule's left end (and above and below one line).
 const CAPSULE_INSET: f64 = 12.0;
 const SWATCH_INSET: f64 = 6.0;
@@ -149,6 +155,8 @@ struct Ui {
     /// Everything below the header; hidden in minimal mode.
     board: Retained<FlippedView>,
     dividers: [Retained<FillView>; COLS - 1],
+    /// The dividers' dashes beside the column headers, as drawn.
+    dashes: Vec<Retained<FillView>>,
     columns: [Column; COLS],
     /// Holds the column chips above the cards; clicks elsewhere fall through.
     heads: Retained<PassView>,
@@ -475,7 +483,7 @@ impl MainWindow {
             );
             item.setLabel(&NSString::from_str(tip));
             item.setToolTip(Some(&NSString::from_str(tip)));
-            item.setImage(symbol(sym, tip).as_deref());
+            item.setImage(dim_symbol(sym, tip).as_deref());
             let weak = inspector_ui.clone();
             let target = ActionTarget::new(mtm, move || {
                 if let Some(ui) = weak.borrow().as_ref().and_then(|w| w.upgrade()) {
@@ -745,7 +753,7 @@ impl MainWindow {
             layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
-            layer.setBorderWidth(1.0);
+            layer.setBorderWidth(HAIR);
             layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
         }
         split_vc.view().layoutSubtreeIfNeeded();
@@ -768,6 +776,11 @@ impl MainWindow {
         let dividers: [Retained<FillView>; COLS - 1] = std::array::from_fn(|_| FillView::new(mtm, Fill::Separator));
         // The lines between the columns, under the cards.
         for d in &dividers {
+            board.addSubview(d);
+        }
+        let dashes: Vec<Retained<FillView>> =
+            (0..(COLS - 1) * HEAD_DASHES.len()).map(|_| FillView::new(mtm, Fill::Separator)).collect();
+        for d in &dashes {
             board.addSubview(d);
         }
         board.addSubview(&cards.canvas);
@@ -808,13 +821,30 @@ impl MainWindow {
         let palette_button = {
             let b = NSButton::new(mtm);
             // The native hover: a circular bezel that shows only under the pointer.
-            b.setBordered(true);
-            b.setBezelStyle(objc2_app_kit::NSBezelStyle::Circular);
-            b.setShowsBorderOnlyWhileMouseInside(true);
-            b.setImage(symbol("circle.fill", "Цвет новой задачи").as_deref());
+            // Borderless: a bezel washes the dot's yellow out; the design has none.
+            b.setBordered(false);
             b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             b.setToolTip(Some(ns_string!("Цвет новой задачи")));
             capsule_content.addSubview(&b);
+            // The dot as layers, not an image: an image in the glass is drawn
+            // washed out. #FFD600, 1 pt of 12% white inside, 0.67 pt of 50% black
+            // outside.
+            b.setWantsLayer(true);
+            if let Some(l) = b.layer() {
+                let pad = (28.0 - SWATCH_D) / 2.0;
+                let rim = objc2_quartz_core::CALayer::new();
+                rim.setFrame(NSRect::new(NSPoint::new(pad - HAIR, pad - HAIR), NSSize::new(SWATCH_D + 2.0 * HAIR, SWATCH_D + 2.0 * HAIR)));
+                rim.setCornerRadius(SWATCH_D / 2.0 + HAIR);
+                rim.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.5).CGColor()));
+                let dot = objc2_quartz_core::CALayer::new();
+                dot.setFrame(NSRect::new(NSPoint::new(HAIR, HAIR), NSSize::new(SWATCH_D, SWATCH_D)));
+                dot.setCornerRadius(SWATCH_D / 2.0);
+                dot.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 214.0 / 255.0, 0.0, 1.0).CGColor()));
+                dot.setBorderWidth(1.0);
+                dot.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
+                rim.addSublayer(&dot);
+                l.addSublayer(&rim);
+            }
             b
         };
         style::set_recolor_by_tag(crate::settings::recolor_by_tag());
@@ -926,6 +956,7 @@ impl MainWindow {
             top_inset: Cell::new(52.0),
             board,
             dividers,
+            dashes,
             columns,
             heads,
             capsule,
@@ -1785,7 +1816,9 @@ impl Ui {
         let ch = self.capsule_h.get();
         let capsule = NSRect::new(
             NSPoint::new(
-                ((view_w - cw) / 2.0).round(),
+                // As drawn: 8 pt right of centre (the design's bar is 754 wide
+                // over the 738 pt board).
+                ((view_w - cw) / 2.0 + 8.0).round(),
                 board_h - (self.top_inset.get() - CAPSULE_H) / 2.0 - ch,
             ),
             NSSize::new(cw, ch),
@@ -1871,10 +1904,8 @@ impl Ui {
         if hues.is_empty() {
             hues.push(self.new_color.get());
         }
-        let image = yellow_dot(SWATCH_D);
-        let _ = hues.len();
-        self.palette_button.setImage(Some(&image));
-        self.palette_button.setContentTintColor(None);
+        // The dot is the button's own layers (see its making).
+        self.palette_button.setImage(None);
         // One colour: ticked; several (mixed): none.
         self.palette
             .show_state(if hues.len() == 1 { hues[0] } else { usize::MAX });
@@ -2137,13 +2168,20 @@ impl Ui {
             c.middle.set(x + w / 2.0);
             c.layout_chip(x + w / 2.0, top + CHIP_TOP);
             if i < COLS - 1 {
-                // From under the toolbar, fading in to full by half way down.
-                // 1 pt (2 px on Retina), as Finder's.
-                let px = 1.0;
+                // As drawn: each column is boxed by a 0.67 pt hairline of 5%
+                // white inside its edge, so two of them meet at a boundary.
+                // A 0.67 pt line of 5% white at the left column's edge: dashed
+                // beside the headers, solid from just above the lists down.
                 self.dividers[i].setFrame(NSRect::new(
-                    NSPoint::new(x + w - px, top),
-                    NSSize::new(px, board_h - top),
+                    NSPoint::new(x + w - HAIR, top + HEAD_SOLID),
+                    NSSize::new(HAIR, board_h - top - HEAD_SOLID),
                 ));
+                for (k, (y, h)) in HEAD_DASHES.iter().enumerate() {
+                    self.dashes[i * HEAD_DASHES.len() + k].setFrame(NSRect::new(
+                        NSPoint::new(x + w - HAIR, top + y),
+                        NSSize::new(HAIR, *h),
+                    ));
+                }
             }
             geom[i] = ColumnGeom { x, w };
         }
@@ -3213,6 +3251,10 @@ fn avatar() -> Option<Retained<NSImage>> {
     let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
         objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).addClip();
         source.drawInRect(rect);
+        // As drawn: the picture at 90% over the dark button, which takes its white
+        // to 235.
+        NSColor::colorWithWhite_alpha(0.0, 0.08).setFill();
+        objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).fill();
         objc2::runtime::Bool::YES
     });
     let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &block);
@@ -3220,18 +3262,6 @@ fn avatar() -> Option<Retained<NSImage>> {
     Some(image)
 }
 
-/// The capsule's yellow dot (#FFD600) with its two hairlines.
-fn yellow_dot(d: f64) -> Retained<NSImage> {
-    let size = NSSize::new(d, d);
-    let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
-        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 214.0 / 255.0, 0.0, 1.0).setFill();
-        objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).fill();
-        objc2::runtime::Bool::YES
-    });
-    let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &block);
-    image.setTemplate(false);
-    image
-}
 
 /// The toolbar's material and hairline for a list scrolled `up` points under
 /// it: none at the top (or rubber-banding past it), all of it by
@@ -3260,6 +3290,13 @@ pub(crate) fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>>
         &NSString::from_str(name),
         Some(&NSString::from_str(description)),
     )
+}
+
+/// A symbol drawn in 60% white, as the design's glass buttons have it.
+fn dim_symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
+    let colors = objc2_foundation::NSArray::from_retained_slice(&[NSColor::colorWithWhite_alpha(1.0, 0.6)]);
+    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+    symbol(name, description)?.imageWithSymbolConfiguration(&config)
 }
 
 /// The main button's icon and tooltip: a red tomato to start a pomodoro, pause

@@ -805,7 +805,7 @@ pub fn continuous_rect(path: &CGMutablePath, x: f64, y: f64, w: f64, h: f64, r: 
 }
 
 /// Room around a card for its outer shadow, in points.
-const EDGE_PAD: f64 = 4.0;
+const EDGE_PAD: f64 = 8.0;
 /// Pixels per point the edge bitmaps are drawn at.
 const EDGE_SCALE: f64 = 2.0;
 /// Size of a card corner's region in an edge bitmap, in points.
@@ -872,7 +872,7 @@ impl Edges {
         with_edge_images(|outer, _| Self {
             lift: Retained::into_super(lift),
             lift_layer,
-            outer: layer_view(if real_glass() { None } else { outer }, EDGE_PAD),
+            outer: layer_view(outer, EDGE_PAD),
             inner: layer_view(None, 0.0),
             ring: Retained::into_super(ring),
             ring_layer,
@@ -1025,7 +1025,7 @@ fn with_edge_images<R>(f: impl FnOnce(Option<&CGImage>, Option<&CGImage>) -> R) 
                 CGContext::eo_clip(Some(cx));
                 let black = CGColor::new_srgb(0.0, 0.0, 0.0, OUTLINE_ALPHA);
                 // Shadow blur is in device pixels whatever the scale: in points it is this.
-                CGContext::set_shadow_with_color(Some(cx), CGSize::new(0.0, 0.0), OUTLINE_BLUR * EDGE_SCALE, Some(&black));
+                CGContext::set_shadow_with_color(Some(cx), CGSize::new(0.0, -OUTLINE_DROP * EDGE_SCALE), OUTLINE_BLUR * EDGE_SCALE, Some(&black));
                 CGContext::set_fill_color_with_color(Some(cx), Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
                 CGContext::add_path(Some(cx), Some(card));
                 CGContext::fill_path(Some(cx));
@@ -1077,8 +1077,10 @@ fn edge_layer(image: Option<&CGImage>, inset: f64) -> Retained<CALayer> {
 }
 
 /// The outline: black at 50%, blurred 1 pt.
-const OUTLINE_ALPHA: f64 = 0.5;
-const OUTLINE_BLUR: f64 = 1.0;
+/// As drawn: the card's shadow, 6% black, 2 pt down, 4 pt blur.
+const OUTLINE_ALPHA: f64 = 0.06;
+const OUTLINE_BLUR: f64 = 4.0;
+const OUTLINE_DROP: f64 = 2.0;
 /// The inner edge: a soft white glow, 61% at the edge, fading out on an ease-out
 /// curve over 3.75 pt, drawn as stacked strokes.
 const INSET_ALPHA: f64 = 0.61;
