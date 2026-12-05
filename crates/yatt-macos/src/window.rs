@@ -702,7 +702,19 @@ impl MainWindow {
         cards.set_outer_scroll(hscroll.clone());
         {
             let vc = objc2_app_kit::NSViewController::new(mtm);
-            vc.setView(&hscroll);
+            // The board is a plain container holding the scroll view: its own
+            // layer carries the corner, the clip and the rim. The scroll
+            // view's layer on macOS 26 does not draw a border (its content
+            // sits in system layers of its own).
+            let board = NSView::new(mtm);
+            board.setWantsLayer(true);
+            hscroll.setFrame(board.bounds());
+            hscroll.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            board.addSubview(&hscroll);
+            vc.setView(&board);
             let item = objc2_app_kit::NSSplitViewItem::splitViewItemWithViewController(&vc);
             item.setCanCollapse(false);
             // The board scrolls sideways when narrow: it may give the pane room.
@@ -828,6 +840,9 @@ impl MainWindow {
         hscroll.contentView().setDrawsBackground(true);
         hscroll.contentView().setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0));
         if let Some(layer) = hscroll.layer() {
+            layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
+        }
+        if let Some(layer) = unsafe { hscroll.superview() }.and_then(|b| b.layer()) {
             layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
@@ -3032,11 +3047,23 @@ impl Ui {
                 || self.pane_closing.get()
                 || self.pane_host.frame().size.width < 140.0;
             let items = self.toolbar.items();
+            let mut revealed = false;
             for k in (base + 1)..items.len() {
                 let it = items.objectAtIndex(k);
                 if it.isHidden() != shut {
                     it.setHidden(shut);
+                    revealed |= !shut;
                 }
+            }
+            if revealed {
+                // Once the bar has laid them out, they come in from a blur.
+                let window = self.window.clone();
+                let pane = self.pane_host.clone();
+                let block = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                    let edge = pane.convertRect_toView(pane.bounds(), None).origin.x;
+                    reveal_pane_buttons(&window, edge);
+                });
+                let _ = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.0, false, &block) };
             }
         }
         // The board's viewport is the scroll view's: what the inspector leaves.
@@ -3738,34 +3765,90 @@ impl Column {
     }
 }
 
+/// Seconds the pane's toolbar buttons take to come in from a blur.
+const BUTTON_REVEAL_SECS: f64 = 0.32;
+/// The blur they start from, in points.
+const BUTTON_REVEAL_BLUR: f64 = 6.0;
+
+/// The pane's toolbar buttons (the bar's glass platters right of `edge`, in
+/// window points) fade in out of a blur, as Radian's do when its pane opens.
+/// Only their layers animate: the items themselves are already in place.
+fn reveal_pane_buttons(window: &NSWindow, edge: f64) {
+    use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAMediaTimingFunction};
+    fn platters(v: &NSView, out: &mut Vec<Retained<NSView>>) {
+        if v.class().name().to_str().is_ok_and(|n| n.contains("ToolbarPlatter")) {
+            out.push(objc2::Message::retain(v));
+            return;
+        }
+        for s in v.subviews().iter() {
+            platters(&s, out);
+        }
+    }
+    let Some(frame) = window.contentView().and_then(|c| unsafe { c.superview() }) else { return };
+    let mut found = Vec::new();
+    platters(&frame, &mut found);
+    for v in found {
+        let r = v.convertRect_toView(v.bounds(), None);
+        if r.origin.x < edge - 1.0 || v.isHidden() {
+            continue;
+        }
+        v.setWantsLayer(true);
+        v.setLayerUsesCoreImageFilters(true);
+        let Some(layer) = v.layer() else { continue };
+        let Some(blur) = crate::style::gaussian(0.0) else { continue };
+        unsafe { blur.setValue_forKey(Some(ns_string!("reveal")), ns_string!("name")) };
+        let blur: Retained<AnyObject> = Retained::into_super(Retained::into_super(blur));
+        unsafe { layer.setFilters(Some(&objc2_foundation::NSArray::from_retained_slice(&[blur]))) };
+        let ease = CAMediaTimingFunction::functionWithControlPoints(0.2, 0.0, 0.0, 1.0);
+        let anim = |key: &NSString, from: f64, to: f64| {
+            let a = CABasicAnimation::animationWithKeyPath(Some(key));
+            unsafe {
+                a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
+                a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
+            }
+            a.setDuration(BUTTON_REVEAL_SECS);
+            a.setTimingFunction(Some(&ease));
+            a
+        };
+        layer.addAnimation_forKey(&anim(ns_string!("opacity"), 0.0, 1.0), Some(ns_string!("revealFade")));
+        layer.addAnimation_forKey(&anim(ns_string!("filters.reveal.inputRadius"), BUTTON_REVEAL_BLUR, 0.0), Some(ns_string!("revealBlur")));
+    }
+}
+
 // ---- helpers ----
 
-/// The user's picture from `avatar.png` beside the database, as a 36 pt glass
-/// disc: a light rim, brighter at the top, around the round picture.
+/// The user's picture from `avatar.png` beside the database, as a 36 pt disc,
+/// the picture edge to edge, with a soft light glow inside its edge (as Siri
+/// lights a screen's rim) and a fine bright line on the edge itself.
 fn avatar() -> Option<Retained<NSImage>> {
     let home = std::env::var_os("HOME")?;
     let path = std::path::Path::new(&home).join("Library/Application Support/yatt/avatar.png");
     let source = NSImage::initWithContentsOfFile(<NSImage as objc2::AnyThread>::alloc(), &NSString::from_str(path.to_str()?))?;
     let size = NSSize::new(36.0, 36.0);
     let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
-        use objc2_app_kit::{NSBezierPath, NSGradient, NSGraphicsContext};
-        let inset = |d: f64| NSRect::new(NSPoint::new(d, d), NSSize::new(rect.size.width - 2.0 * d, rect.size.height - 2.0 * d));
-        // The glass ring.
-        let ring = NSBezierPath::bezierPathWithOvalInRect(rect);
-        let top = NSColor::colorWithWhite_alpha(1.0, 0.75);
-        let bottom = NSColor::colorWithWhite_alpha(1.0, 0.25);
-        if let Some(g) = NSGradient::initWithStartingColor_endingColor(<NSGradient as objc2::AnyThread>::alloc(), &top, &bottom) {
-            g.drawInBezierPath_angle(&ring, -90.0);
-        }
+        use objc2_app_kit::{NSBezierPath, NSGradient, NSGradientDrawingOptions, NSGraphicsContext};
+        let disc = NSBezierPath::bezierPathWithOvalInRect(rect);
         NSGraphicsContext::saveGraphicsState_class();
-        NSBezierPath::bezierPathWithOvalInRect(inset(2.0)).addClip();
-        source.drawInRect(inset(2.0));
+        disc.addClip();
+        source.drawInRect(rect);
+        // The glow: clear through the middle, rising to light at the rim.
+        let alphas = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.06, 0.22, 0.5];
+        let colors: Vec<Retained<NSColor>> = alphas.iter().map(|a| NSColor::colorWithWhite_alpha(1.0, *a)).collect();
+        let colors = objc2_foundation::NSArray::from_retained_slice(&colors);
+        if let Some(g) = NSGradient::initWithColors(<NSGradient as objc2::AnyThread>::alloc(), &colors) {
+            let c = NSPoint::new(rect.origin.x + rect.size.width / 2.0, rect.origin.y + rect.size.height / 2.0);
+            g.drawFromCenter_radius_toCenter_radius_options(c, 0.0, c, rect.size.width / 2.0, NSGradientDrawingOptions::empty());
+        }
         NSGraphicsContext::restoreGraphicsState_class();
-        // A soft inner rim over the picture's edge.
-        NSColor::colorWithWhite_alpha(1.0, 0.35).setStroke();
-        let rim = NSBezierPath::bezierPathWithOvalInRect(inset(2.5));
-        rim.setLineWidth(1.0);
-        rim.stroke();
+        // The edge line.
+        NSColor::colorWithWhite_alpha(1.0, 0.4).setStroke();
+        let d = 0.25;
+        let edge = NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
+            NSPoint::new(rect.origin.x + d, rect.origin.y + d),
+            NSSize::new(rect.size.width - 2.0 * d, rect.size.height - 2.0 * d),
+        ));
+        edge.setLineWidth(0.5);
+        edge.stroke();
         objc2::runtime::Bool::YES
     });
     let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &block);
