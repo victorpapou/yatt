@@ -296,6 +296,11 @@ define_class!(
                 f();
             }
         }
+
+        /// No straight divider line: as drawn, the board's own rim, which
+        /// follows its rounded corners, is the only edge between the two.
+        #[unsafe(method(drawDividerInRect:))]
+        fn draw_divider(&self, _rect: NSRect) {}
     }
 );
 

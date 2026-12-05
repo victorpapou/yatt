@@ -138,6 +138,10 @@ struct Ui {
     root: Retained<RootView>,
     /// The board's horizontal scroll view, its document, and what stays put over it.
     hscroll: Retained<objc2_app_kit::NSScrollView>,
+    /// The window's material under everything, and on it the board's rim: as
+    /// drawn, 0.67 pt of 25% white outside the board's rounded edge.
+    under: Retained<NSView>,
+    board_rim: Retained<objc2_quartz_core::CALayer>,
     strip: Retained<FlippedView>,
     pinned: Retained<PassView>,
     /// The columns' split view, under the board's other layers.
@@ -727,12 +731,15 @@ impl MainWindow {
         window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0.85)));
         // Round the board's corners the window is the same inspector material as
         // the pane, never a dark hole.
+        let under_view: Retained<NSView>;
+        let board_rim = objc2_quartz_core::CALayer::new();
         {
             let sv = split_vc.view();
             if let Some(split) = sv.downcast_ref::<objc2_app_kit::NSSplitView>() {
                 split.setArrangesAllSubviews(false);
             }
-            let under = objc2_app_kit::NSVisualEffectView::new(mtm);
+            let under_fx = objc2_app_kit::NSVisualEffectView::new(mtm);
+            let under = &under_fx;
             under.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
             under.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
             under.setState(objc2_app_kit::NSVisualEffectState::Active);
@@ -750,7 +757,12 @@ impl MainWindow {
                 l.setMasksToBounds(true);
                 l.setBorderWidth(1.0);
                 l.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.2).CGColor()));
+                crate::style::round(&board_rim, 16.0 + HAIR);
+                board_rim.setBorderWidth(HAIR);
+                board_rim.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
+                l.addSublayer(&board_rim);
             }
+            under_view = Retained::into_super(under_fx);
         }
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         hscroll.setWantsLayer(true);
@@ -762,8 +774,8 @@ impl MainWindow {
             layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
-            layer.setBorderWidth(HAIR);
-            layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
+            // The rim is outside the board, on the window's material (`board_rim`).
+            layer.setBorderWidth(0.0);
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
@@ -953,6 +965,8 @@ impl MainWindow {
             window,
             root,
             hscroll,
+            under: under_view,
+            board_rim,
             strip,
             pinned,
             _split_view: split_view,
@@ -2594,6 +2608,17 @@ impl Ui {
 
     /// The board is what is left of the split view left of the inspector.
     fn fit_root(&self) {
+        // The board's rim follows the board's rounded edge, just outside it.
+        {
+            let r = self.under.convertRect_fromView(self.hscroll.bounds(), Some(&self.hscroll));
+            objc2_quartz_core::CATransaction::begin();
+            objc2_quartz_core::CATransaction::setDisableActions(true);
+            self.board_rim.setFrame(NSRect::new(
+                NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
+                NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
+            ));
+            objc2_quartz_core::CATransaction::commit();
+        }
         // The board's viewport is the scroll view's: what the inspector leaves.
         let viewport = self.hscroll.bounds().size;
         let vw = viewport.width.max(1.0);
