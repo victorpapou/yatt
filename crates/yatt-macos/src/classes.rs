@@ -214,6 +214,72 @@ impl FlippedView {
     }
 }
 
+pub struct HoverIvars {
+    /// The pointer entered (true) or left (false) the view.
+    pub on_hover: RefCell<Option<Box<dyn Fn(bool)>>>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; no Drop impl.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = HoverIvars]
+    /// A flipped view that reports the pointer entering and leaving it, for
+    /// hover states drawn by hand (the title row's glass buttons).
+    pub struct HoverView;
+
+    impl HoverView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            for area in self.trackingAreas().iter() {
+                self.removeTrackingArea(&area);
+            }
+            let options = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::ActiveInKeyWindow
+                | NSTrackingAreaOptions::InVisibleRect;
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSRect::ZERO,
+                    options,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            unsafe { msg_send![super(self), updateTrackingAreas] }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            if let Some(f) = self.ivars().on_hover.borrow().as_ref() {
+                f(true);
+            }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            if let Some(f) = self.ivars().on_hover.borrow().as_ref() {
+                f(false);
+            }
+        }
+    }
+);
+
+impl HoverView {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HoverIvars {
+            on_hover: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+}
+
 pub struct PanelIvars {
     pub on_layout: RefCell<Option<Box<dyn Fn()>>>,
 }

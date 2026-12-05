@@ -7,14 +7,17 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker};
-use objc2_app_kit::{NSButton, NSColor, NSFont, NSFontWeightBold, NSFontWeightMedium, NSTextField, NSView};
+use objc2::{DefinedClass, MainThreadMarker};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSButton, NSColor, NSFont, NSFontWeightBold, NSFontWeightMedium,
+    NSTextField, NSView,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use objc2_quartz_core::CALayer;
 use objc2_app_kit::NSAnimatablePropertyContainer;
 use objc2_foundation::NSObjectNSKeyValueCoding;
 
-use crate::classes::{ActionTarget, FlippedView};
+use crate::classes::{ActionTarget, FlippedView, HoverView};
 use crate::durations::Durations;
 use crate::model::{TimerSnap, UiEvent, format_clock};
 use crate::window::Sink;
@@ -24,16 +27,18 @@ pub const TITLE_ROW_H: f64 = 60.0;
 
 pub struct TitleRow {
     pub view: Retained<FlippedView>,
-    play: Retained<NSButton>,
-    pill: Retained<FlippedView>,
-    /// The clock's pill: it comes in beside 🍅 while a timer is on.
+    title: Retained<NSTextField>,
+    /// The running timer's digits, drawn where the title stands.
     clock_box: Retained<FlippedView>,
     clock: NumericClock,
     on: Cell<bool>,
-    skip: Retained<NSButton>,
-    stop: Retained<NSButton>,
+    play_box: Retained<HoverView>,
+    play: Retained<NSButton>,
+    pill: Retained<HoverView>,
     /// What ▶ does now.
     stopwatch: Rc<Cell<bool>>,
+    /// Which mode's button is shown: (▶, 🍅).
+    modes: Cell<(bool, bool)>,
     title_w: f64,
 }
 
@@ -42,13 +47,52 @@ fn srgb(v: u8, a: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c, c, c, a)
 }
 
-fn disc(view: &NSView, radius: f64) {
-    view.setWantsLayer(true);
-    if let Some(layer) = view.layer() {
+/// A control's capsule: the drawn disc fill with a hover wash inside. Frames go
+/// on the returned view; whatever is added to it next sits above the fill and
+/// the wash.
+fn capsule(mtm: MainThreadMarker, radius: f64) -> Retained<HoverView> {
+    let view = HoverView::new(mtm);
+    let fill =
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    let bg = FlippedView::new(mtm, NSRect::ZERO);
+    bg.setWantsLayer(true);
+    bg.setAutoresizingMask(fill);
+    if let Some(layer) = bg.layer() {
         let layer: &CALayer = &layer;
         layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.07).CGColor()));
         layer.setCornerRadius(radius);
+        layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     }
+    view.addSubview(&bg);
+    let wash = FlippedView::new(mtm, NSRect::ZERO);
+    wash.setWantsLayer(true);
+    wash.setAutoresizingMask(fill);
+    if let Some(layer) = wash.layer() {
+        let layer: &CALayer = &layer;
+        layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
+        layer.setCornerRadius(radius);
+        layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
+    }
+    wash.setAlphaValue(0.0);
+    view.addSubview(&wash);
+    {
+        let wash = wash.clone();
+        *view.ivars().on_hover.borrow_mut() = Some(Box::new(move |inside| {
+            let wash = wash.clone();
+            crate::window::animate(true, crate::motion::SOFTEN_SECS, move || {
+                wash.animator().setAlphaValue(if inside { 1.0 } else { 0.0 });
+            });
+        }));
+    }
+    view
+}
+
+/// Sizes `b` to fill the capsule it was added to.
+fn fill(b: &NSButton) {
+    b.setFrame(NSRect::ZERO);
+    b.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
 }
 
 fn symbol_button(
@@ -84,18 +128,27 @@ impl TitleRow {
         title.setFrame(NSRect::new(NSPoint::new(22.0, 1.0), NSSize::new(title_w, 42.0)));
         view.addSubview(&title);
 
+        // While a timer runs its digits take the title's place, big.
+        let clock_box = FlippedView::new(mtm, NSRect::ZERO);
+        clock_box.setHidden(true);
+        clock_box.setAlphaValue(0.0);
+        let clock = NumericClock::new(mtm);
+        clock_box.addSubview(&clock.view);
+        view.addSubview(&clock_box);
+
         let stopwatch = Rc::new(Cell::new(true));
+        let play_box = capsule(mtm, 18.0);
         let play = {
             let (sink, stopwatch) = (sink.clone(), stopwatch.clone());
             symbol_button(mtm, "play.fill", "Секундомер", retained, move || {
                 sink(if stopwatch.get() { UiEvent::StartStopwatch } else { UiEvent::StartPause })
             })
         };
-        disc(&play, 18.0);
-        view.addSubview(&play);
+        fill(&play);
+        play_box.addSubview(&play);
+        view.addSubview(&play_box);
 
-        let pill = FlippedView::new(mtm, NSRect::ZERO);
-        disc(&pill, 18.0);
+        let pill = capsule(mtm, 18.0);
         let tomato = {
             let sink = sink.clone();
             symbol_button(mtm, "circle", "Помидор", retained, move || sink(UiEvent::StartPause))
@@ -118,56 +171,64 @@ impl TitleRow {
         pill.addSubview(&chevron);
         view.addSubview(&pill);
 
-        let clock_box = FlippedView::new(mtm, NSRect::ZERO);
-        disc(&clock_box, 18.0);
-        clock_box.setAlphaValue(0.0);
-        clock_box.setHidden(true);
-        let clock = NumericClock::new(mtm);
-        clock_box.addSubview(&clock.view);
-        view.addSubview(&clock_box);
-        let skip = {
-            let sink = sink.clone();
-            symbol_button(mtm, "forward.end.fill", "Пропустить (⌘])", retained, move || sink(UiEvent::Skip))
+        let row = Self {
+            view,
+            title,
+            clock_box,
+            clock,
+            on: Cell::new(false),
+            play_box,
+            play,
+            pill,
+            stopwatch,
+            modes: Cell::new((true, true)),
+            title_w,
         };
-        let stop = {
-            let sink = sink.clone();
-            symbol_button(mtm, "stop.fill", "Стоп (⌘.)", retained, move || sink(UiEvent::Stop))
-        };
-        for b in [&skip, &stop] {
-            disc(b, 18.0);
-            b.setHidden(true);
-            b.setAlphaValue(0.0);
-            view.addSubview(b);
-        }
-        let row = Self { view, play, pill, clock_box, clock, on: Cell::new(false), skip, stop, stopwatch, title_w };
-        row.layout();
+        row.clock_box.setFrameOrigin(NSPoint::new(22.0, 0.0));
+        row.layout(false);
         row
     }
 
-    /// Every control is 36 pt tall with 8 pt between them, as drawn.
-    fn layout(&self) {
+    /// Every control is 36 pt tall with 8 pt between them, as drawn. The
+    /// buttons stand after whatever leads the row now (the title or the
+    /// clock) and only the shown mode's buttons take room.
+    fn layout(&self, animated: bool) {
         const H: f64 = 36.0;
         const GAP: f64 = 8.0;
-        let mut x = 22.0 + self.title_w + 14.0;
-        self.play.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(H, H)));
-        x += H + GAP;
-        self.pill.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(58.0, H)));
-        x += 58.0 + GAP;
-        let w = self.clock.width() + 2.0 * 14.0;
-        self.clock_box.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(w, H)));
-        self.clock.view.setFrameOrigin(NSPoint::new(14.0, (H - CLOCK_H) / 2.0));
-        x += w + GAP;
-        for b in [&self.skip, &self.stop] {
-            b.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(H, H)));
-            if !b.isHidden() {
-                x += H + GAP;
-            }
+        let lead = if self.on.get() { self.clock.width() } else { self.title_w };
+        let (play, _) = self.modes.get();
+        let mut x = 22.0 + lead + 14.0;
+        let play_f = NSRect::new(NSPoint::new(x, 4.0), NSSize::new(H, H));
+        if play {
+            x += H + GAP;
         }
+        let pill_f = NSRect::new(NSPoint::new(x, 4.0), NSSize::new(58.0, H));
+        // The running clock stands where the title does, as big.
+        let cw = self.clock.width().max(1.0);
+        self.clock_box.setFrameSize(NSSize::new(cw, 44.0));
+        self.clock.view.setFrameOrigin(NSPoint::new(0.0, (44.0 - CLOCK_H) / 2.0));
+        crate::window::animate(animated && !crate::motion::reduce_motion(), SWAP_SECS, || {
+            if animated {
+                self.play_box.animator().setFrame(play_f);
+                self.pill.animator().setFrame(pill_f);
+            } else {
+                self.play_box.setFrame(play_f);
+                self.pill.setFrame(pill_f);
+            }
+        });
     }
 
     pub fn update(&self, t: &TimerSnap) {
-        // Idle: nothing but ▶ and 🍅, as drawn.
-        let on = t.running || t.can_stop;
+        use yatt_platform::MenuBarTimer;
+        // The clock only while a timer runs; idle or paused, the title.
+        let on = t.running;
+        let (stopwatch_on, pomodoro_on) = match t.menu_bar {
+            MenuBarTimer::Idle => (false, false),
+            MenuBarTimer::Stopwatch { .. } => (true, false),
+            MenuBarTimer::Pomodoro { .. } => (false, true),
+        };
+        // One mode at a time: while one runs, the other's button is gone.
+        let modes = (!pomodoro_on, !stopwatch_on);
         self.stopwatch.set(!t.running && t.can_start_stopwatch);
         let (name, tip) = if t.running {
             ("pause.fill", "Пауза")
@@ -191,41 +252,110 @@ impl TitleRow {
             // changes rolls over.
             self.clock.set(&format_clock(t.clock_ms), was);
         }
-        let skip = on && t.can_skip;
-        let stop = t.can_stop;
-        let shown = [(&*self.clock_box as &NSView, on), (&self.skip, skip), (&self.stop, stop)];
-        for (v, want) in shown {
-            if want && v.isHidden() {
-                v.setHidden(false);
-                v.setAlphaValue(0.0);
+        let old_modes = self.modes.replace(modes);
+        let changed = was != on || old_modes != modes;
+        // The title and the clock trade places as one discrete text change:
+        // the old rolls up, fading and blurring, the new comes up from below.
+        if was != on {
+            let (out, inn): (&NSView, &NSView) =
+                if on { (&self.title, &self.clock_box) } else { (&self.clock_box, &self.title) };
+            swap(out, inn);
+        }
+        for (v, want, old) in [
+            (&*self.play_box as &NSView, modes.0, old_modes.0),
+            (&self.pill, modes.1, old_modes.1),
+        ] {
+            if want != old {
+                fade(v, want);
             }
         }
-        self.layout();
-        crate::window::animate(true, 0.25, || {
-            for (v, want) in shown {
-                v.animator().setAlphaValue(if want { 1.0 } else { 0.0 });
+        self.layout(changed);
+    }
+}
+
+const SWAP_SECS: f64 = 0.35;
+
+/// Rests a view of the row at its place: the title's line.
+fn home(v: &NSView) -> NSPoint {
+    let f = v.frame();
+    NSPoint::new(22.0, if f.size.height > 43.0 { 0.0 } else { 1.0 })
+}
+
+/// `out` leaves upwards and `inn` comes up from below, both fading and blurring.
+fn swap(out: &NSView, inn: &NSView) {
+    const SHIFT: f64 = 16.0;
+    let (oh, ih) = (home(out), home(inn));
+    inn.setHidden(false);
+    inn.setWantsLayer(true);
+    out.setWantsLayer(true);
+    if crate::motion::reduce_motion() {
+        inn.setFrameOrigin(ih);
+        inn.setAlphaValue(1.0);
+        out.setAlphaValue(0.0);
+        out.setHidden(true);
+        return;
+    }
+    inn.setFrameOrigin(NSPoint::new(ih.x, ih.y + SHIFT));
+    inn.setAlphaValue(0.0);
+    let (o, i) = (objc2::Message::retain(out), objc2::Message::retain(inn));
+    let gone = o.clone();
+    crate::window::animate_with_completion(
+        SWAP_SECS,
+        || {
+            i.animator().setFrameOrigin(ih);
+            i.animator().setAlphaValue(1.0);
+            o.animator().setFrameOrigin(NSPoint::new(oh.x, oh.y - SHIFT));
+            o.animator().setAlphaValue(0.0);
+        },
+        move || {
+            if gone.alphaValue() < 0.01 {
+                gone.setHidden(true);
+                gone.setFrameOrigin(oh);
             }
-        });
-        for (v, want) in shown {
-            if !want {
-                let v = objc2::rc::Weak::from_retained(&objc2::Message::retain(v));
-                let block = block2::RcBlock::new(move |_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
-                    if let Some(v) = v.load()
-                        && v.alphaValue() < 0.01
-                    {
-                        v.setHidden(true);
-                    }
-                });
-                unsafe {
-                    objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, false, &block);
-                }
+        },
+    );
+    animate_blur(inn, 4.0, 0.0);
+    animate_blur(out, 0.0, 4.0);
+}
+
+/// Shows or hides a button of the row, fading and scaling about its centre.
+fn fade(v: &NSView, show: bool) {
+    v.setWantsLayer(true);
+    if show {
+        v.setHidden(false);
+    }
+    let r = objc2::Message::retain(v);
+    let done = r.clone();
+    crate::window::animate_with_completion(
+        if crate::motion::reduce_motion() { 0.0 } else { SWAP_SECS },
+        || r.animator().setAlphaValue(if show { 1.0 } else { 0.0 }),
+        move || {
+            if !show && done.alphaValue() < 0.01 {
+                done.setHidden(true);
             }
+        },
+    );
+    if let Some(layer) = v.layer() {
+        use objc2_quartz_core::{CABasicAnimation, CAMediaTiming};
+        let a = CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform.scale")));
+        let (from, to) = if show { (0.8, 1.0) } else { (1.0, 0.8) };
+        unsafe {
+            a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
+            a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
+        }
+        a.setDuration(SWAP_SECS);
+        a.setRemovedOnCompletion(false);
+        a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
+        layer.addAnimation_forKey(&a, Some(ns_string!("row.scale")));
+        if show {
+            // Settle at full size for good once it is in.
+            layer.removeAnimationForKey(ns_string!("row.scale.rest"));
         }
     }
 }
 
-const CLOCK_H: f64 = 22.0;
-const CLOCK_SIZE: f64 = 17.0;
+const CLOCK_H: f64 = 42.0;
+const CLOCK_SIZE: f64 = 34.0;
 
 /// The clock as macOS shows a numeric text transition: the characters sit in
 /// fixed slots, and a digit that changes slides out upwards, fading and
@@ -248,7 +378,7 @@ impl NumericClock {
 
     fn glyph(&self, c: char) -> Retained<NSTextField> {
         let l = NSTextField::labelWithString(&NSString::from_str(&c.to_string()), self.mtm);
-        l.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(CLOCK_SIZE, unsafe { NSFontWeightMedium })));
+        l.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(CLOCK_SIZE, unsafe { NSFontWeightBold })));
         l.setTextColor(Some(&srgb(0xed, 1.0)));
         l.setWantsLayer(true);
         l.setLayerUsesCoreImageFilters(true);
@@ -256,7 +386,7 @@ impl NumericClock {
     }
 
     fn advance(c: char) -> f64 {
-        if c.is_ascii_digit() { 10.4 } else { 5.6 }
+        if c.is_ascii_digit() { 20.9 } else { 11.2 }
     }
 
     fn width(&self) -> f64 {
@@ -305,7 +435,7 @@ impl NumericClock {
 
 /// The new glyph comes up from below into `slot` as the old one leaves upwards.
 fn roll(new: &NSTextField, old: Option<Retained<NSTextField>>, slot: NSRect) {
-    const SHIFT: f64 = 9.0;
+    const SHIFT: f64 = 13.0;
     let below = NSRect::new(NSPoint::new(slot.origin.x, slot.origin.y + SHIFT), slot.size);
     let above = NSRect::new(NSPoint::new(slot.origin.x, slot.origin.y - SHIFT), slot.size);
     new.setFrame(below);

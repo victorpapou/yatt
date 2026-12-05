@@ -24,7 +24,7 @@ impl Spring {
         Self { k, zeta }
     }
 
-    fn damping(self) -> f64 {
+    pub(crate) fn damping(self) -> f64 {
         2.0 * self.zeta * self.k.sqrt()
     }
 }
@@ -193,6 +193,10 @@ pub const SWING_PERIOD: f64 = 0.45;
 pub const SWING_ZETA: f64 = 0.7;
 pub const SWING_PER_SPEED: f64 = 0.003;
 pub const SWING_MAX: f64 = 4.5;
+
+/// The board strip's width gliding between column counts: a touch underdamped,
+/// so it settles a hair past its target and back (about 0.3 s).
+pub const GLIDE: Spring = Spring::new(240.0, 0.8);
 
 /// The lead of a dragged group: nearly attached, a touch of lag.
 pub const LEAD: Spring = Spring::new(1200.0, 1.0);

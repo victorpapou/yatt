@@ -22,6 +22,8 @@ use crate::classes::ScriptHandler;
 const BUNDLE: &str = include_str!("../editor/dist/editor.js");
 
 pub enum EditorMsg {
+    /// The title line of the task loaded under `key`.
+    Title { key: String, title: String },
     /// The notes of the task loaded under `key`.
     Notes { key: String, md: String },
     /// Esc pressed inside the editor.

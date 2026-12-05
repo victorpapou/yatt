@@ -39,6 +39,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSCursor, NSEvent, NSFont,
     NSFontWeightMedium, NSLineBreakMode, NSScrollElasticity, NSScrollView, NSScrollerStyle,
     NSTextAlignment, NSTextField, NSView, NSViewBoundsDidChangeNotification,
+    NSImageView,
     NSViewLayerContentsRedrawPolicy, NSWindowOrderingMode,
 };
 use objc2_core_image::CIFilter;
@@ -201,6 +202,8 @@ struct Card {
     /// The checkbox that takes the glyph's place under the pointer.
     check: Retained<FlippedView>,
     check_box: crate::notes::BoxLayer,
+    /// The system checkmark over the filled tile (the drawn tick is off).
+    check_img: Retained<NSImageView>,
     hovered: bool,
     time: Retained<NSTextField>,
     title: Retained<NSTextField>,
@@ -750,7 +753,7 @@ impl Board {
             }
             if (h.material.alphaValue() - want).abs() > 0.01 {
                 let (m, l) = (h.material.clone(), h.line.clone());
-                animate(true, 0.15, move || {
+                animate(true, motion::SOFTEN_SECS, move || {
                     m.animator().setAlphaValue(want);
                     if !(k == 0 && is_list) {
                         l.animator().setAlphaValue(want);
@@ -1299,14 +1302,36 @@ impl Board {
         check.setWantsLayer(true);
         let check_box = crate::notes::make_tile_box();
         check_box
-            .ring
-            .setStrokeColor(Some(&style::text(hue).colorWithAlphaComponent(0.7).CGColor()));
-        check_box
             .fill
             .setBackgroundColor(Some(&objc2_app_kit::NSColor::controlAccentColor().CGColor()));
+        // The tick is the system's checkmark symbol, not the drawn path.
+        check_box.tick.setHidden(true);
+        let check_img = NSImageView::new(mtm);
+        {
+            let colors = NSArray::from_retained_slice(&[objc2_app_kit::NSColor::whiteColor()]);
+            let palette =
+                objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+            let sized = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
+                14.0,
+                unsafe { objc2_app_kit::NSFontWeightRegular },
+                objc2_app_kit::NSImageSymbolScale::Medium,
+            );
+            let config = sized.configurationByApplyingConfiguration(&palette);
+            if let Some(img) = crate::window::symbol("checkmark", "Готово")
+                .and_then(|i| i.imageWithSymbolConfiguration(&config))
+            {
+                check_img.setImage(Some(&img));
+            }
+        }
+        check_img.setFrame(NSRect::new(
+            NSPoint::new(5.0, 5.0),
+            NSSize::new(14.0, 14.0),
+        ));
+        check_img.setAlphaValue(0.0);
         if let Some(layer) = check.layer() {
             layer.addSublayer(&check_box.root);
         }
+        check.addSubview(&check_img);
         check.setAlphaValue(0.0);
         content.addSubview(&check);
 
@@ -1374,6 +1399,7 @@ impl Board {
             icon,
             check,
             check_box,
+            check_img,
             hovered: false,
             time,
             title,
@@ -2110,6 +2136,10 @@ impl Board {
         drop(order);
         if let Some(card) = self.cards.borrow().get(&id) {
             crate::notes::animate_box(&card.check_box, !done);
+            // The system checkmark fades in with the fill.
+            let img = card.check_img.clone();
+            let to = if done { 0.0 } else { 1.0 };
+            animate(true, 0.2, move || img.animator().setAlphaValue(to));
         }
         (self.sink)(if done {
             UiEvent::Uncheck(id)
@@ -2571,9 +2601,7 @@ impl Card {
             self.check_box.checked.set(done);
             self.check_box.fill.setOpacity(if done { 1.0 } else { 0.0 });
             self.check_box.tick.setStrokeEnd(if done { 1.0 } else { 0.0 });
-            self.check_box
-                .ring
-                .setStrokeColor(Some(&style::text(self.hue).colorWithAlphaComponent(0.7).CGColor()));
+            self.check_img.setAlphaValue(if done { 1.0 } else { 0.0 });
         });
         self.face.set_hover(on);
         if let Some(layer) = self.icon.layer() {

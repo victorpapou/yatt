@@ -491,14 +491,15 @@ impl History {
         cmd: Command,
         now: Timestamp,
     ) -> Result<Applied, BoardError> {
-        let coalesce = matches!(
-            (&cmd, self.undo.last()),
-            (Command::SetNotes { id, .. }, Some(Command::SetNotes { id: last, .. })) if id == last
-        ) && self.redo.is_empty();
+        let coalesce = match (&cmd, self.undo.last()) {
+            (Command::SetNotes { id, .. }, Some(Command::SetNotes { id: last, .. }))
+            | (Command::Rename { id, .. }, Some(Command::Rename { id: last, .. })) => id == last,
+            _ => false,
+        } && self.redo.is_empty();
         let applied = board.apply(cmd, now)?;
         if coalesce {
-            // Typing in the notes is one undo step, not one per debounce:
-            // keep the oldest inverse.
+            // Typing in the notes or the title is one undo step, not one per
+            // debounce: keep the oldest inverse.
             self.redo.clear();
             return Ok(applied);
         }

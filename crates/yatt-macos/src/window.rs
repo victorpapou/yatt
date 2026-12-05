@@ -60,6 +60,7 @@ use crate::classes::{
 use crate::modal::Modal;
 use crate::model::{COLS, Snapshot, TimerSnap, UiEvent, format_clock};
 use crate::motion;
+use crate::physics;
 use crate::style;
 
 pub type Sink = Rc<dyn Fn(UiEvent)>;
@@ -76,11 +77,15 @@ const PAD: f64 = 16.0;
 const GROUPING_KEY: &str = "grouping";
 /// A column is never narrower than this: four fit when the board is four times
 /// this wide, otherwise three do and the rest scroll in.
-const COLUMN_MIN_W: f64 = 264.0;
+const COLUMN_MIN_W: f64 = 240.0;
+/// … nor wider: past it the spare width becomes margins round the columns.
+const COLUMN_MAX_W: f64 = 300.0;
 /// The board's least width: three columns of the least width.
 const MIN_BOARD_W: f64 = 2.25 * COLUMN_MIN_W;
 /// The inspector's width.
 const INSPECTOR_W: f64 = 400.0;
+/// The board at its widest: every column at its most.
+const BOARD_MAX_W: f64 = COLS as f64 * COLUMN_MAX_W;
 /// Column chips: height and distance from the top of the board.
 const CHIP_H: f64 = 16.0;
 const CHIP_TOP: f64 = 4.0;
@@ -197,10 +202,10 @@ struct Ui {
     new_color: Cell<usize>,
     /// The capsule's height now: one line, or taller while the text wraps.
     capsule_h: Cell<f64>,
-    /// The board strip's width as shown, and the move from one column count to
-    /// another in progress: (from, started at a clock second).
+    /// The board strip's width as shown, and its glide to a new column count:
+    /// a spring (position, velocity, last step's clock, target).
     strip_shown: Cell<f64>,
-    strip_anim: Cell<Option<(f64, f64)>>,
+    strip_anim: RefCell<Option<StripAnim>>,
     visible_cols: Cell<usize>,
     /// How many items the toolbar has without the inspector's section.
     base_toolbar_len: Cell<usize>,
@@ -330,6 +335,7 @@ impl MainWindow {
         );
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setMinSize(NSSize::new(760.0, 480.0));
+        window.setMaxSize(NSSize::new(BOARD_MAX_W, f64::MAX));
 
         // Opaque and theme-aware: pure white in light mode, the system's dark
         // text background in dark mode.
@@ -664,7 +670,8 @@ impl MainWindow {
             vc.setView(&hscroll);
             let item = objc2_app_kit::NSSplitViewItem::splitViewItemWithViewController(&vc);
             item.setCanCollapse(false);
-            item.setMinimumThickness(MIN_BOARD_W);
+            // The board scrolls sideways when narrow: it may give the pane room.
+            item.setMinimumThickness(760.0 - INSPECTOR_W);
             // The system's line under the toolbar, as in Finder: there while rows
             // are scrolled under it, gone at the top. The outer horizontal scroll
             // view hides the columns from the system, so we say when: only when it
@@ -772,6 +779,13 @@ impl MainWindow {
                 board_rim.setFillColor(None);
                 board_rim.setLineWidth(HAIR);
                 board_rim.setStrokeColor(Some(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA).CGColor()));
+                let _ = l;
+            }
+            // Over everything of the board's (the title row stands on the split
+            // view, over the window's material): nothing may cut the line.
+            sv.setWantsLayer(true);
+            if let Some(l) = sv.layer() {
+                board_rim.setZPosition(1000.0);
                 l.addSublayer(&board_rim);
             }
             under_view = Retained::into_super(under_fx);
@@ -1015,7 +1029,7 @@ impl MainWindow {
             new_color: Cell::new(crate::settings::default_color()),
             capsule_h: Cell::new(CAPSULE_H),
             strip_shown: Cell::new(0.0),
-            strip_anim: Cell::new(None),
+            strip_anim: RefCell::new(None),
             visible_cols: Cell::new(0),
             inspector_ids,
             base_toolbar_len: Cell::new(0),
@@ -1608,6 +1622,14 @@ impl MainWindow {
     }
 }
 
+/// The board strip's width on a spring between column counts.
+struct StripAnim {
+    x: f64,
+    v: f64,
+    target: f64,
+    at: f64,
+}
+
 impl Ui {
     fn save_edits_then(&self, done: impl FnOnce() + 'static) {
         // Ending the title's editing sends its rename.
@@ -1882,7 +1904,7 @@ impl Ui {
             // the capsule and the colour button follow in the animation.
             self.new_task.view.setFrame(field);
             let (c, b) = (self.capsule.clone(), self.palette_button.clone());
-            animate(true, 0.22, move || {
+            animate(true, motion::APPEAR_SECS, move || {
                 c.animator().setFrame(capsule);
                 b.animator().setFrame(button);
             });
@@ -1986,6 +2008,9 @@ impl Ui {
                 self.in_window.set(true);
                 self.task_window.attach(&self.modal.panel);
                 self.modal.layout(self.panel_top());
+                // The pane was fading out for the inspector: it shows whole here.
+                let panel = self.modal.panel.clone();
+                animate(true, motion::FADE_SECS, move || panel.animator().setAlphaValue(1.0));
             } else {
                 if self.in_window.replace(false) {
                     self.leave_window();
@@ -2187,15 +2212,14 @@ impl Ui {
         ));
         self.place_capsule(false);
         self.set_new_color(self.new_color.get());
-        // Three equal columns: the split view lays its items out (the
-        // dividers have no width and nowhere to go).
-        // The window lays the split view out (it is the content view).
-        let col_w = (size.width / COLS as f64).floor();
+        // Columns keep their 240–300 pt width; when they are narrower than the
+        // board the spare width splits into equal margins on both sides.
+        let col_w = (size.width / COLS as f64).floor().clamp(COLUMN_MIN_W, COLUMN_MAX_W);
+        let margin = ((size.width - col_w * COLS as f64) / 2.0).max(0.0);
         let mut geom = [ColumnGeom::default(); COLS];
         for (i, c) in self.columns.iter().enumerate() {
-            // The items share the width equally, give or take half a point.
-            let x = i as f64 * col_w;
-            let w = if i == COLS - 1 { size.width - x } else { col_w };
+            let x = margin + i as f64 * col_w;
+            let w = col_w;
             c.view
                 .setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(w, board_h)));
             c.tint
@@ -2547,21 +2571,11 @@ impl Ui {
         if self.inspector.isCollapsed() != show {
             return;
         }
-        // Room for it: opening grows the window by what the columns lack, in the
-        // same animation as the pane. Closing leaves the window as it is, so only
-        // the pane's own collapse animates (no second animation to flicker).
-        let frame = self.window.frame();
-        let mut target = frame;
-        if show {
-            let need = MIN_BOARD_W + INSPECTOR_W;
-            target.size.width = target.size.width.max(need);
-        }
-        let min = if show {
-            (MIN_BOARD_W + INSPECTOR_W).max(760.0)
-        } else {
-            760.0
-        };
-        self.window.setMinSize(NSSize::new(min, 480.0));
+        // The window keeps its width both ways: the board gives the pane its
+        // room and takes it back. Only how wide the window may be grows by
+        // the pane while it is open.
+        let max_w = BOARD_MAX_W + if show { INSPECTOR_W } else { 0.0 };
+        self.window.setMaxSize(NSSize::new(max_w, f64::MAX));
         // The inspector's own section of the toolbar exists only while it is open:
         // shut, there is no gap at the right edge and no bar over empty space.
         let present = self.toolbar.items().len();
@@ -2572,21 +2586,25 @@ impl Ui {
             }
         }
         let item = self.inspector.clone();
-        let window = self.window.clone();
-        animate(true, 0.3, move || {
-            if target != frame {
-                window.animator().setFrame_display(target, true);
-            }
+        let panel = self.modal.panel.clone();
+        // The pane's content fades with the slide: clear of it before it opens,
+        // gone by the time it has shut (a reopen mid-way fades on from there).
+        if show && panel.alphaValue() >= 0.999 {
+            panel.setAlphaValue(0.0);
+        }
+        let changes = move || {
             item.animator().setCollapsed(!show);
-        });
+            panel.animator().setAlphaValue(if show { 1.0 } else { 0.0 });
+        };
         // Closing: the inspector's own section stays in the toolbar until the pane
         // has gone, so the toolbar over it stays transparent through the animation
         // (taking the items away first lets the bar's own background show there).
+        // The items come off the moment the collapse lands, not on a timer.
         if !show && present > self.base_toolbar_len.get() {
             let toolbar = self.toolbar.clone();
             let base = self.base_toolbar_len.get();
             let inspector = self.inspector.clone();
-            let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSTimer>| {
+            animate_with_completion(motion::INSPECTOR_SECS, changes, move || {
                 // Opened again meanwhile: leave it.
                 if inspector.isCollapsed() {
                     while toolbar.items().len() > base {
@@ -2594,9 +2612,8 @@ impl Ui {
                     }
                 }
             });
-            let _ = unsafe {
-                objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.34, false, &block)
-            };
+        } else {
+            animate(true, motion::INSPECTOR_SECS, changes);
         }
     }
 
@@ -2606,7 +2623,7 @@ impl Ui {
         let block = RcBlock::new(move |timer: NonNull<objc2_foundation::NSTimer>| {
             if let Some(ui) = weak.upgrade() {
                 ui.fit_root();
-                if ui.strip_anim.get().is_none() {
+                if ui.strip_anim.borrow().is_none() {
                     unsafe { timer.as_ref().invalidate() };
                 }
             } else {
@@ -2623,7 +2640,7 @@ impl Ui {
         // The board's rim follows the board's rounded edge, just outside it.
         {
             use objc2_core_graphics::CGMutablePath;
-            let r = self.under.convertRect_fromView(self.hscroll.bounds(), Some(&self.hscroll));
+            let r = self._split_view.convertRect_fromView(self.hscroll.bounds(), Some(&self.hscroll));
             // The stroke's centre half a hairline outside the board's edge: the
             // right side and its two corners, the corners stopping short of the
             // window's edge so the line never runs along it.
@@ -2639,7 +2656,7 @@ impl Ui {
             }
             objc2_quartz_core::CATransaction::begin();
             objc2_quartz_core::CATransaction::setDisableActions(true);
-            self.board_rim.setFrame(self.under.bounds());
+            self.board_rim.setFrame(self._split_view.bounds());
             self.board_rim.setPath(Some(&path));
             objc2_quartz_core::CATransaction::commit();
         }
@@ -2649,33 +2666,53 @@ impl Ui {
         // Four columns when they fit at their least width, else three, the rest
         // scrolling in; always whole columns across the viewport.
         let visible = if vw >= COLS as f64 * COLUMN_MIN_W { COLS } else { 3 };
-        let col_w = (vw / visible as f64).floor().max(COLUMN_MIN_W.min(vw));
+        let col_w = (vw / visible as f64).floor().clamp(COLUMN_MIN_W, COLUMN_MAX_W);
         let target_w = if self.minimal.get() || visible == COLS {
             vw
         } else {
             col_w * COLS as f64
         };
         // A change of the column count (four to three or back) glides: the strip's
-        // width eases from where it was to where it goes (0.25 s) instead of jumping.
-        // Live resizing otherwise follows the window at once.
+        // width follows a spring from where it was to where it goes. Live resizing
+        // otherwise follows the window at once.
         let now = unsafe { objc2_quartz_core::CACurrentMediaTime() };
         if self.visible_cols.get() != 0 && self.visible_cols.get() != visible {
-            self.strip_anim.set(Some((self.strip_shown.get(), now)));
+            *self.strip_anim.borrow_mut() = Some(StripAnim {
+                x: self.strip_shown.get(),
+                v: 0.0,
+                target: target_w,
+                at: now,
+            });
             self.tick_strip();
         }
         self.visible_cols.set(visible);
-        let strip_w = match self.strip_anim.get() {
-            Some((from, start)) => {
-                let t = ((now - start) / 0.25).clamp(0.0, 1.0);
-                if t >= 1.0 {
-                    self.strip_anim.set(None);
-                    target_w
-                } else {
-                    let e = 1.0 - (1.0 - t).powi(3);
-                    from + (target_w - from) * e
+        let strip_w = {
+            let mut anim = self.strip_anim.borrow_mut();
+            let mut settled = false;
+            let w = match anim.as_mut() {
+                Some(a) => {
+                    a.target = target_w;
+                    let dt = (now - a.at).clamp(0.0, 0.1);
+                    a.at = now;
+                    let steps = (dt / (1.0 / 240.0)).ceil().max(1.0) as usize;
+                    let h = dt / steps as f64;
+                    let (k, c) = (physics::GLIDE.k, physics::GLIDE.damping());
+                    for _ in 0..steps {
+                        a.v += (-k * (a.x - a.target) - c * a.v) * h;
+                        a.x += a.v * h;
+                    }
+                    if (a.x - a.target).abs() < 0.5 && a.v.abs() < 5.0 {
+                        a.x = a.target;
+                        settled = true;
+                    }
+                    a.x
                 }
+                None => target_w,
+            };
+            if settled {
+                anim.take();
             }
-            None => target_w,
+            w
         };
         self.strip_shown.set(strip_w);
         let strip = NSRect::new(NSPoint::ZERO, NSSize::new(strip_w, viewport.height));

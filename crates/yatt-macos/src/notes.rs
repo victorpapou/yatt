@@ -32,7 +32,7 @@ use objc2_quartz_core::{
 use objc2_foundation::ns_string;
 
 use crate::editor::EditorMsg;
-use crate::mdspans::{Kind, parse};
+use crate::mdspans::{Kind, Span, parse};
 use crate::style;
 
 const BODY: f64 = 14.0;
@@ -73,6 +73,11 @@ pub struct State {
     pressed_box: Cell<Option<usize>>,
     /// Our own edit in progress: the guard of the atomic markers stands aside.
     internal: Cell<bool>,
+    /// The document is `title + "\n" + notes`: the first line is the task's
+    /// title, part of the same text (selection and undo cover it). The title
+    /// line itself always stays — deleting the newline parts the first notes
+    /// line onto it, and an emptied document reloads the stored title.
+    title_line: Cell<bool>,
 }
 
 /// One checkbox's layers: ring, accent fill and the tick drawn as a path.
@@ -145,12 +150,15 @@ define_class!(
             if st.applying.get() {
                 return;
             }
-            // «[] » at the start of a line is a checklist item.
+            // «[] » at the start of a line is a checklist item (not on the
+            // title line, which is no Markdown).
             if let Some(text) = st.text.borrow().clone() {
                 let string = text.string().to_string();
                 let caret = text.selectedRange().location;
+                let in_title = st.title_line.get()
+                    && doc_boundary(&string).map_or(true, |b| caret <= b);
                 let (ls, _) = line_range(&string, caret);
-                if caret == ls + 3 && utf16_slice(&string, ls, caret) == "[] " {
+                if !in_title && caret == ls + 3 && utf16_slice(&string, ls, caret) == "[] " {
                     st.internal.set(true);
                     replace_range(&text, NSRange::new(ls, 3), "- [ ] ");
                     st.internal.set(false);
@@ -181,7 +189,8 @@ define_class!(
                 return new;
             }
             // The checkbox is one atom: the caret stands before it or after it.
-            for (start, end) in box_markers(&view.string().to_string()) {
+            let string = view.string().to_string();
+            for (start, end) in box_markers(&self.ivars().state, &string) {
                 if new.location > start && new.location < end {
                     let at = if new.location < old.location { start } else { end };
                     return NSRange::new(at, 0);
@@ -197,13 +206,31 @@ define_class!(
             range: NSRange,
             _with: Option<&NSString>,
         ) -> Bool {
-            if self.ivars().state.internal.get() {
+            let st = &self.ivars().state;
+            if st.internal.get() {
                 return Bool::YES;
+            }
+            let string = view.string().to_string();
+            // The title is the first line: it stays one line (no newlines in
+            // it). The newline parting it from the notes may be deleted — the
+            // first notes line then glues onto the title, as asked.
+            if st.title_line.get()
+                && let Some(boundary) = doc_boundary(&string)
+            {
+                let (s, e) = (range.location, range.location + range.length);
+                let with = _with.map(|w| w.to_string()).unwrap_or_default();
+                if e <= boundary && with.contains(['\n', '\r']) {
+                    let fixed = with.replace(['\n', '\r'], " ");
+                    st.internal.set(true);
+                    replace_range(view, range, &fixed);
+                    st.internal.set(false);
+                    return Bool::NO;
+                }
             }
             // An edit that touches part of a checkbox takes all of it (a Backspace
             // after the circle turns the line plain).
             let (rs, re) = (range.location, range.location + range.length);
-            for (start, end) in box_markers(&view.string().to_string()) {
+            for (start, end) in box_markers(st, &string) {
                 let touches = if range.length == 0 {
                     false
                 } else {
@@ -226,7 +253,7 @@ define_class!(
             // their URLs, code, tags.
             let string = view.string().to_string();
             let (rs, re) = (range.location, range.location + range.length);
-            for sp in parse(&string) {
+            for sp in doc_spans(&self.ivars().state, &string) {
                 let quiet = matches!(
                     sp.kind,
                     Kind::Hide | Kind::Bullet | Kind::Box { .. } | Kind::Image | Kind::Code | Kind::CodeBlock | Kind::Tag(_) | Kind::Marker
@@ -256,6 +283,25 @@ define_class!(
                     }
                     submit(flags.contains(objc2_app_kit::NSEventModifierFlags::Command));
                     return Bool::YES;
+                }
+                // Return on the title line goes on to the notes: the title
+                // itself stays one line (as Notion's page title). With no
+                // boundary at all the whole document is the title — a plain
+                // newline splits it again.
+                let st = &self.ivars().state;
+                if st.title_line.get() {
+                    let string = view.string().to_string();
+                    match doc_boundary(&string) {
+                        Some(boundary) => {
+                            let at = view.selectedRange();
+                            if at.location <= boundary {
+                                let to = (boundary + 1).min(string.encode_utf16().count());
+                                view.setSelectedRange(NSRange::new(to, 0));
+                                return Bool::YES;
+                            }
+                        }
+                        None => return Bool::NO,
+                    }
                 }
                 return Bool::new(continue_list(view));
             }
@@ -381,6 +427,7 @@ impl NotesEditor {
             on_change: RefCell::new(None),
             compact: Cell::new(false),
             internal: Cell::new(false),
+            title_line: Cell::new(false),
         });
         let scroll = NSScrollView::new(mtm);
         scroll.setDrawsBackground(false);
@@ -535,21 +582,6 @@ impl NotesEditor {
         }
     }
 
-    /// Puts `view` at the top of the text, inside what scrolls, with the text
-    /// starting `height` below it (Notion's title, which is part of the page).
-    pub fn set_header(&self, view: &NSView, x: f64, height: f64) {
-        let inset = self.text.textContainerInset();
-        let parent = unsafe { view.superview() };
-        if parent.as_deref().map(|p| p as *const NSView) != Some(&**self.text as *const _ as *const NSView) {
-            self.text.addSubview(view);
-        }
-        view.setFrameOrigin(NSPoint::new(x, HEADER_TOP));
-        let top = HEADER_TOP + height + HEADER_GAP;
-        if (inset.height - top).abs() > 0.25 {
-            self.text.setTextContainerInset(NSSize::new(inset.width, top));
-        }
-    }
-
     /// What takes the keyboard when the pane opens.
     pub fn responder(&self) -> &NSView {
         &self.text
@@ -560,6 +592,19 @@ impl NotesEditor {
     /// first, nothing of it (waiting timers, layers, caches, selection, undo
     /// history) is left behind.
     pub fn set_markdown(&self, md: &str, key: &str) {
+        self.load(md, key);
+    }
+
+    /// Loads a task's document: `title` is the first line, `md` the notes
+    /// under it. From now on the title is part of the text (selection and
+    /// undo cover it) and comes back as `EditorMsg::Title`.
+    pub fn set_task(&self, title: &str, md: &str, key: &str) {
+        self.state.title_line.set(true);
+        let title = title.replace(['\n', '\r'], " ");
+        self.load(&format!("{title}\n{md}"), key);
+    }
+
+    fn load(&self, md: &str, key: &str) {
         let st = &self.state;
         // Edits waiting go out under the old key first, synchronously.
         if st.dirty.get() {
@@ -572,6 +617,9 @@ impl NotesEditor {
         *st.key.borrow_mut() = key.to_string();
         let same = self.text.string().to_string() == md;
         if switching || !same {
+            // A reload keeps the caret where it was (clamped); only a switch
+            // to another task starts it afresh — `focus` then puts it at the end.
+            let sel = self.text.selectedRange();
             st.applying.set(true);
             // The whole text is replaced, never added to.
             if let Some(storage) = unsafe { self.text.textStorage() } {
@@ -580,7 +628,13 @@ impl NotesEditor {
             } else {
                 self.text.setString(&NSString::from_str(md));
             }
-            self.text.setSelectedRange(NSRange::new(0, 0));
+            let len = self.text.string().length();
+            let (loc, l) = if switching {
+                (0, 0)
+            } else {
+                (sel.location.min(len), sel.length.min(len.saturating_sub(sel.location.min(len))))
+            };
+            self.text.setSelectedRange(NSRange::new(loc, l));
             st.applying.set(false);
             if let Some(um) = self.text.undoManager() {
                 um.removeAllActions();
@@ -612,21 +666,23 @@ impl NotesEditor {
     pub fn self_test_switching(&self) -> String {
         let a = "# A\n- [x] один\n- [ ] два\n![](data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%27100%27%20height%3D%2750%27%3E%3Crect%20width%3D%27100%27%20height%3D%2750%27%20fill%3D%27red%27%2F%3E%3C%2Fsvg%3E)\n#тег";
         let b = "просто текст B";
+        let title = "Заголовок";
+        let doc = |md: &str| format!("{title}\n{md}");
         let shown = |s: &State| {
             let boxes = s.boxes.borrow().iter().filter(|b| !b.root.isHidden()).count();
             let images = s.image_layers.borrow().iter().filter(|l| !l.isHidden()).count();
             (boxes, images)
         };
-        self.set_markdown(a, "A");
+        self.set_task(title, a, "A");
         let sa = shown(&self.state);
         let ta = self.string();
-        self.set_markdown(b, "B");
+        self.set_task(title, b, "B");
         let sb = shown(&self.state);
         let tb = self.string();
-        self.set_markdown(a, "A");
+        self.set_task(title, a, "A");
         let sa2 = shown(&self.state);
         let ta2 = self.string();
-        let ok = ta == a && tb == b && ta2 == a && sa == (2, 1) && sb == (0, 0) && sa2 == (2, 1);
+        let ok = ta == doc(a) && tb == doc(b) && ta2 == doc(a) && sa == (2, 1) && sb == (0, 0) && sa2 == (2, 1);
         format!("switch test {}: A {sa:?}, B {sb:?}, A again {sa2:?}", if ok { "ok" } else { "FAILED" })
     }
 
@@ -726,6 +782,15 @@ impl NotesEditor {
         unsafe { self.text.insertText(&NSString::from_str(text)) };
     }
 
+    /// Development aid: replaces the title line's text.
+    pub fn debug_set_title(&self, title: &str) {
+        let string = self.text.string().to_string();
+        if let Some(boundary) = doc_boundary(&string) {
+            let title = title.replace(['\n', '\r'], " ");
+            replace_range(&self.text, NSRange::new(0, boundary), &title);
+        }
+    }
+
     /// Development aid: the text as it stands.
     pub fn debug_string(&self) -> String {
         self.text.string().to_string()
@@ -751,16 +816,20 @@ fn send_notes(st: &Rc<State>) {
     if !st.dirty.replace(false) {
         return;
     }
-    let md = st
+    let string = st
         .text
         .borrow()
         .as_ref()
         .map(|t| t.string().to_string())
         .unwrap_or_default();
-    (st.on_msg)(EditorMsg::Notes {
-        key: st.key.borrow().clone(),
-        md,
-    });
+    let key = st.key.borrow().clone();
+    if st.title_line.get() {
+        let (title, notes) = split_doc(&string);
+        (st.on_msg)(EditorMsg::Title { key: key.clone(), title });
+        (st.on_msg)(EditorMsg::Notes { key, md: notes });
+    } else {
+        (st.on_msg)(EditorMsg::Notes { key, md: string });
+    }
 }
 
 /// Posts the notes after the debounce.
@@ -819,14 +888,31 @@ fn restyle(st: &Rc<State>) {
             unsafe { storage.addAttribute_value_range(name, value, ns_range(s, e)) };
         }
     };
+    // The title line: semibold and larger, full ink, with room under it before
+    // the notes. It is never Markdown-parsed (a «- » or «# » in it is text). A
+    // document without a boundary is all title.
+    if st.title_line.get() {
+        let title_font = NSFont::systemFontOfSize_weight(22.0, unsafe {
+            objc2_app_kit::NSFontWeightSemibold
+        });
+        let title_para = NSMutableParagraphStyle::new();
+        title_para.setParagraphSpacing(if st.compact.get() { 0.0 } else { 12.0 });
+        let end = doc_boundary(&string).map_or(total, |b| (b + 1).min(total));
+        unsafe {
+            set(NSFontAttributeName, &title_font, 0, end);
+            set(NSForegroundColorAttributeName, &ink, 0, end);
+            set(NSParagraphStyleAttributeName, &title_para, 0, end);
+        }
+    }
+    let spans = doc_spans(st, &string);
     let mut slots: Vec<(usize, usize, String, f64, f64)> = Vec::new();
-    for sp in parse(&string) {
-        match sp.kind {
+    for sp in &spans {
+        match &sp.kind {
             Kind::Marker => unsafe { set(NSForegroundColorAttributeName, &dim, sp.start, sp.end) },
             Kind::Hide => collapse(&storage, &string, sp.start, sp.end, 0.0),
             Kind::Bullet => collapse(&storage, &string, sp.start, sp.end, BULLET_W),
             Kind::Heading(n) => {
-                let size = [BODY + 8.0, BODY + 4.0, BODY + 2.0][(n as usize - 1).min(2)];
+                let size = [BODY + 8.0, BODY + 4.0, BODY + 2.0][(*n as usize - 1).min(2)];
                 let f = NSFont::systemFontOfSize_weight(size, unsafe {
                     objc2_app_kit::NSFontWeightSemibold
                 });
@@ -872,7 +958,7 @@ fn restyle(st: &Rc<State>) {
                 if !st.compact.get() {
                     // 12 pt between subtasks; the first leaves room for the heading.
                     let first = !string.encode_utf16().take(ls).collect::<Vec<_>>().is_empty()
-                        && !previous_line_is_box(&string, ls)
+                        && !previous_line_is_box(&string, &spans, ls)
                         || ls == 0;
                     lp.setParagraphSpacingBefore(if first { HEADING_ROOM } else { 12.0 });
                     lp.setHeadIndent(BOX_W);
@@ -919,8 +1005,8 @@ fn restyle(st: &Rc<State>) {
             }
             Kind::Tag(name) => {
                 // Only the text takes the tag's colour (medium), no fill.
-                let (r, g, b) = colors.get(&name).copied().unwrap_or_else(|| {
-                    style::tag_ink(&name)
+                let (r, g, b) = colors.get(name).copied().unwrap_or_else(|| {
+                    style::tag_ink(name)
                 });
                 let c = NSColor::colorWithSRGBRed_green_blue_alpha(
                     r as f64 / 255.0,
@@ -1058,9 +1144,46 @@ fn collapse(
     }
 }
 
+/// The UTF-16 offset of the newline that parts the title line from the notes
+/// (the first `\n` of the document).
+fn doc_boundary(string: &str) -> Option<usize> {
+    string
+        .find('\n')
+        .map(|i| string[..i].encode_utf16().count())
+}
+
+/// The document as (title, notes): the first line and the rest.
+fn split_doc(string: &str) -> (String, String) {
+    match string.find('\n') {
+        Some(i) => (string[..i].to_string(), string[i + 1..].to_string()),
+        None => (string.to_string(), String::new()),
+    }
+}
+
+/// The Markdown spans of the document. With a title line, only the notes are
+/// Markdown: the title is styled on its own and never parsed (a «- » or «# »
+/// in it is just text). Span offsets stay in whole-document UTF-16 units.
+fn doc_spans(st: &Rc<State>, string: &str) -> Vec<Span> {
+    if !st.title_line.get() {
+        return parse(string);
+    }
+    let Some(i) = string.find('\n') else {
+        return Vec::new();
+    };
+    let off = string[..i].encode_utf16().count() + 1;
+    parse(&string[i + 1..])
+        .into_iter()
+        .map(|mut s| {
+            s.start += off;
+            s.end += off;
+            s
+        })
+        .collect()
+}
+
 /// The checkbox markers of the text: (start, end) in UTF-16 units.
-fn box_markers(string: &str) -> Vec<(usize, usize)> {
-    parse(string)
+fn box_markers(st: &Rc<State>, string: &str) -> Vec<(usize, usize)> {
+    doc_spans(st, string)
         .into_iter()
         .filter(|s| matches!(s.kind, Kind::Box { .. } | Kind::Hide | Kind::Bullet | Kind::Image))
         .map(|s| (s.start, s.end))
@@ -1083,12 +1206,12 @@ fn check_blue() -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0x91 as f64 / 255.0, 1.0, 1.0)
 }
 
-fn previous_line_is_box(string: &str, line_start: usize) -> bool {
+fn previous_line_is_box(string: &str, spans: &[Span], line_start: usize) -> bool {
     if line_start == 0 {
         return false;
     }
     let (s, _) = line_range(string, line_start - 1);
-    parse(string)
+    spans
         .iter()
         .any(|p| matches!(p.kind, Kind::Box { .. }) && p.start >= s && p.start < line_start)
 }
@@ -1133,7 +1256,7 @@ fn place_boxes(st: &Rc<State>) {
     };
     let string = text.string().to_string();
     let caret = line_range(&string, text.selectedRange().location);
-    let boxes: Vec<(usize, bool)> = parse(&string)
+    let boxes: Vec<(usize, bool)> = doc_spans(st, &string)
         .into_iter()
         .filter_map(|s| match s.kind {
             Kind::Box { checked } => Some((s.start, checked)),
@@ -1212,7 +1335,7 @@ fn place_boxes(st: &Rc<State>) {
     }
 }
 
-/// The checkbox of a card: the icon's 24 pt tile (corners 6) with a ring, or
+/// The checkbox of a card: the icon's 24 pt tile (corners 6), empty or
 /// filled with a tick the size of the icon's glyph.
 pub(crate) fn make_tile_box() -> BoxLayer {
     let b = make_box();
@@ -1223,17 +1346,17 @@ pub(crate) fn make_tile_box() -> BoxLayer {
     }
     b.fill.setCornerRadius(6.0);
     b.fill.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
-    let ring = CGMutablePath::new();
-    crate::style::continuous_rect(&ring, 0.75, 0.75, 22.5, 22.5, 5.25);
+    // No outline: the tile's own shape is the box, the ring would only peek
+    // around the fill's corners.
+    b.ring.removeFromSuperlayer();
     let path = CGMutablePath::new();
     unsafe {
         CGMutablePath::move_to_point(Some(&path), std::ptr::null(), 6.5, 12.4);
         CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 10.3, 16.2);
         CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 17.5, 8.2);
     }
-    b.ring.setPath(Some(&ring));
     b.tick.setPath(Some(&path));
-    b.tick.setLineWidth(2.6);
+    b.tick.setLineWidth(2.1);
     b
 }
 
@@ -1508,7 +1631,7 @@ fn place_bullets(
     string: &str,
 ) {
     let Some(layer) = text.layer() else { return };
-    let starts: Vec<usize> = parse(string)
+    let starts: Vec<usize> = doc_spans(st, string)
         .into_iter()
         .filter(|s| matches!(s.kind, Kind::Bullet))
         .map(|s| s.start)
@@ -1649,20 +1772,18 @@ pub enum AnyEditor {
     Web(crate::editor::NotesEditor),
 }
 
-/// The page title's top and the room under it, inside the notes' scroll.
-const HEADER_TOP: f64 = 12.0;
-const HEADER_GAP: f64 = 12.0;
-
 impl AnyEditor {
-    /// The title inside the page, where the editor can hold it (the native
-    /// one); false when it cannot, and the title stays above it.
-    pub fn set_header(&self, view: &NSView, x: f64, height: f64) -> bool {
+    /// The title is the document's first line (the native editor); the web one
+    /// keeps it a field of its own above the notes.
+    pub fn has_doc_title(&self) -> bool {
+        matches!(self, Self::Native(_))
+    }
+
+    /// Loads a task: `title` and `md` (the web editor takes the notes only).
+    pub fn set_document(&self, title: &str, md: &str, key: &str) {
         match self {
-            Self::Native(e) => {
-                e.set_header(view, x, height);
-                true
-            }
-            Self::Web(_) => false,
+            Self::Native(e) => e.set_task(title, md, key),
+            Self::Web(e) => e.set_markdown(md, key),
         }
     }
 
@@ -1690,12 +1811,6 @@ impl AnyEditor {
         }
     }
 
-    pub fn set_markdown(&self, md: &str, key: &str) {
-        match self {
-            Self::Native(e) => e.set_markdown(md, key),
-            Self::Web(e) => e.set_markdown(md, key),
-        }
-    }
     pub fn set_tag_colors(&self, json: &str) {
         match self {
             Self::Native(e) => e.set_tag_colors(json),
@@ -1759,6 +1874,13 @@ impl AnyEditor {
         match self {
             Self::Native(e) => e.debug_type(text),
             Self::Web(e) => e.debug_type(text),
+        }
+    }
+
+    /// Development aid: replaces the title (the native one: its first line).
+    pub fn debug_set_title(&self, title: &str) {
+        if let Self::Native(e) = self {
+            e.debug_set_title(title);
         }
     }
 

@@ -15,6 +15,10 @@ pub const COLUMN_TINT_SECS: f64 = 0.15;
 pub const MODAL_SIZE: (f64, f64) = (600.0, 480.0);
 /// A timer digit rolling to its next value.
 pub const DIGIT_SECS: f64 = 0.25;
+/// The inspector pane's slide, its content's fade riding the same span.
+pub const INSPECTOR_SECS: f64 = 0.3;
+/// Content fading in or out while the pane moves: quicker than the move.
+pub const FADE_SECS: f64 = 0.2;
 
 /// Cubic bezier control points for moves and resizes: fast start, soft landing
 /// with a hint of overshoot-free spring.

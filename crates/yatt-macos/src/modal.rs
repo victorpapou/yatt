@@ -64,8 +64,8 @@ pub struct Modal {
     top: Cell<f64>,
     /// The task on screen, shared with the callbacks.
     open: Rc<Cell<Option<TaskId>>>,
-    /// Last title known to match the store, to tell edits from echoes.
-    title_known: Rc<RefCell<String>>,
+    /// Last title known to match the store, per task, to tell edits from echoes.
+    title_known: Rc<RefCell<HashMap<TaskId, String>>>,
     sink: Sink,
     /// Notes known to match the store, per task: a late flush from the editor may
     /// belong to a task that is no longer open.
@@ -91,7 +91,7 @@ impl Modal {
 
     pub fn new(mtm: MainThreadMarker, sink: &Sink) -> Self {
         let open: Rc<Cell<Option<TaskId>>> = Rc::new(Cell::new(None));
-        let title_known = Rc::new(RefCell::new(String::new()));
+        let title_known = Rc::new(RefCell::new(HashMap::new()));
         let notes_known: Rc<RefCell<HashMap<TaskId, String>>> = Rc::default();
         let keys: Rc<RefCell<HashMap<String, TaskId>>> = Rc::default();
         let mut retained: Vec<Retained<AnyObject>> = Vec::new();
@@ -151,9 +151,9 @@ impl Modal {
                     return;
                 };
                 let text = field.stringValue().to_string().trim().to_string();
-                crate::eventlog::log(format!("title action: {text:?} known {:?}", known.borrow()));
-                if !text.is_empty() && text != *known.borrow() {
-                    *known.borrow_mut() = text.clone();
+                crate::eventlog::log(format!("title action: {text:?} known {:?}", known.borrow().get(&id)));
+                if !text.is_empty() && known.borrow().get(&id) != Some(&text) {
+                    known.borrow_mut().insert(id, text.clone());
                     sink(UiEvent::Rename(id, text));
                 }
             });
@@ -198,9 +198,24 @@ impl Modal {
 
         let editor = {
             let (sink, open, known) = (sink.clone(), open.clone(), notes_known.clone());
-            let (keys, subs_known, tags_known) =
-                (keys.clone(), subs_known.clone(), tags_known.clone());
+            let (keys, subs_known, tags_known, title_known) =
+                (keys.clone(), subs_known.clone(), tags_known.clone(), title_known.clone());
             AnyEditor::new(mtm, move |msg| match msg {
+                EditorMsg::Title { key, title } => {
+                    // The title line of the document, filed under its task.
+                    let Some(id) = keys.borrow().get(&key).copied() else {
+                        return;
+                    };
+                    let text = title.trim().to_string();
+                    let known = title_known.borrow().get(&id).cloned();
+                    title_known.borrow_mut().insert(id, text.clone());
+                    // An empty title is no title: the stored one stays (the
+                    // document's title line cannot be emptied for good — the
+                    // next update puts the stored title back).
+                    if !text.is_empty() && known.as_deref() != Some(text.as_str()) {
+                        sink(UiEvent::Rename(id, text));
+                    }
+                }
                 EditorMsg::Notes { key, md } => {
                     // Filed under the task the notes were typed into, open or not.
                     let Some(id) = keys.borrow().get(&key).copied() else {
@@ -438,11 +453,15 @@ impl Modal {
     /// Development aid: types `title` over the open task's title and `notes` into
     /// its notes, leaving both still being edited.
     pub fn debug_type(&self, title: &str, notes: &str) {
-        if let Some(window) = self.panel.window() {
-            window.makeFirstResponder(Some(&self.title));
-        }
-        if let Some(field) = self.title.currentEditor() {
-            field.setString(&NSString::from_str(title));
+        if self.editor.has_doc_title() {
+            self.editor.debug_set_title(title);
+        } else {
+            if let Some(window) = self.panel.window() {
+                window.makeFirstResponder(Some(&self.title));
+            }
+            if let Some(field) = self.title.currentEditor() {
+                field.setString(&NSString::from_str(title));
+            }
         }
         self.editor.debug_type(notes);
     }
@@ -522,6 +541,10 @@ impl Modal {
         let pad = PANEL_PAD;
         let iw = (w - 2.0 * pad).max(0.0);
         let ty = top + 12.0;
+        // The title is the document's first line in the native editor; the web
+        // one keeps it a field of its own above the notes.
+        let doc_title = self.editor.has_doc_title();
+        self.title.setHidden(doc_title);
         // Tags live in the notes' text only; the design's header is the title.
         self.tags.view.setHidden(true);
         self.stats.setHidden(true);
@@ -533,31 +556,30 @@ impl Modal {
         // placeholder's line).
         // While it is typed into, the text is the field editor's, not the cell's:
         // measure that on a copy of the cell.
-        let title_h: f64 = self.title.cell().map_or(28.0, |c| {
-            let typed = self.title.currentEditor().map(|e| e.string());
-            let measure: Retained<objc2_app_kit::NSCell> = match &typed {
-                Some(t) => {
-                    let copy: Retained<objc2_app_kit::NSCell> = unsafe { Retained::cast_unchecked(objc2_foundation::NSCopying::copy(&*c)) };
-                    copy.setStringValue(t);
-                    copy
-                }
-                None => c,
-            };
-            measure.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(iw, 10_000.0))).height
-        });
-        let title_h = title_h.max(28.0);
-        self.title.setFrameSize(NSSize::new(iw, title_h));
-        // As in Notion: the title is the page's first block, inside what scrolls,
-        // typed into in place. The field's cell keeps 2 pt: the text itself
-        // starts at the pad.
-        let in_page = self.editor.set_header(&self.title, pad - 2.0, title_h);
-        let header_h = if in_page { 0.0 } else { title_h + 12.0 };
-        self.rename.setHidden(in_page);
+        let title_h: f64 = if doc_title {
+            0.0
+        } else {
+            self.title.cell().map_or(28.0, |c| {
+                let typed = self.title.currentEditor().map(|e| e.string());
+                let measure: Retained<objc2_app_kit::NSCell> = match &typed {
+                    Some(t) => {
+                        let copy: Retained<objc2_app_kit::NSCell> = unsafe { Retained::cast_unchecked(objc2_foundation::NSCopying::copy(&*c)) };
+                        copy.setStringValue(t);
+                        copy
+                    }
+                    None => c,
+                };
+                measure.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(iw, 10_000.0))).height
+            })
+            .max(28.0)
+        };
+        let header_h = if doc_title { 0.0 } else { title_h + 12.0 };
+        self.rename.setHidden(doc_title);
         self.rename.setFrame(NSRect::new(
             NSPoint::new(0.0, top),
             NSSize::new(w, header_h),
         ));
-        if !in_page {
+        if !doc_title {
             self.title.setFrame(NSRect::new(
                 NSPoint::new(pad - 2.0, ty),
                 NSSize::new(iw, title_h),
@@ -590,7 +612,9 @@ impl Modal {
     /// Shows `snap` in the inspector (the pane itself opens in the window).
     pub fn open(&self, snap: &CardSnap, status: Status) {
         self.open.set(Some(snap.id));
-        *self.title_known.borrow_mut() = snap.title.clone();
+        self.title_known
+            .borrow_mut()
+            .insert(snap.id, snap.title.clone());
         let key = snap.id.to_string();
         self.keys.borrow_mut().insert(key.clone(), snap.id);
         self.notes_known
@@ -631,7 +655,7 @@ impl Modal {
         self.subs_known
             .borrow_mut()
             .insert(snap.id, checklist(&notes));
-        self.editor.set_markdown(&notes, &key);
+        self.editor.set_document(&snap.title, &notes, &key);
         self.update(snap, status);
         self.layout(self.top.get());
         if let Some(window) = self.panel.window() {
@@ -645,8 +669,8 @@ impl Modal {
         let Some(id) = self.open.get() else { return };
         let text = self.title.stringValue().to_string().trim().to_string();
         crate::eventlog::log(format!("commit_title on close: {text:?}"));
-        if !text.is_empty() && text != *self.title_known.borrow() {
-            *self.title_known.borrow_mut() = text.clone();
+        if !text.is_empty() && self.title_known.borrow().get(&id) != Some(&text) {
+            self.title_known.borrow_mut().insert(id, text.clone());
             (self.sink)(UiEvent::Rename(id, text));
         }
     }
@@ -690,18 +714,24 @@ impl Modal {
 
     /// Refreshes what the open task shows, without touching what is being typed.
     pub fn update(&self, snap: &CardSnap, status: Status) {
-        if self.title.currentEditor().is_none() && *self.title_known.borrow() != snap.title {
+        let title_changed =
+            self.title_known.borrow().get(&snap.id) != Some(&snap.title);
+        if self.title.currentEditor().is_none() && title_changed {
             self.title.setStringValue(&NSString::from_str(&snap.title));
             self.layout(self.top.get());
         }
-        *self.title_known.borrow_mut() = snap.title.clone();
-        // Notes changed elsewhere (undo): reload the editor.
-        if self.notes_known.borrow().get(&snap.id) != Some(&snap.notes) {
+        self.title_known
+            .borrow_mut()
+            .insert(snap.id, snap.title.clone());
+        // The document changed elsewhere (undo): reload the editor. The title
+        // is its first line, so a new title reloads it too.
+        if title_changed || self.notes_known.borrow().get(&snap.id) != Some(&snap.notes) {
             self.notes_known
                 .borrow_mut()
                 .insert(snap.id, snap.notes.clone());
             self.keys.borrow_mut().insert(snap.id.to_string(), snap.id);
-            self.editor.set_markdown(&snap.notes, &snap.id.to_string());
+            self.editor
+                .set_document(&snap.title, &snap.notes, &snap.id.to_string());
         }
         self.tags.set(&snap.tags);
         // The capsules of the #tags in the notes, in their colours.
