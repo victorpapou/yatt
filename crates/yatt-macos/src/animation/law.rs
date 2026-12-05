@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_stiffest_preset_stays_stable() {
-        let (s, peak) = run(&super::super::tuning::SIDEBAR, 0.2);
+        let (s, peak) = run(&super::super::tuning::SIDEBAR, 1.0);
         assert!((s.x - 1.0).abs() < 1e-3 && peak < 1.01);
     }
 
