@@ -121,10 +121,9 @@ fn symbol_button(
 impl TitleRow {
     pub fn new(mtm: MainThreadMarker, sink: &Sink, durations: &Rc<Durations>, retained: &mut Vec<Retained<AnyObject>>) -> Self {
         let view = FlippedView::new(mtm, NSRect::ZERO);
+        // No fill of its own: the board under it is the same #1E1E1E, and a
+        // square fill of its own would stick out past the board's edge.
         view.setWantsLayer(true);
-        if let Some(l) = view.layer() {
-            l.setBackgroundColor(Some(&srgb(0x1e, 1.0).CGColor()));
-        }
         let title = NSTextField::labelWithString(ns_string!("Мои задачи"), mtm);
         title.setFont(Some(&NSFont::systemFontOfSize_weight(34.0, unsafe { NSFontWeightBold })));
         title.setTextColor(Some(&srgb(0xed, 1.0)));
@@ -237,8 +236,12 @@ impl TitleRow {
             MenuBarTimer::Stopwatch { .. } => (true, false),
             MenuBarTimer::Pomodoro { .. } => (false, true),
         };
-        // One mode at a time: while one runs, the other's button is gone.
-        let modes = (!pomodoro_on, !stopwatch_on);
+        // Both buttons, as drawn, to pick a mode and start it; while one mode
+        // runs, the other's button is gone.
+        // ▶ is also the pause of whichever runs, so it always stays; 🍅 goes
+        // while the stopwatch runs.
+        let _ = pomodoro_on;
+        let modes = (true, !(stopwatch_on && t.running));
         self.stopwatch.set(!t.running && t.can_start_stopwatch);
         let (name, tip) = if t.running {
             ("pause.fill", "Пауза")

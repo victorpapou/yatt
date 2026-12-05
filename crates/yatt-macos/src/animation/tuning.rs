@@ -3,9 +3,9 @@
 
 use super::law::Spring;
 
-/// The sidebar (inspector) opening and shutting: Radian's lands in 25–30 ms,
-/// no bounce. Critical, ω0 ≈ 220 rad/s.
-pub const SIDEBAR: Spring = Spring::new(1.0, 48_400.0, 440.0);
+/// The sidebar (inspector) sliding open and shut: critical, no bounce,
+/// settled in about 0.3 s.
+pub const SIDEBAR: Spring = Spring::new(1.0, 438.0, 41.9);
 /// The header's title and clock trading places, and anything that slides in
 /// the header row: critical, settled in about a third of a second.
 pub const HEADER_SWAP: Spring = Spring::new(1.0, 322.0, 36.0);

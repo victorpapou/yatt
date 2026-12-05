@@ -215,6 +215,8 @@ struct Ui {
     inspector_ids: Vec<Retained<NSString>>,
     /// Set once the `Ui` exists, for the toolbar items' actions.
     _inspector_ui: Rc<RefCell<Option<std::rc::Weak<Ui>>>>,
+    /// The pane's width as it slides (on the motion engine).
+    pane_w: RefCell<Option<crate::animation::value::Animated>>,
     minimal: Cell<bool>,
     /// The window frame to go back to when leaving minimal mode.
     saved_frame: Cell<NSRect>,
@@ -1035,6 +1037,7 @@ impl MainWindow {
             inspector_ids,
             base_toolbar_len: Cell::new(0),
             _inspector_ui: inspector_ui.clone(),
+            pane_w: RefCell::new(None),
             minimal: Cell::new(false),
             saved_frame: Cell::new(NSRect::ZERO),
             last: RefCell::new(None),
@@ -2586,39 +2589,69 @@ impl Ui {
                     .insertItemWithItemIdentifier_atIndex(id, (present + k) as isize);
             }
         }
+        // The pane slides in from the right edge on the engine's spring; the
+        // window stays put and the board gives way frame by frame. Its content
+        // fades with the slide. While it moves, its least width is lifted so
+        // the split view lets it be narrow.
+        use crate::animation::{clock::{Clock, DisplayClock}, tuning, value::Animated};
         let item = self.inspector.clone();
-        let panel = self.modal.panel.clone();
-        // The pane's content fades with the slide: clear of it before it opens,
-        // gone by the time it has shut (a reopen mid-way fades on from there).
-        if show && panel.alphaValue() >= 0.999 {
-            panel.setAlphaValue(0.0);
+        let full = self.modal.panel.frame().size.width.max(INSPECTOR_W);
+        // While it slides it may be narrow and must not snap shut on its own.
+        if show {
+            item.setMinimumThickness(0.0);
+            crate::motion::quietly(|| item.setCollapsed(false));
         }
-        // As in Radian: the pane is there at once (its spring lands in a couple
-        // of frames), its content fading in on the engine's own clock. The
-        // toolbar's section changes in the same frame, so nothing in it jumps.
-        crate::motion::quietly(|| item.setCollapsed(!show));
-        // The board takes what is left in the same frame.
-        self._split_view.layoutSubtreeIfNeeded();
-        self.fit_root();
-        if !show && present > self.base_toolbar_len.get() {
-            while self.toolbar.items().len() > self.base_toolbar_len.get() {
-                self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
-            }
-        }
-        {
-            use crate::animation::{bind, clock::{Clock, DisplayClock}, tuning, value::Animated};
-            let clock: std::rc::Rc<dyn Clock> = std::rc::Rc::new(DisplayClock::of_window(&panel));
-            let fade = Animated::new(clock, tuning::FADE, panel.alphaValue(), {
-                let w = objc2::rc::Weak::from_retained(&panel);
-                move |a| {
-                    if let Some(p) = w.load() {
-                        p.setAlphaValue(a.clamp(0.0, 1.0));
+        item.setCanCollapse(false);
+        let anim = self.pane_w.borrow().clone();
+        let anim = match anim {
+            Some(a) => a,
+            None => {
+                let clock: std::rc::Rc<dyn Clock> = std::rc::Rc::new(DisplayClock::of_window(&self.window.contentView().unwrap()));
+                let weak = self._inspector_ui.borrow().clone();
+                let a = Animated::new(clock, tuning::SIDEBAR, 0.0, move |w| {
+                    let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) else { return };
+                    if ui.inspector.isCollapsed() {
+                        return;
                     }
+                    let split = &ui._split_view;
+                    let total = split.bounds().size.width;
+                    split.setPosition_ofDividerAtIndex(total - w.max(1.0) - split.dividerThickness(), 0);
+                    ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
+                    ui.fit_root();
+                });
+                *self.pane_w.borrow_mut() = Some(a.clone());
+                a
+            }
+        };
+        if show {
+            if anim.value() < 1.0 {
+                anim.set(0.0);
+            }
+            let item = item.clone();
+            anim.to(full, Some(Box::new(move || {
+                item.setMinimumThickness(INSPECTOR_W);
+                item.setCanCollapse(true);
+            })));
+        } else {
+            item.setMinimumThickness(0.0);
+            if anim.value() < 1.0 {
+                anim.set(full);
+            }
+            let weak = self._inspector_ui.borrow().clone();
+            anim.to(0.0, Some(Box::new(move || {
+                let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) else { return };
+                ui.inspector.setCanCollapse(true);
+                crate::motion::quietly(|| ui.inspector.setCollapsed(true));
+                ui.inspector.setMinimumThickness(INSPECTOR_W);
+                let base = ui.base_toolbar_len.get();
+                while ui.toolbar.items().len() > base {
+                    ui.toolbar.removeItemAtIndex(ui.toolbar.items().len() as isize - 1);
                 }
-            });
-            fade.to(if show { 1.0 } else { 0.0 }, None);
-            let _ = bind::alpha;
+                ui._split_view.layoutSubtreeIfNeeded();
+                ui.fit_root();
+            })));
         }
+        let _ = present;
     }
 
     /// While the strip glides, lays it out again every frame.

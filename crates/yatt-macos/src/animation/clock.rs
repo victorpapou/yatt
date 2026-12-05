@@ -26,6 +26,7 @@ struct Inner {
     ticks: Vec<Tick>,
     last: f64,
     link: Option<Retained<CADisplayLink>>,
+    timer: Option<Retained<objc2_foundation::NSTimer>>,
     _target: Option<Retained<ActionTarget>>,
 }
 
@@ -40,7 +41,7 @@ impl DisplayClock {
     pub fn new(host: &NSView) -> Self {
         Self {
             host: objc2::Message::retain(host),
-            inner: Rc::new(RefCell::new(Inner { ticks: Vec::new(), last: 0.0, link: None, _target: None })),
+            inner: Rc::new(RefCell::new(Inner { ticks: Vec::new(), last: 0.0, link: None, timer: None, _target: None })),
         }
     }
 
@@ -66,7 +67,27 @@ impl DisplayClock {
             link.setPaused(false);
             return;
         }
+        if inner.timer.is_some() {
+            return;
+        }
         let Some(mtm) = MainThreadMarker::new() else { return };
+        // Not on screen yet: a display link would never fire; a timer at the
+        // display's rate stands in until the next motion.
+        if self.host.window().is_none() || std::env::var_os("YATT_SHOT").is_some() {
+            let strong = self.inner.clone();
+            let block = block2::RcBlock::new(move |t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                frame(&strong);
+                let mut i = strong.borrow_mut();
+                if i.ticks.is_empty() {
+                    unsafe { t.as_ref().invalidate() };
+                    i.timer = None;
+                }
+            });
+            let timer = unsafe { objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(1.0 / 120.0, true, &block) };
+            unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+            inner.timer = Some(timer);
+            return;
+        }
         // The link holds the clock: it lives as long as its host's window,
         // paused whenever nothing moves.
         let strong = self.inner.clone();
@@ -79,6 +100,24 @@ impl DisplayClock {
         }
         inner.link = Some(link);
         inner._target = Some(target);
+        drop(inner);
+        // A link that does not fire (the window off every screen) must not
+        // freeze what moves: if no frame came, finish on a timer.
+        let weak = Rc::downgrade(&self.inner);
+        let check = block2::RcBlock::new(move |_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+            let Some(inner) = weak.upgrade() else { return };
+            let stuck = { let i = inner.borrow(); !i.ticks.is_empty() && i.last == 0.0 };
+            if stuck {
+                for _ in 0..240 {
+                    frame(&inner);
+                    if inner.borrow().ticks.is_empty() {
+                        break;
+                    }
+                    inner.borrow_mut().last -= 1.0 / 60.0;
+                }
+            }
+        });
+        let _ = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.15, false, &check) };
     }
 }
 
