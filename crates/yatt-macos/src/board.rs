@@ -129,6 +129,7 @@ struct Column {
 /// A group's title strip: the full width of its column, a row of its own. Bare at
 /// rest; a blurred band with a hairline under it while it holds under the toolbar.
 struct Head {
+    backing: Retained<FlippedView>,
     strip: Retained<FlippedView>,
     material: Retained<NSView>,
     line: Retained<FillView>,
@@ -648,6 +649,14 @@ impl Board {
     /// A title strip (blur band, hairline, grey semibold label), hidden.
     fn new_head(&self, doc: &FlippedView) -> Head {
         let strip = FlippedView::new(self.mtm, NSRect::ZERO);
+        strip.setWantsLayer(true);
+        let backing = FlippedView::new(self.mtm, NSRect::ZERO);
+        backing.setWantsLayer(true);
+        if let Some(l) = backing.layer() {
+            l.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0).CGColor()));
+        }
+        backing.setHidden(true);
+        strip.addSubview(&backing);
         // Finder's header band: the titlebar-toned blur material, square-edged.
         let blur = objc2_app_kit::NSVisualEffectView::new(self.mtm);
         blur.setMaterial(objc2_app_kit::NSVisualEffectMaterial::HeaderView);
@@ -675,7 +684,7 @@ impl Board {
         strip.addSubview(&label);
         strip.setHidden(true);
         doc.addSubview(&strip);
-        Head { strip, material, line, label, icon }
+        Head { strip, backing, material, line, label, icon }
     }
 
     /// Puts a column's titles in one row of headers: its own name first, then
@@ -721,14 +730,20 @@ impl Board {
             };
             h.label
                 .setStringValue(&objc2_foundation::NSString::from_str(title));
-            let mut y = natural.max(seen_top);
-            if let Some((next, _)) = items.get(k + 1) {
-                y = y.min(next - HEAD_H);
-            }
-            let y = y.max(*natural);
+            // The column's own title holds at the top whatever the list does,
+            // rubber-banding included; group titles stick under it.
+            let y = if k == 0 && is_list {
+                seen_top
+            } else {
+                let mut y = natural.max(seen_top + HEAD_H);
+                if let Some((next, _)) = items.get(k + 1) {
+                    y = y.min(next - HEAD_H);
+                }
+                y.max(*natural)
+            };
             // The blurred band and its hairline only while it holds over cards
             // going under it.
-            let want = if y > natural + 0.5 { 1.0 } else { 0.0 };
+            let want = if k == 0 && is_list { 0.0 } else if y > natural + 0.5 { 1.0 } else { 0.0 };
             // The column's own header always keeps its hairline (the design's grid).
             if k == 0 && is_list {
                 h.line.setAlphaValue(1.0);
@@ -746,6 +761,16 @@ impl Board {
                 .setFrame(NSRect::new(NSPoint::new(0.0, y), NSSize::new(width, HEAD_H)));
             h.material
                 .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, HEAD_H)));
+            // Under the column's title and above it, up to the window's top, the
+            // board's own colour: the cards go behind it.
+            if k == 0 && is_list {
+                if let Some(l) = h.strip.layer() {
+                    l.setMasksToBounds(false);
+                }
+                let top = col.scroll.contentInsets().top;
+                h.backing.setFrame(NSRect::new(NSPoint::new(0.0, -top), NSSize::new(width - 1.0, top + HEAD_H - px_hair())));
+                h.backing.setHidden(false);
+            }
             // Finder's section rule: 1 pt.
             // As drawn: the header box's 0.67 pt hairline of 5% white.
             let px = 0.67;
@@ -1265,22 +1290,14 @@ impl Board {
         } = card_face(mtm, snap.id, &snap.title, hue);
         content.setAutoresizingMask(fill_mask);
         // The checkbox over the glyph's place, shown while the pointer is on the card.
+        // The checkbox is the icon's own tile (same 24 pt shape), only what is in
+        // it changes.
         let check = FlippedView::new(
             mtm,
-            NSRect::new(NSPoint::new(TEXT_X, 14.0), NSSize::new(22.0, 22.0)),
+            NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(24.0, 24.0)),
         );
         check.setWantsLayer(true);
-        let check_box = crate::notes::make_box();
-        check_box.root.setFrame(NSRect::new(NSPoint::new(3.0, 3.0), NSSize::new(16.0, 16.0)));
-        // As big as the glyph it replaces (about 20 pt), about the same centre.
-        check_box.root.setAffineTransform(objc2_core_foundation::CGAffineTransform {
-            a: 1.25,
-            b: 0.0,
-            c: 0.0,
-            d: 1.25,
-            tx: 0.0,
-            ty: 0.0,
-        });
+        let check_box = crate::notes::make_tile_box();
         check_box
             .ring
             .setStrokeColor(Some(&style::text(hue).colorWithAlphaComponent(0.7).CGColor()));
@@ -2092,7 +2109,8 @@ impl Board {
         }
         let (ox, oy) = self.offset(c.space);
         let local = NSPoint::new(at.x - ox - c.body.x, at.y - oy - c.body.y);
-        (local.x >= TEXT_X - 6.0 && local.x <= TEXT_X + 28.0 && local.y >= 8.0 && local.y <= 42.0)
+        let iy = c.icon.frame().origin.y + 4.0;
+        (local.x >= 8.0 && local.x <= 44.0 && local.y >= iy - 6.0 && local.y <= iy + 30.0)
             .then_some(id)
     }
 
@@ -2580,9 +2598,17 @@ impl Card {
                 .ring
                 .setStrokeColor(Some(&style::text(self.hue).colorWithAlphaComponent(0.7).CGColor()));
         });
-        let (icon, check) = (self.icon.clone(), self.check.clone());
+        self.face.set_hover(on);
+        if let Some(layer) = self.icon.layer() {
+            layer.setBackgroundColor(Some(&style::card_color(on).CGColor()));
+        }
+        // The tile stays; only the glyph in it gives way to the checkbox.
+        let glyph = self.icon.subviews().firstObject().and_then(|t| t.subviews().firstObject());
+        let check = self.check.clone();
         animate(true, 0.15, move || {
-            icon.animator().setAlphaValue(if on { 0.0 } else { 1.0 });
+            if let Some(g) = &glyph {
+                g.animator().setAlphaValue(if on { 0.0 } else { 0.6 });
+            }
             check.animator().setAlphaValue(if on { 1.0 } else { 0.0 });
         });
     }
@@ -2991,18 +3017,17 @@ pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retai
     let back = FlippedView::new(mtm, NSRect::new(NSPoint::new(10.0, 10.0), NSSize::new(32.0, 32.0)));
     back.setWantsLayer(true);
     if let Some(layer) = back.layer() {
-        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0).CGColor()));
+        layer.setBackgroundColor(Some(&style::card_color(false).CGColor()));
         style::round(&layer, 10.0);
     }
     let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(4.0, 4.0), NSSize::new(24.0, 24.0)));
     tile.setWantsLayer(true);
     if let Some(layer) = tile.layer() {
-        // 10% white over the card, solid, so it also reads on a cover.
-        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(0.206, 1.0).CGColor()));
+        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.1).CGColor()));
         style::round(&layer, 6.0);
     }
     let g = style::glyph_view(mtm, glyph, hue);
-    g.setFrame(NSRect::new(NSPoint::new(6.0, 6.0), NSSize::new(12.0, 12.0)));
+    g.setFrame(NSRect::new(NSPoint::new(5.0, 5.0), NSSize::new(14.0, 14.0)));
     g.setAlphaValue(0.6);
     tile.addSubview(&g);
     back.addSubview(&tile);
@@ -3132,7 +3157,7 @@ fn set_cover(view: &NSView, path: Option<&std::path::Path>) {
 fn place_face(icon: &NSView, check: &NSView, title: &NSTextField, covered: bool, h: f64) {
     let (iy, ty) = if covered { (46.0, 78.0) } else { (14.0, 46.0) };
     icon.setFrameOrigin(NSPoint::new(10.0, iy - 4.0));
-    check.setFrameOrigin(NSPoint::new(TEXT_X, iy));
+    check.setFrameOrigin(NSPoint::new(14.0, iy));
     // The label's cell keeps 2 pt each side: the text itself starts at TEXT_X.
     title.setFrame(NSRect::new(
         NSPoint::new(TEXT_X - 2.0, ty),
@@ -3442,4 +3467,9 @@ impl CardPreview {
         let old = self.content.replace(new.clone());
         self.view.replaceSubview_with(&old, &new);
     }
+}
+
+/// The header's bottom hairline stays clear of its backing.
+fn px_hair() -> f64 {
+    0.67
 }

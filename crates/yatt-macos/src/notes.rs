@@ -1212,6 +1212,30 @@ fn place_boxes(st: &Rc<State>) {
     }
 }
 
+/// The checkbox of a card: the icon's 24 pt tile (corners 6) with a ring, or
+/// filled with a tick the size of the icon's glyph.
+pub(crate) fn make_tile_box() -> BoxLayer {
+    let b = make_box();
+    let size = NSRect::new(NSPoint::ZERO, NSSize::new(24.0, 24.0));
+    b.root.setFrame(size);
+    for l in [&*b.fill, &**b.ring, &**b.tick] {
+        l.setFrame(size);
+    }
+    b.fill.setCornerRadius(6.0);
+    let ring = CGMutablePath::new();
+    let path = CGMutablePath::new();
+    unsafe {
+        CGMutablePath::add_rounded_rect(Some(&ring), std::ptr::null(), NSRect::new(NSPoint::new(0.75, 0.75), NSSize::new(22.5, 22.5)), 5.25, 5.25);
+        CGMutablePath::move_to_point(Some(&path), std::ptr::null(), 6.5, 12.4);
+        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 10.3, 16.2);
+        CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 17.5, 8.2);
+    }
+    b.ring.setPath(Some(&ring));
+    b.tick.setPath(Some(&path));
+    b.tick.setLineWidth(2.6);
+    b
+}
+
 pub(crate) fn make_box() -> BoxLayer {
     let root = CALayer::new();
     root.setBounds(NSRect::new(NSPoint::ZERO, NSSize::new(BOX, BOX)));

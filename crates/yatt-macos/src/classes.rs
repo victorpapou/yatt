@@ -443,6 +443,8 @@ pub struct FillIvars {
     /// A card's corners shrink with the card: its radius is CARD_RADIUS × this.
     pub corner_scale: Cell<f64>,
     pub on_click: RefCell<Option<Box<dyn Fn()>>>,
+    /// A card under the pointer: 5% more white.
+    pub hover: Cell<bool>,
 }
 
 define_class!(
@@ -468,9 +470,7 @@ define_class!(
             let Some(layer) = self.layer() else { return };
             let fill = self.ivars().fill.get();
             let color = match fill {
-                // Over the system glass the colour is the glass's own tint.
-                Fill::Card { .. } if crate::style::real_glass() => NSColor::clearColor(),
-                Fill::Card { hue, .. } => crate::style::fill(hue),
+                Fill::Card { .. } => crate::style::card_color(self.ivars().hover.get()),
                 Fill::Chip(i) => crate::style::column_color(i).colorWithAlphaComponent(0.14),
                 Fill::Separator => NSColor::colorWithWhite_alpha(1.0, 0.05),
                 Fill::Tint(i) => crate::style::column_color(i).colorWithAlphaComponent(0.045),
@@ -533,6 +533,13 @@ impl FillView {
         self.setNeedsDisplay(true);
     }
 
+    pub fn set_hover(&self, on: bool) {
+        if self.ivars().hover.replace(on) != on {
+            crate::motion::soften(self);
+            self.setNeedsDisplay(true);
+        }
+    }
+
     pub fn set_fill(&self, fill: Fill) {
         if self.ivars().fill.replace(fill) != fill {
             // Selection rings, tints and fills ease over instead of jumping.
@@ -546,6 +553,7 @@ impl FillView {
             fill: Cell::new(fill),
             corner_scale: Cell::new(1.0),
             on_click: RefCell::new(None),
+            hover: Cell::new(false),
         });
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         view.setWantsLayer(true);

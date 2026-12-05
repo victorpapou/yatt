@@ -338,6 +338,12 @@ fn rgb((r, g, b): Rgb, alpha: f64) -> Retained<NSColor> {
 
 /// The card's tint: translucent, so the cards and board behind it show through
 /// the blur.
+/// A card's background: 5% white over the board (#1E1E1E), 10% under the pointer.
+pub fn card_color(hover: bool) -> Retained<NSColor> {
+    let v = if hover { 0x34 } else { 0x29 } as f64 / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0)
+}
+
 pub fn fill(_hue: usize) -> Retained<NSColor> {
     // The redesign: every card is the same flat dark tile (#1E1E1E).
     if true {

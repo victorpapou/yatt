@@ -478,7 +478,7 @@ impl MainWindow {
         // The inspector's own section of the toolbar (right of the inspector's
         // tracking separator): palette, trash, close. Hidden while it is shut.
         let inspector_items: Vec<Retained<NSToolbarItem>> = [
-            ("yatt.look", "rectangle.on.rectangle.dashed", "Цвет, иконка, статус"),
+            ("yatt.look", "rectangle.on.rectangle.dashed", "Открыть в отдельном окне"),
             ("yatt.trash", "trash", "Удалить (⌘Z вернёт)"),
             ("yatt.closeTask", "xmark", "Закрыть (esc)"),
         ]
@@ -496,7 +496,13 @@ impl MainWindow {
             let target = ActionTarget::new(mtm, move || {
                 if let Some(ui) = weak.borrow().as_ref().and_then(|w| w.upgrade()) {
                     match i {
-                        0 => ui.modal.toggle_picker(),
+                        // The task goes to a window of its own; the pane shuts.
+                        0 => {
+                            if ui.modal.open_task().is_some() {
+                                ui.force_window.set(true);
+                                ui.present(true);
+                            }
+                        }
                         1 => ui.modal.delete_open(),
                         _ => ui.modal.close_open(),
                     }
@@ -520,6 +526,8 @@ impl MainWindow {
             item.setLabel(ns_string!("Профиль"));
             item.setToolTip(Some(ns_string!("Группировка карточек")));
             item.setImage(avatar().or_else(|| symbol("person.crop.circle.fill", "Профиль")).as_deref());
+            // No capsule of the toolbar's: the picture is its own glass disc.
+            item.setBordered(false);
             item.setShowsIndicator(false);
             let menu = objc2_app_kit::NSMenu::new(mtm);
             let saved = load_grouping();
@@ -3290,19 +3298,32 @@ impl Column {
 
 // ---- helpers ----
 
-/// The user's picture from `avatar.png` beside the database, as a 32 pt circle.
+/// The user's picture from `avatar.png` beside the database, as a 36 pt glass
+/// disc: a light rim, brighter at the top, around the round picture.
 fn avatar() -> Option<Retained<NSImage>> {
     let home = std::env::var_os("HOME")?;
     let path = std::path::Path::new(&home).join("Library/Application Support/yatt/avatar.png");
     let source = NSImage::initWithContentsOfFile(<NSImage as objc2::AnyThread>::alloc(), &NSString::from_str(path.to_str()?))?;
-    let size = NSSize::new(32.0, 32.0);
+    let size = NSSize::new(36.0, 36.0);
     let block = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
-        objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).addClip();
-        source.drawInRect(rect);
-        // As drawn: the picture at 90% over the dark button, which takes its white
-        // to 235.
-        NSColor::colorWithWhite_alpha(0.0, 0.08).setFill();
-        objc2_app_kit::NSBezierPath::bezierPathWithOvalInRect(rect).fill();
+        use objc2_app_kit::{NSBezierPath, NSGradient, NSGraphicsContext};
+        let inset = |d: f64| NSRect::new(NSPoint::new(d, d), NSSize::new(rect.size.width - 2.0 * d, rect.size.height - 2.0 * d));
+        // The glass ring.
+        let ring = NSBezierPath::bezierPathWithOvalInRect(rect);
+        let top = NSColor::colorWithWhite_alpha(1.0, 0.75);
+        let bottom = NSColor::colorWithWhite_alpha(1.0, 0.25);
+        if let Some(g) = NSGradient::initWithStartingColor_endingColor(<NSGradient as objc2::AnyThread>::alloc(), &top, &bottom) {
+            g.drawInBezierPath_angle(&ring, -90.0);
+        }
+        NSGraphicsContext::saveGraphicsState_class();
+        NSBezierPath::bezierPathWithOvalInRect(inset(2.0)).addClip();
+        source.drawInRect(inset(2.0));
+        NSGraphicsContext::restoreGraphicsState_class();
+        // A soft inner rim over the picture's edge.
+        NSColor::colorWithWhite_alpha(1.0, 0.35).setStroke();
+        let rim = NSBezierPath::bezierPathWithOvalInRect(inset(2.5));
+        rim.setLineWidth(1.0);
+        rim.stroke();
         objc2::runtime::Bool::YES
     });
     let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &block);
