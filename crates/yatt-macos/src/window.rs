@@ -2728,6 +2728,30 @@ impl Ui {
         if self.inspector.isCollapsed() != show {
             return;
         }
+        // Development aid: `YATT_REC_MARK` shows which way the pane last
+        // went in a 6 pt square at the window's bottom left corner (red
+        // opening, blue shutting), to sort frames filmed from outside.
+        if std::env::var_os("YATT_REC_MARK").is_some() {
+            if let Some(content) = self.window.contentView() {
+                thread_local! { static MARK: std::cell::RefCell<Option<Retained<NSView>>> = const { std::cell::RefCell::new(None) }; }
+                MARK.with(|m| {
+                    let mut m = m.borrow_mut();
+                    let v = m.get_or_insert_with(|| {
+                        let v = NSView::new(self.mtm);
+                        v.setWantsLayer(true);
+                        v.setFrame(NSRect::new(NSPoint::new(40.0, 0.0), NSSize::new(6.0, 6.0)));
+                        content.addSubview(&v);
+                        v
+                    });
+                    let c = if show { NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.0, 0.0, 1.0) } else { NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 1.0, 1.0) };
+                    if let Some(l) = v.layer() { l.setBackgroundColor(Some(&c.CGColor())); }
+                    let f = v.frame();
+                    v.removeFromSuperview();
+                    content.addSubview(v);
+                    v.setFrame(f);
+                });
+            }
+        }
         // The window keeps its width both ways: the board gives the pane its
         // room and takes it back. Only how wide the window may be grows by
         // the pane while it is open.
@@ -2796,7 +2820,7 @@ impl Ui {
                     ui.fit_root();
                     if std::env::var_os("YATT_FRAMES").is_some() {
                         let t1 = unsafe { objc2_quartz_core::CACurrentMediaTime() };
-                        eprintln!("frame t={t0:.4} w={w:.1} cost={:.1}ms strip={:.1} vw={:.1}", (t1 - t0) * 1000.0, ui.strip_shown.get(), ui.hscroll.bounds().size.width);
+                        eprintln!("frame dir={} t={t0:.4} w={w:.1} cost={:.1}ms strip={:.1} vw={:.1}", if ui.pane_closing.get() { "close" } else { "open" }, (t1 - t0) * 1000.0, ui.strip_shown.get(), ui.hscroll.bounds().size.width);
                     }
                 });
                 *self.pane_w.borrow_mut() = Some(a.clone());

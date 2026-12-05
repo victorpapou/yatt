@@ -228,6 +228,32 @@ pub fn run() -> anyhow::Result<()> {
             })
             .detach();
         }
+        // Development aid: `YATT_LIVE_CYCLE=ms` opens the first card and
+        // shuts it again every `ms` milliseconds in a live window (to film
+        // the pane's slide, with `YATT_SLOW` for slow motion).
+        if let Some(ms) = std::env::var("YATT_LIVE_CYCLE").ok().and_then(|v| v.parse::<u64>().ok()) {
+            let (window, sink, ws) = (window.clone(), sink.clone(), workspace.clone());
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(std::time::Duration::from_millis(3000)).await;
+                let id = ws.read_with(cx, |ws, _| {
+                    ws.snapshot().columns.iter().find_map(|c| c.cards.first().map(|c| c.id))
+                });
+                let mut open = true;
+                loop {
+                    if open {
+                        if let Ok(Some(id)) = id {
+                            sink(yatt_macos::UiEvent::OpenTask(id));
+                        }
+                    } else {
+                        window.debug_close_task();
+                    }
+                    eprintln!("live cycle {} {:.3}", if open { "open" } else { "close" }, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0));
+                    open = !open;
+                    cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+                }
+            })
+            .detach();
+        }
         // Development aid: `YATT_SHOT=<file.png>` saves the real window (the real
         // database, or the one in `YATT_DB`) after a moment and quits.
         if let Ok(path) = std::env::var("YATT_SHOT") {
