@@ -717,6 +717,25 @@ impl MainWindow {
         // corners the window shows the design's tint, #0C0C0C at 85%.
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0.85)));
+        // Round the board's corners the window is the same inspector material as
+        // the pane, never a dark hole.
+        {
+            let sv = split_vc.view();
+            if let Some(split) = sv.downcast_ref::<objc2_app_kit::NSSplitView>() {
+                split.setArrangesAllSubviews(false);
+            }
+            let under = objc2_app_kit::NSVisualEffectView::new(mtm);
+            under.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
+            under.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
+            under.setState(objc2_app_kit::NSVisualEffectState::Active);
+            under.setFrame(sv.bounds());
+            under.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            sv.addSubview_positioned_relativeTo(&under, objc2_app_kit::NSWindowOrderingMode::Below, None);
+        }
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
         hscroll.setWantsLayer(true);
         hscroll.setDrawsBackground(true);
         hscroll.setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0));
