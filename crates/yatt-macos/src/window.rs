@@ -1673,6 +1673,32 @@ impl Ui {
                 }
             }
         }));
+        // Dragging the pane's edge (even shut, by the system's own collapse)
+        // moves the board, its capsule and the toolbar together: one layout
+        // per change of the split, and a pane dragged shut is a closed task.
+        {
+            let weak = weak.clone();
+            let block = RcBlock::new(move |_n: NonNull<objc2_foundation::NSNotification>| {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.fit_root();
+                if ui.inspector.isCollapsed()
+                    && !ui.pane_closing.get()
+                    && !ui.in_window.get()
+                    && ui.modal.open_task().is_some()
+                {
+                    ui.modal.close_open();
+                }
+            });
+            let token = unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(objc2_app_kit::NSSplitViewDidResizeSubviewsNotification),
+                    Some(&this._split_view),
+                    None,
+                    &block,
+                )
+            };
+            std::mem::forget(token);
+        }
         this.base_toolbar_len.set(this.toolbar.items().len());
         this.fit_root();
         this.set_new_color(this.new_color.get());
@@ -2662,9 +2688,9 @@ impl Ui {
         if self.inspector.isCollapsed() {
             return;
         }
-        self.pane_closing.set(false);
         self.inspector.setCanCollapse(true);
         crate::motion::quietly(|| self.inspector.setCollapsed(true));
+        self.pane_closing.set(false);
         self.inspector.setMinimumThickness(INSPECTOR_W);
         let base = self.base_toolbar_len.get();
         while self.toolbar.items().len() > base {
