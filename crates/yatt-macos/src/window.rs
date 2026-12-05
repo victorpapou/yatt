@@ -755,8 +755,6 @@ impl MainWindow {
             if let Some(l) = under.layer() {
                 crate::style::round(&l, 16.0);
                 l.setMasksToBounds(true);
-                l.setBorderWidth(1.0);
-                l.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.2).CGColor()));
                 crate::style::round(&board_rim, 16.0 + HAIR);
                 board_rim.setBorderWidth(HAIR);
                 board_rim.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
@@ -776,6 +774,24 @@ impl MainWindow {
             layer.setMasksToBounds(true);
             // The rim is outside the board, on the window's material (`board_rim`).
             layer.setBorderWidth(0.0);
+        }
+        // The window's rim lies over everything, the board included, as the
+        // design's frame border does: 1 pt of 20% white inside a 16 pt edge.
+        {
+            let sv = split_vc.view();
+            let rim = PassView::new(mtm);
+            rim.setFrame(sv.bounds());
+            rim.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            rim.setWantsLayer(true);
+            if let Some(l) = rim.layer() {
+                crate::style::round(&l, 16.0);
+                l.setBorderWidth(1.0);
+                l.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.2).CGColor()));
+            }
+            sv.addSubview_positioned_relativeTo(&rim, objc2_app_kit::NSWindowOrderingMode::Above, None);
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
