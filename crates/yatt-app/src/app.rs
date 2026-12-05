@@ -253,6 +253,37 @@ pub fn run() -> anyhow::Result<()> {
                     );
                     eprintln!("shot: main: {}", window.capture_png(&format!("{path}.main.png")));
                 }
+                // `YATT_SHOT_CYCLE=n`: closes and opens the task n times,
+                // saving the window every 25 ms and logging the toolbar.
+                if let Some(n) = std::env::var("YATT_SHOT_CYCLE").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    let id = ws.read_with(cx, |ws, _| {
+                        ws.snapshot().columns.iter().find_map(|c| c.cards.first().map(|c| c.id))
+                    });
+                    let mut f = 0;
+                    for c in 0..n {
+                        for open in [false, true] {
+                            if open {
+                                if let Ok(Some(id)) = id {
+                                    sink(yatt_macos::UiEvent::OpenTask(id));
+                                }
+                            } else {
+                                window.debug_close_task();
+                            }
+                            for _ in 0..40 {
+                                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                                window.capture_png(&format!("{path}.f{f:04}.png"));
+                                eprintln!("cycle {c} {} f{f:04}: {}", if open { "open" } else { "close" }, window.debug_toolbar());
+                                f += 1;
+                            }
+                        }
+                    }
+                }
+                if let Some(n) = std::env::var("YATT_SHOT_DRAG").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    window.debug_drag(&path, n);
+                    cx.background_executor().timer(std::time::Duration::from_millis(3500)).await;
+                    eprintln!("drag after: {}", window.debug_toolbar());
+                    window.capture_png(&format!("{path}.after.png"));
+                }
                 if std::env::var_os("YATT_SHOT_SETTINGS").is_some() {
                     window.show_settings();
                     cx.background_executor()

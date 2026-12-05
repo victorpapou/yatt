@@ -1267,6 +1267,75 @@ impl MainWindow {
     }
 
     /// Development aid: sets the window's frame to `w` × `h` points.
+    /// Development aid: drags the pane's edge to the window's right edge
+    /// and back (synthetic mouse events), the button held throughout, saving
+    /// the window and logging the toolbar at each step; lets go at the end.
+    pub fn debug_drag(&self, path: &str, hold_shut: usize) {
+        use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+        let split = &self.ui._split_view;
+        let subs = split.subviews();
+        let edge = subs.objectAtIndex(0).frame().size.width + split.dividerThickness() / 2.0;
+        let p0 = split.convertPoint_toView(NSPoint::new(edge, 300.0), None);
+        let wn = self.ui.window.windowNumber();
+        let ww = self.ui.window.frame().size.width;
+        let ev = move |t: NSEventType, x: f64| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                t, NSPoint::new(x, p0.y), NSEventModifierFlags::empty(), unsafe { objc2_quartz_core::CACurrentMediaTime() }, wn, None, 0, 1, 1.0,
+            ).unwrap()
+        };
+        // Out to the edge in 20 steps, held shut a while, back in 20 steps.
+        let mut xs: Vec<f64> = (1..=20).map(|k| p0.x + (ww - 2.0 - p0.x) * k as f64 / 20.0).collect();
+        xs.extend(std::iter::repeat_n(ww - 2.0, hold_shut));
+        xs.extend((1..=20).map(|k| (ww - 2.0) + (p0.x - (ww - 2.0)) * k as f64 / 20.0));
+        let step = std::rc::Rc::new(Cell::new(0usize));
+        let ui = self.ui.clone();
+        let path = path.to_string();
+        DEBUG_HELD.with(|h| h.set(true));
+        let block = RcBlock::new(move |t: NonNull<objc2_foundation::NSTimer>| {
+            let k = step.get();
+            step.set(k + 1);
+            let app = NSApplication::sharedApplication(ui.mtm);
+            let mw = MainWindow { ui: ui.clone() };
+            mw.capture_png(&format!("{path}.d{k:04}.png"));
+            eprintln!("drag d{k:04} x={:.0}: {}", xs.get(k).copied().unwrap_or(-1.0), mw.debug_toolbar());
+            std::mem::forget(mw);
+            if k < xs.len() {
+                app.postEvent_atStart(&ev(NSEventType::LeftMouseDragged, xs[k]), false);
+            } else {
+                DEBUG_HELD.with(|h| h.set(false));
+                app.postEvent_atStart(&ev(NSEventType::LeftMouseUp, xs[xs.len() - 1]), false);
+                unsafe { t.as_ref().invalidate() };
+            }
+        });
+        let timer = unsafe { objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(0.03, true, &block) };
+        unsafe { objc2_foundation::NSRunLoop::mainRunLoop().addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes) };
+        let down = ev(NSEventType::LeftMouseDown, p0.x);
+        eprintln!("drag down at {:?} edge {edge}", p0);
+        self.ui.window.sendEvent(&down);
+    }
+
+    /// Development aid: closes the open task (as its close button does).
+    pub fn debug_close_task(&self) {
+        self.ui.modal.close_open();
+    }
+
+    /// Development aid: the toolbar's items (identifier, hidden) and the
+    /// pane's width and collapsed state.
+    pub fn debug_toolbar(&self) -> String {
+        let items = self.ui.toolbar.items();
+        let mut out = format!(
+            "collapsed={} pane={:.1} base={} |",
+            self.ui.inspector.isCollapsed(),
+            self.ui.pane_host.frame().size.width,
+            self.ui.base_toolbar_len.get()
+        );
+        for k in 0..items.len() {
+            let it = items.objectAtIndex(k);
+            out.push_str(&format!(" {}{}", it.itemIdentifier(), if it.isHidden() { "(h)" } else { "" }));
+        }
+        out
+    }
+
     pub fn demo_set_size(&self, w: f64, h: f64) {
         let mut f = self.ui.window.frame();
         f.size = NSSize::new(w, h);
@@ -2628,8 +2697,12 @@ impl Ui {
         // The window keeps its width both ways: the board gives the pane its
         // room and takes it back. Only how wide the window may be grows by
         // the pane while it is open.
-        let max_w = BOARD_MAX_W + if show { INSPECTOR_W } else { 0.0 };
-        self.window.setMaxSize(NSSize::new(max_w, f64::MAX));
+        // Shutting, the cap comes down only once the pane is gone (and never
+        // below the window as it is): a lower cap mid-slide holds the board
+        // back and leaves a strip of empty pane at the edge.
+        if show {
+            self.window.setMaxSize(NSSize::new(BOARD_MAX_W + INSPECTOR_W, f64::MAX));
+        }
         // The inspector's own section of the toolbar exists only while it is open:
         // shut, there is no gap at the right edge and no bar over empty space.
         let present = self.toolbar.items().len();
@@ -2665,13 +2738,17 @@ impl Ui {
                     }
                     // Shut for good the moment it is all but gone, whatever
                     // became of the spring's own landing.
-                    if ui.pane_closing.get() && w < 1.5 {
+                    // The split view will not take the pane under 10 pt (the
+                    // toolbar's inspector section keeps that much): it shuts
+                    // from there, in stride with the slide, not after a stall.
+                    if ui.pane_closing.get() && w < 12.0 {
                         ui.finish_closing_pane();
                         return;
                     }
                     let split = &ui._split_view;
                     let total = split.bounds().size.width;
-                    split.setPosition_ofDividerAtIndex(total - w.max(1.0) - split.dividerThickness(), 0);
+                    let pos = total - w.max(1.0) - split.dividerThickness();
+                    split.setPosition_ofDividerAtIndex(pos, 0);
                     ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
                     ui._split_view.layoutSubtreeIfNeeded();
                     ui.fit_root();
@@ -2725,7 +2802,7 @@ impl Ui {
                 unsafe { t.as_ref().invalidate() };
                 return;
             };
-            if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 {
+            if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 || DEBUG_HELD.with(|h| h.get()) {
                 return;
             }
             unsafe { t.as_ref().invalidate() };
@@ -2748,6 +2825,8 @@ impl Ui {
         self.pane_closing.set(false);
         self.inspector.setMinimumThickness(INSPECTOR_W);
         self.pane_full.set(0.0);
+        let now_w = self.window.frame().size.width;
+        self.window.setMaxSize(NSSize::new(BOARD_MAX_W.max(now_w), f64::MAX));
         let base = self.base_toolbar_len.get();
         while self.toolbar.items().len() > base {
             self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
@@ -2776,25 +2855,37 @@ impl Ui {
 
     /// The board is what is left of the split view left of the inspector.
     fn fit_root(&self) {
-        // Shut, the pane's own section of the toolbar never stays behind,
-        // whatever shut it.
-        // Not while the pane's edge is held: the toolbar would jump mid-drag.
-        // Shut (even while the edge is still held), the pane's buttons are
-        // hidden at once: they belong to the pane, never to the header.
+        // The pane's own section of the toolbar exists exactly while the pane
+        // does: shut (even while its edge is still held), it goes at once, so
+        // the board's buttons reach the window's edge with the board; dragged
+        // open again, it comes back.
+        let base = self.base_toolbar_len.get();
+        if base > 0 {
+            let present = self.toolbar.items().len();
+            if self.inspector.isCollapsed() {
+                while self.toolbar.items().len() > base {
+                    self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
+                }
+            } else if present == base && !self.in_window.get() {
+                for (k, id) in self.inspector_ids.iter().enumerate() {
+                    self.toolbar.insertItemWithItemIdentifier_atIndex(id, (base + k) as isize);
+                }
+            }
+        }
         {
-            let shut = self.inspector.isCollapsed();
+            // Its buttons hide while the pane slides shut, or is still too
+            // narrow for them: they would spill into the board's part of the
+            // bar as an overflow chevron. The tracking separator stays, so
+            // the board's buttons follow the pane's edge.
+            let shut = self.inspector.isCollapsed()
+                || self.pane_closing.get()
+                || self.pane_host.frame().size.width < 140.0;
             let items = self.toolbar.items();
-            for k in self.base_toolbar_len.get()..items.len() {
+            for k in (base + 1)..items.len() {
                 let it = items.objectAtIndex(k);
                 if it.isHidden() != shut {
                     it.setHidden(shut);
                 }
-            }
-        }
-        if self.inspector.isCollapsed() && objc2_app_kit::NSEvent::pressedMouseButtons() == 0 {
-            let base = self.base_toolbar_len.get();
-            while base > 0 && self.toolbar.items().len() > base {
-                self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
             }
         }
         // The board's rim follows the board's rounded edge, just outside it.
@@ -3787,4 +3878,9 @@ fn lay_out_pane(host: &NSView, panel: &NSView, full: f64) {
     if panel.frame() != f {
         panel.setFrame(f);
     }
+}
+
+thread_local! {
+    /// Development aid: the mouse counts as held (synthetic drags).
+    static DEBUG_HELD: Cell<bool> = const { Cell::new(false) };
 }
