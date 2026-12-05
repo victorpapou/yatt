@@ -1222,10 +1222,11 @@ pub(crate) fn make_tile_box() -> BoxLayer {
         l.setFrame(size);
     }
     b.fill.setCornerRadius(6.0);
+    b.fill.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     let ring = CGMutablePath::new();
+    crate::style::continuous_rect(&ring, 0.75, 0.75, 22.5, 22.5, 5.25);
     let path = CGMutablePath::new();
     unsafe {
-        CGMutablePath::add_rounded_rect(Some(&ring), std::ptr::null(), NSRect::new(NSPoint::new(0.75, 0.75), NSSize::new(22.5, 22.5)), 5.25, 5.25);
         CGMutablePath::move_to_point(Some(&path), std::ptr::null(), 6.5, 12.4);
         CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 10.3, 16.2);
         CGMutablePath::add_line_to_point(Some(&path), std::ptr::null(), 17.5, 8.2);

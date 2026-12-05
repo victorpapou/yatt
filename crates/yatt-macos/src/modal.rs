@@ -134,10 +134,19 @@ impl Modal {
             cell.setScrollable(false);
             cell.setWraps(true);
         }
+        let on_return: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::default();
         {
             let (sink, open, known) = (sink.clone(), open.clone(), title_known.clone());
             let field = ObjcWeak::from_retained(&title);
+            let on_return = on_return.clone();
             let target = ActionTarget::new(mtm, move || {
+                // Return (not a click elsewhere) goes on into the text.
+                let event = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent();
+                if event.is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown && matches!(e.keyCode(), 36 | 76))
+                    && let Some(f) = on_return.borrow().as_ref()
+                {
+                    f();
+                }
                 let (Some(field), Some(id)) = (field.load(), open.get()) else {
                     return;
                 };
@@ -236,6 +245,36 @@ impl Modal {
             layer.setMasksToBounds(true);
         }
         editor_clip.addSubview(&editor.view());
+        // As in Notion: Return in the title goes on to a fresh line at the top of
+        // the text (the field alone would just select its own text).
+        {
+            let body = ObjcWeak::from_retained(&editor.responder());
+            *on_return.borrow_mut() = Some(Box::new(move || {
+                let body = body.clone();
+                // After the field has finished ending its editing.
+                let later = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                    let Some(view) = body.load() else { return };
+                    let Some(window) = view.window() else { return };
+                    // The field sends its action twice for one Return: one new line.
+                    if window.firstResponder().is_some_and(|r| std::ptr::addr_eq(&*r, &*view)) {
+                        return;
+                    }
+                    window.makeFirstResponder(Some(&view));
+                    if let Some(text) = view.downcast_ref::<objc2_app_kit::NSTextView>() {
+                        let top = objc2_foundation::NSRange::new(0, 0);
+                        if text.string().length() > 0 {
+                            let _: () = unsafe {
+                                objc2::msg_send![text, insertText: &*NSString::from_str("\n"), replacementRange: top]
+                            };
+                        }
+                        text.setSelectedRange(top);
+                    }
+                });
+                let _ = unsafe {
+                    objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.0, false, &later)
+                };
+            }));
+        }
 
         // The look and status, in a popover off a small button in the header.
         let picker = Rc::new(Picker::new(mtm, sink));

@@ -2063,8 +2063,7 @@ impl Board {
         }
     }
 
-    /// Shows or hides the hover checkbox of a card. It goes away a little after the
-    /// pointer has left (about 0.3 s, unless the pointer is back on the card by then).
+    /// Shows or hides the hover checkbox of a card, at once.
     fn set_check_hover(self: &Rc<Self>, id: Option<TaskId>, on: bool) {
         let Some(id) = id else { return };
         let done = self
@@ -2072,31 +2071,9 @@ impl Board {
             .borrow()
             .get(COLS - 1)
             .is_some_and(|col| col.contains(&id));
-        if on {
-            if let Some(card) = self.cards.borrow_mut().get_mut(&id) {
-                card.set_hover(true, done);
-            }
-            return;
+        if let Some(card) = self.cards.borrow_mut().get_mut(&id) {
+            card.set_hover(on, done);
         }
-        let weak = Rc::downgrade(self);
-        let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSTimer>| {
-            let Some(board) = weak.upgrade() else { return };
-            // Back on the card meanwhile (or dragging it): it stays.
-            if board.hover.get() == Some(id) {
-                return;
-            }
-            let done = board
-                .order
-                .borrow()
-                .get(COLS - 1)
-                .is_some_and(|col| col.contains(&id));
-            if let Some(card) = board.cards.borrow_mut().get_mut(&id) {
-                card.set_hover(false, done);
-            }
-        });
-        let _ = unsafe {
-            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, false, &block)
-        };
     }
 
     /// Whether `at` is on the hover checkbox of the card under the pointer.
@@ -2605,11 +2582,11 @@ impl Card {
         // The tile stays; only the glyph in it gives way to the checkbox.
         let glyph = self.icon.subviews().firstObject().and_then(|t| t.subviews().firstObject());
         let check = self.check.clone();
-        animate(true, 0.15, move || {
+        crate::motion::quietly(move || {
             if let Some(g) = &glyph {
-                g.animator().setAlphaValue(if on { 0.0 } else { 0.6 });
+                g.setAlphaValue(if on { 0.0 } else { 0.6 });
             }
-            check.animator().setAlphaValue(if on { 1.0 } else { 0.0 });
+            check.setAlphaValue(if on { 1.0 } else { 0.0 });
         });
     }
 

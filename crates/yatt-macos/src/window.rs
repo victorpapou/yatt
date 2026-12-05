@@ -711,6 +711,8 @@ impl MainWindow {
             item.setPreferredThicknessFraction(0.0);
             item.setCanCollapse(true);
             item.setCollapsed(true);
+            // Shutting the pane never resizes the window: the board takes its room.
+            item.setCollapseBehavior(objc2_app_kit::NSSplitViewItemCollapseBehavior::PreferResizingSiblingsWithFixedSplitView);
             item.setTitlebarSeparatorStyle(objc2_app_kit::NSTitlebarSeparatorStyle::None);
             split_vc.addSplitViewItem(&item);
             let vc_keep = vc.clone();
