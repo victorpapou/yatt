@@ -79,7 +79,8 @@ impl Animated {
             (shared.apply)(st.x);
             if landed {
                 shared.running.set(false);
-                if let Some(f) = shared.done.borrow_mut().take() {
+                let done = shared.done.borrow_mut().take();
+                if let Some(f) = done {
                     f();
                 }
             }

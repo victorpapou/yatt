@@ -217,6 +217,8 @@ struct Ui {
     _inspector_ui: Rc<RefCell<Option<std::rc::Weak<Ui>>>>,
     /// The pane's width as it slides (on the motion engine).
     pane_w: RefCell<Option<crate::animation::value::Animated>>,
+    /// The pane is on its way shut.
+    pane_closing: Cell<bool>,
     minimal: Cell<bool>,
     /// The window frame to go back to when leaving minimal mode.
     saved_frame: Cell<NSRect>,
@@ -1038,6 +1040,7 @@ impl MainWindow {
             base_toolbar_len: Cell::new(0),
             _inspector_ui: inspector_ui.clone(),
             pane_w: RefCell::new(None),
+            pane_closing: Cell::new(false),
             minimal: Cell::new(false),
             saved_frame: Cell::new(NSRect::ZERO),
             last: RefCell::new(None),
@@ -2613,6 +2616,12 @@ impl Ui {
                     if ui.inspector.isCollapsed() {
                         return;
                     }
+                    // Shut for good the moment it is all but gone, whatever
+                    // became of the spring's own landing.
+                    if ui.pane_closing.get() && w < 1.5 {
+                        ui.finish_closing_pane();
+                        return;
+                    }
                     let split = &ui._split_view;
                     let total = split.bounds().size.width;
                     split.setPosition_ofDividerAtIndex(total - w.max(1.0) - split.dividerThickness(), 0);
@@ -2623,6 +2632,7 @@ impl Ui {
                 a
             }
         };
+        self.pane_closing.set(!show);
         if show {
             if anim.value() < 1.0 {
                 anim.set(0.0);
@@ -2639,19 +2649,29 @@ impl Ui {
             }
             let weak = self._inspector_ui.borrow().clone();
             anim.to(0.0, Some(Box::new(move || {
-                let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) else { return };
-                ui.inspector.setCanCollapse(true);
-                crate::motion::quietly(|| ui.inspector.setCollapsed(true));
-                ui.inspector.setMinimumThickness(INSPECTOR_W);
-                let base = ui.base_toolbar_len.get();
-                while ui.toolbar.items().len() > base {
-                    ui.toolbar.removeItemAtIndex(ui.toolbar.items().len() as isize - 1);
+                if let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) {
+                    ui.finish_closing_pane();
                 }
-                ui._split_view.layoutSubtreeIfNeeded();
-                ui.fit_root();
             })));
         }
         let _ = present;
+    }
+
+    /// The pane has slid shut: collapse it and take its toolbar section off.
+    fn finish_closing_pane(&self) {
+        if self.inspector.isCollapsed() {
+            return;
+        }
+        self.pane_closing.set(false);
+        self.inspector.setCanCollapse(true);
+        crate::motion::quietly(|| self.inspector.setCollapsed(true));
+        self.inspector.setMinimumThickness(INSPECTOR_W);
+        let base = self.base_toolbar_len.get();
+        while self.toolbar.items().len() > base {
+            self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
+        }
+        self._split_view.layoutSubtreeIfNeeded();
+        self.fit_root();
     }
 
     /// While the strip glides, lays it out again every frame.
@@ -2674,6 +2694,14 @@ impl Ui {
 
     /// The board is what is left of the split view left of the inspector.
     fn fit_root(&self) {
+        // Shut, the pane's own section of the toolbar never stays behind,
+        // whatever shut it.
+        if self.inspector.isCollapsed() {
+            let base = self.base_toolbar_len.get();
+            while base > 0 && self.toolbar.items().len() > base {
+                self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
+            }
+        }
         // The board's rim follows the board's rounded edge, just outside it.
         {
             use objc2_core_graphics::CGMutablePath;
