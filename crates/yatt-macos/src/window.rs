@@ -219,6 +219,8 @@ struct Ui {
     pane_w: RefCell<Option<crate::animation::value::Animated>>,
     /// The pane is on its way shut.
     pane_closing: Cell<bool>,
+    /// A pane dragged shut waits for the mouse to be let go.
+    waiting_let_go: Cell<bool>,
     minimal: Cell<bool>,
     /// The window frame to go back to when leaving minimal mode.
     saved_frame: Cell<NSRect>,
@@ -1041,6 +1043,7 @@ impl MainWindow {
             _inspector_ui: inspector_ui.clone(),
             pane_w: RefCell::new(None),
             pane_closing: Cell::new(false),
+            waiting_let_go: Cell::new(false),
             minimal: Cell::new(false),
             saved_frame: Cell::new(NSRect::ZERO),
             last: RefCell::new(None),
@@ -1681,12 +1684,10 @@ impl Ui {
             let block = RcBlock::new(move |_n: NonNull<objc2_foundation::NSNotification>| {
                 let Some(ui) = weak.upgrade() else { return };
                 ui.fit_root();
-                if ui.inspector.isCollapsed()
-                    && !ui.pane_closing.get()
-                    && !ui.in_window.get()
-                    && ui.modal.open_task().is_some()
-                {
-                    ui.modal.close_open();
+                // Dragged shut: nothing closes while the edge is still held
+                // (it may come back); once let go shut, the task closes.
+                if ui.inspector.isCollapsed() && !ui.pane_closing.get() && ui.modal.open_task().is_some() {
+                    ui.close_when_let_go();
                 }
             });
             let token = unsafe {
@@ -2683,6 +2684,31 @@ impl Ui {
         let _ = present;
     }
 
+    /// Waits for the mouse to be let go, then closes the task if its pane is
+    /// still dragged shut.
+    fn close_when_let_go(self: &Rc<Self>) {
+        if self.waiting_let_go.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let block = RcBlock::new(move |t: NonNull<objc2_foundation::NSTimer>| {
+            let Some(ui) = weak.upgrade() else {
+                unsafe { t.as_ref().invalidate() };
+                return;
+            };
+            if objc2_app_kit::NSEvent::pressedMouseButtons() != 0 {
+                return;
+            }
+            unsafe { t.as_ref().invalidate() };
+            ui.waiting_let_go.set(false);
+            if ui.inspector.isCollapsed() && !ui.in_window.get() && ui.modal.open_task().is_some() {
+                ui.modal.close_open();
+            }
+            ui.fit_root();
+        });
+        let _ = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
+    }
+
     /// The pane has slid shut: collapse it and take its toolbar section off.
     fn finish_closing_pane(&self) {
         if self.inspector.isCollapsed() {
@@ -2722,7 +2748,8 @@ impl Ui {
     fn fit_root(&self) {
         // Shut, the pane's own section of the toolbar never stays behind,
         // whatever shut it.
-        if self.inspector.isCollapsed() {
+        // Not while the pane's edge is held: the toolbar would jump mid-drag.
+        if self.inspector.isCollapsed() && objc2_app_kit::NSEvent::pressedMouseButtons() == 0 {
             let base = self.base_toolbar_len.get();
             while base > 0 && self.toolbar.items().len() > base {
                 self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
