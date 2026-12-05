@@ -97,6 +97,10 @@ const BOTTOM_BAR_H: f64 = 52.0;
 const SWATCH_D: f64 = 24.0;
 /// The design's hairline: 0.67 pt (one device pixel at 1.5x, as Sketch draws it).
 const HAIR: f64 = 0.67;
+/// The board's rim by the inspector: lighter than drawn (asked for), and its
+/// corners stop this many degrees short of the window's edge.
+const BOARD_RIM_ALPHA: f64 = 0.12;
+const BOARD_RIM_TRIM_DEG: f64 = 12.0;
 /// The column divider beside a header, as drawn: dashes (top, length) down
 /// from the header's top, then solid from `HEAD_SOLID` on.
 const HEAD_DASHES: [(f64, f64); 5] = [(0.0, 2.0), (5.5, 3.5), (12.5, 3.5), (20.0, 3.5), (27.0, 3.5)];
@@ -141,7 +145,7 @@ struct Ui {
     /// The window's material under everything, and on it the board's rim: as
     /// drawn, 0.67 pt of 25% white outside the board's rounded edge.
     under: Retained<NSView>,
-    board_rim: Retained<objc2_quartz_core::CALayer>,
+    board_rim: Retained<objc2_quartz_core::CAShapeLayer>,
     strip: Retained<FlippedView>,
     pinned: Retained<PassView>,
     /// The columns' split view, under the board's other layers.
@@ -732,7 +736,7 @@ impl MainWindow {
         // Round the board's corners the window is the same inspector material as
         // the pane, never a dark hole.
         let under_view: Retained<NSView>;
-        let board_rim = objc2_quartz_core::CALayer::new();
+        let board_rim = objc2_quartz_core::CAShapeLayer::new();
         {
             let sv = split_vc.view();
             if let Some(split) = sv.downcast_ref::<objc2_app_kit::NSSplitView>() {
@@ -753,9 +757,11 @@ impl MainWindow {
             // window border only stands in for them).
             under.setWantsLayer(true);
             if let Some(l) = under.layer() {
-                crate::style::round(&board_rim, 16.0 + HAIR);
-                board_rim.setBorderWidth(HAIR);
-                board_rim.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
+                // Only the edge by the inspector: never along the window's own
+                // edge, where it would cross the system's border.
+                board_rim.setFillColor(None);
+                board_rim.setLineWidth(HAIR);
+                board_rim.setStrokeColor(Some(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA).CGColor()));
                 l.addSublayer(&board_rim);
             }
             under_view = Retained::into_super(under_fx);
@@ -2606,13 +2612,25 @@ impl Ui {
     fn fit_root(&self) {
         // The board's rim follows the board's rounded edge, just outside it.
         {
+            use objc2_core_graphics::CGMutablePath;
             let r = self.under.convertRect_fromView(self.hscroll.bounds(), Some(&self.hscroll));
+            // The stroke's centre half a hairline outside the board's edge: the
+            // right side and its two corners, the corners stopping short of the
+            // window's edge so the line never runs along it.
+            let rc = 16.0 + HAIR / 2.0;
+            let x = r.origin.x + r.size.width + HAIR / 2.0 - rc;
+            let (y0, y1) = (r.origin.y + 16.0, r.origin.y + r.size.height - 16.0);
+            let trim = BOARD_RIM_TRIM_DEG.to_radians();
+            let half = std::f64::consts::FRAC_PI_2;
+            let path = CGMutablePath::new();
+            unsafe {
+                CGMutablePath::add_arc(Some(&path), std::ptr::null(), x, y0, rc, -half + trim, 0.0, false);
+                CGMutablePath::add_arc(Some(&path), std::ptr::null(), x, y1, rc, 0.0, half - trim, false);
+            }
             objc2_quartz_core::CATransaction::begin();
             objc2_quartz_core::CATransaction::setDisableActions(true);
-            self.board_rim.setFrame(NSRect::new(
-                NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
-                NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
-            ));
+            self.board_rim.setFrame(self.under.bounds());
+            self.board_rim.setPath(Some(&path));
             objc2_quartz_core::CATransaction::commit();
         }
         // The board's viewport is the scroll view's: what the inspector leaves.
