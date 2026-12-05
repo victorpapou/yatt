@@ -110,6 +110,28 @@ const BOARD_RIM_TRIM_DEG: f64 = 12.0;
 /// How far into the board the rim's strip reaches (the corner's radius
 /// and a little); it sticks 2 pt out past the board's edge.
 const RIM_STRIP: f64 = 20.0;
+/// How far past shut the closing pane is aimed (see `set_inspector`).
+const CLOSE_PAST: f64 = 24.0;
+
+/// Lets a hidden view (the inspector's own glass) be squeezed to nothing:
+/// its content keeps a least width of 10 pt otherwise, and the split view
+/// would hold the closing pane there and finish the slide in one jump.
+fn let_shrink(v: &NSView) {
+    v.setContentCompressionResistancePriority_forOrientation(1.0, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
+    for s in v.subviews().iter() {
+        let_shrink(&s);
+    }
+}
+
+/// The board strip for a viewport this wide: how many columns show and how
+/// wide the strip is. Four columns when they fit at their least width, else
+/// three, the rest scrolling in; always whole columns across the viewport.
+fn strip_for(vw: f64, minimal: bool) -> (usize, f64) {
+    let visible = if vw >= COLS as f64 * COLUMN_MIN_W { COLS } else { 3 };
+    let col_w = (vw / visible as f64).floor().clamp(COLUMN_MIN_W, COLUMN_MAX_W);
+    let w = if minimal || visible == COLS { vw } else { col_w * COLS as f64 };
+    (visible, w)
+}
 /// The column divider beside a header, as drawn: dashes (top, length) down
 /// from the header's top, then solid from `HEAD_SOLID` on.
 const HEAD_DASHES: [(f64, f64); 5] = [(0.0, 2.0), (5.5, 3.5), (12.5, 3.5), (20.0, 3.5), (27.0, 3.5)];
@@ -227,6 +249,9 @@ struct Ui {
     pane_w: RefCell<Option<crate::animation::value::Animated>>,
     /// The pane is on its way shut.
     pane_closing: Cell<bool>,
+    /// While the pane slides: the strip's width at the start, its width and
+    /// column count at the end, and how far the slide has got (0 to 1).
+    strip_slide: Cell<Option<(f64, f64, usize, f64)>>,
     /// A pane dragged shut waits for the mouse to be let go.
     waiting_let_go: Cell<bool>,
     minimal: Cell<bool>,
@@ -1078,6 +1103,7 @@ impl MainWindow {
             _inspector_ui: inspector_ui.clone(),
             pane_w: RefCell::new(None),
             pane_closing: Cell::new(false),
+            strip_slide: Cell::new(None),
             waiting_let_go: Cell::new(false),
             minimal: Cell::new(false),
             saved_frame: Cell::new(NSRect::ZERO),
@@ -2781,13 +2807,18 @@ impl Ui {
                     // The split view will not take the pane under 10 pt (the
                     // toolbar's inspector section keeps that much): it shuts
                     // from there, in stride with the slide, not after a stall.
-                    if ui.pane_closing.get() && w < 12.0 {
+                    if ui.pane_closing.get() && w < 1.0 {
                         ui.finish_closing_pane();
                         return;
                     }
                     let split = &ui._split_view;
                     let total = split.bounds().size.width;
                     let t0 = unsafe { objc2_quartz_core::CACurrentMediaTime() };
+                    if let Some((a, b, v, _)) = ui.strip_slide.get() {
+                        let full = ui.pane_full.get().max(1.0);
+                        let p = if ui.pane_closing.get() { 1.0 - w.max(0.0) / full } else { w / full };
+                        ui.strip_slide.set(Some((a, b, v, p)));
+                    }
                     let pos = total - w.max(1.0) - split.dividerThickness();
                     split.setPosition_ofDividerAtIndex(pos, 0);
                     ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
@@ -2797,7 +2828,7 @@ impl Ui {
                     ui.fit_root();
                     if std::env::var_os("YATT_FRAMES").is_some() {
                         let t1 = unsafe { objc2_quartz_core::CACurrentMediaTime() };
-                        eprintln!("frame t={t0:.4} w={w:.1} cost={:.1}ms setpos={:.1} layout={:.1} fit={:.1}", (t1 - t0) * 1000.0, (ta-t0)*1000.0, (tb-ta)*1000.0, (t1-tb)*1000.0);
+                        eprintln!("frame t={t0:.4} w={w:.1} cost={:.1}ms strip={:.1} vw={:.1}", (t1 - t0) * 1000.0, ui.strip_shown.get(), ui.hscroll.bounds().size.width);
                     }
                 });
                 *self.pane_w.borrow_mut() = Some(a.clone());
@@ -2807,6 +2838,16 @@ impl Ui {
         self.pane_closing.set(!show);
         // The content keeps the full width all the way.
         self.pane_full.set(full);
+        {
+            let split = &self._split_view;
+            let total = split.bounds().size.width;
+            let end_vw = if show { total - full - split.dividerThickness() } else { total };
+            let (vis, end_w) = strip_for(end_vw, self.minimal.get());
+            self.strip_slide.set(Some((self.strip_shown.get(), end_w, vis, 0.0)));
+            if std::env::var_os("YATT_FRAMES").is_some() {
+                eprintln!("frame slide show={show} from={:.1} to={end_w:.1} vis={vis} total={total:.1}", self.strip_shown.get());
+            }
+        }
         lay_out_pane(&self.pane_host, &self.modal.panel, full);
         if show {
             if anim.value() < 1.0 {
@@ -2819,7 +2860,9 @@ impl Ui {
                 item.setCanCollapse(true);
                 if let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) {
                     ui.pane_full.set(0.0);
+                    ui.strip_slide.set(None);
                     lay_out_pane(&ui.pane_host, &ui.modal.panel, 0.0);
+                    ui.fit_root();
                 }
             })));
         } else {
@@ -2828,7 +2871,10 @@ impl Ui {
                 anim.set(full);
             }
             let weak = self._inspector_ui.borrow().clone();
-            anim.to(0.0, Some(Box::new(move || {
+            // Aimed a little past shut: the pane reaches its last points still
+            // moving, so the final step is like the ones before it, not a
+            // snap after a slow crawl.
+            anim.to(-CLOSE_PAST, Some(Box::new(move || {
                 if let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) {
                     ui.finish_closing_pane();
                 }
@@ -2872,6 +2918,7 @@ impl Ui {
         self.pane_closing.set(false);
         self.inspector.setMinimumThickness(INSPECTOR_W);
         self.pane_full.set(0.0);
+        self.strip_slide.set(None);
         let now_w = self.window.frame().size.width;
         self.window.setMaxSize(NSSize::new(BOARD_MAX_W.max(now_w), f64::MAX));
         let base = self.base_toolbar_len.get();
@@ -2894,6 +2941,9 @@ impl Ui {
             // The pane's slide lays the board out every frame already.
             if ui.pane_full.get() == 0.0 && !ui.pane_closing.get() {
                 ui.fit_root();
+                if std::env::var_os("YATT_FRAMES").is_some() {
+                    eprintln!("frame t={:.4} strip-only strip={:.1} vw={:.1}", unsafe { objc2_quartz_core::CACurrentMediaTime() }, ui.strip_shown.get(), ui.hscroll.bounds().size.width);
+                }
             }
             ui.strip_anim.borrow().is_some()
         }));
@@ -2920,6 +2970,7 @@ impl Ui {
             for sub in parent.subviews().iter() {
                 if sub.downcast_ref::<objc2_app_kit::NSGlassEffectView>().is_some() && !sub.isHidden() {
                     sub.setHidden(true);
+                    let_shrink(&sub);
                 }
             }
             return;
@@ -2948,6 +2999,7 @@ impl Ui {
             }
             if let Some(wrapper) = unsafe { glass.superview() } {
                 glass.setHidden(true);
+                let_shrink(&glass);
                 host.removeFromSuperview();
                 wrapper.addSubview(host);
                 host.setFrame(wrapper.bounds());
@@ -3021,13 +3073,17 @@ impl Ui {
         let vw = viewport.width.max(1.0);
         // Four columns when they fit at their least width, else three, the rest
         // scrolling in; always whole columns across the viewport.
-        let visible = if vw >= COLS as f64 * COLUMN_MIN_W { COLS } else { 3 };
-        let col_w = (vw / visible as f64).floor().clamp(COLUMN_MIN_W, COLUMN_MAX_W);
-        let target_w = if self.minimal.get() || visible == COLS {
-            vw
-        } else {
-            col_w * COLS as f64
-        };
+        let (mut visible, mut target_w) = strip_for(vw, self.minimal.get());
+        // While the pane slides, the board goes straight to the layout it will
+        // have when the pane is done, in step with the slide: the columns never
+        // squeeze and stretch back, and nothing is still moving after the edge
+        // has stopped.
+        if let Some((from, to_w, to_vis, p)) = self.strip_slide.get() {
+            visible = to_vis;
+            target_w = from + (to_w - from) * p.clamp(0.0, 1.0);
+            self.strip_anim.borrow_mut().take();
+            self.visible_cols.set(visible);
+        }
         // A change of the column count (four to three or back) glides: the strip's
         // width follows a spring from where it was to where it goes. Live resizing
         // otherwise follows the window at once.
