@@ -385,6 +385,8 @@ impl NotesEditor {
         let scroll = NSScrollView::new(mtm);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
+        // Laid out below the panel's header by hand: no inset for the toolbar.
+        scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setAutohidesScrollers(true);
         let text = NotesTextView::new(
             mtm,
@@ -401,7 +403,7 @@ impl NotesEditor {
         text.setAutomaticDashSubstitutionEnabled(false);
         text.setAutomaticTextReplacementEnabled(false);
         text.setAutomaticSpellingCorrectionEnabled(false);
-        text.setContinuousSpellCheckingEnabled(true);
+        text.setContinuousSpellCheckingEnabled(false);
         text.setVerticallyResizable(true);
         text.setHorizontallyResizable(false);
         text.setTextContainerInset(NSSize::new(20.0, 12.0));

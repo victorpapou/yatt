@@ -110,10 +110,7 @@ impl Modal {
         // The design's pane is a flat near-black.
         material.setHidden(true);
         panel.setWantsLayer(true);
-        if let Some(layer) = panel.layer() {
-            let ink = 0x0f as f64 / 255.0;
-            layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
-        }
+        // The pane is the window's glass itself: nothing of its own behind it.
         let content = &panel;
         let title = NSTextField::textFieldWithString(ns_string!(""), mtm);
         title.setFont(Some(&NSFont::systemFontOfSize_weight(22.0, unsafe {

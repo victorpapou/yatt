@@ -705,6 +705,26 @@ impl MainWindow {
         window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0)));
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         window.setContentViewController(Some(&split_vc));
+        // The design's window: glass behind everything, the board a rounded tile
+        // of #1E1E1E on it (corners 16, a hairline of 25% white), the task pane
+        // straight on the glass.
+        // The pane itself is the system's inspector glass (the window is not
+        // opaque, so it shows what is behind the window); round the board's
+        // corners the window shows the design's tint, #0C0C0C at 85%.
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0.85)));
+        hscroll.setWantsLayer(true);
+        hscroll.setDrawsBackground(true);
+        hscroll.setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0));
+        hscroll.contentView().setDrawsBackground(true);
+        hscroll.contentView().setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0));
+        if let Some(layer) = hscroll.layer() {
+            layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
+            crate::style::round(&layer, 16.0);
+            layer.setMasksToBounds(true);
+            layer.setBorderWidth(0.67);
+            layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25).CGColor()));
+        }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
         // strip, so they scroll sideways with them.
