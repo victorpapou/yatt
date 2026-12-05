@@ -3,7 +3,10 @@
 //! The in-memory [`yatt_core::Board`] and [`yatt_core::Timer`] are the live state;
 //! the store writes the rows they change and the [`Effect`]s the timer emits.
 
+mod notes;
 mod schema;
+
+pub use notes::NoteFiles;
 
 use std::path::{Path, PathBuf};
 
@@ -57,6 +60,8 @@ pub struct EntryRow {
 
 pub struct Store {
     conn: Connection,
+    /// Each task's note as a Markdown file (none for an in-memory store).
+    notes: Option<NoteFiles>,
 }
 
 impl Store {
@@ -85,7 +90,41 @@ impl Store {
             backup_daily(&conn, path)?;
             backup_pending_migrations(&conn, path)?;
         }
-        Self::init(conn)
+        let mut store = Self::init(conn)?;
+        let dir = std::env::var_os("YATT_NOTES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).join("notes"));
+        store.attach_notes(&dir)?;
+        Ok(store)
+    }
+
+    /// Keeps notes as files in `dir` from now on: notes edited there win over
+    /// the database, and every task without a file gets one.
+    pub fn attach_notes(&mut self, dir: &Path) -> Result<()> {
+        let files = NoteFiles::open(dir).map_err(io)?;
+        self.notes = Some(files);
+        let tasks = self.load_tasks()?;
+        let notes = self.notes.as_ref().expect("just set");
+        for t in &tasks {
+            if t.deleted_at.is_none() {
+                notes.sync(t).map_err(io)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The folder the notes live in, if they are kept as files.
+    pub fn notes_dir(&self) -> Option<&Path> {
+        self.notes.as_ref().map(|n| n.dir())
+    }
+
+    fn sync_note(&self, t: &Task) -> Result<()> {
+        if let Some(n) = &self.notes {
+            if let Err(e) = n.sync(t) {
+                eprintln!("yatt: note file for {}: {e}", t.id.0);
+            }
+        }
+        Ok(())
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -107,7 +146,7 @@ impl Store {
             });
         }
         schema::migrations().to_latest(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, notes: None })
     }
 
     // ---- tasks ----
@@ -141,6 +180,9 @@ impl Store {
             steps.entry(task).or_default().push(yatt_core::Subtask { title, done });
         }
         for t in &mut tasks {
+            if let Some(body) = self.notes.as_ref().and_then(|n| n.body(t.id)) {
+                t.notes = body;
+            }
             let key = t.id.0.to_string();
             t.tags = tags.remove(&key).unwrap_or_default();
             t.subtasks = steps.remove(&key).unwrap_or_default();
@@ -149,14 +191,16 @@ impl Store {
     }
 
     pub fn save_task(&self, t: &Task) -> Result<()> {
-        save_task(&self.conn, t)
+        save_task(&self.conn, t)?;
+        self.sync_note(t)
     }
 
     pub fn save_tasks<'a>(&mut self, tasks: impl IntoIterator<Item = &'a Task>) -> Result<()> {
+        let tasks: Vec<&Task> = tasks.into_iter().collect();
         let tx = self.conn.transaction()?;
-        tasks.into_iter().try_for_each(|t| save_task(&tx, t))?;
+        tasks.iter().try_for_each(|t| save_task(&tx, t))?;
         tx.commit()?;
-        Ok(())
+        tasks.iter().try_for_each(|t| self.sync_note(t))
     }
 
     /// Drops tasks for good (emptying the trash). Their tracked time stays in
@@ -174,6 +218,11 @@ impl Store {
             tx.execute("DELETE FROM tasks WHERE id = ?1", [&id])?;
         }
         tx.commit()?;
+        if let Some(n) = &self.notes {
+            for id in ids {
+                let _ = n.purge(*id);
+            }
+        }
         Ok(())
     }
 
