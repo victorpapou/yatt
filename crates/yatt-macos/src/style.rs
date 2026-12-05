@@ -751,44 +751,6 @@ pub fn gaussian(radius: f64) -> Option<Retained<CIFilter>> {
     Some(filter)
 }
 
-/// Adds the right side of a continuous rounded rect to `path`: its right
-/// edge and both right corners, the corners' flattest stretch next to the top
-/// and bottom edges left off (as the board's rim draws it). The same curve as
-/// [`continuous_rect`], so it lies on a `kCACornerCurveContinuous` corner.
-pub fn continuous_right_side(path: &CGMutablePath, right: f64, top: f64, bottom: f64, r: f64) {
-    const L: f64 = 1.528_664_83;
-    let r = r.min((bottom - top).abs() / 2.0 / L).max(0.0);
-    // Top right corner, from the top edge to the right edge: offsets back
-    // along the top edge (u) and down the right edge (v), in radii.
-    const C: [(f64, f64); 7] = [
-        (0.631_493_99, 0.074_911_00),
-        (0.372_823_92, 0.169_058_99),
-        (0.169_058_99, 0.372_823_92),
-        (0.074_911_00, 0.631_493_99),
-        (0.0, 0.868_407_01),
-        (0.0, 1.088_493_23),
-        (0.0, L),
-    ];
-    let dir = if bottom >= top { 1.0 } else { -1.0 };
-    let tr = |(u, v): (f64, f64)| (right - u * r, top + dir * v * r);
-    let br = |(u, v): (f64, f64)| (right - u * r, bottom - dir * v * r);
-    unsafe {
-        let (x, y) = tr(C[0]);
-        CGMutablePath::move_to_point(Some(path), std::ptr::null(), x, y);
-        for k in [1, 4] {
-            let ((x1, y1), (x2, y2), (x3, y3)) = (tr(C[k]), tr(C[k + 1]), tr(C[k + 2]));
-            CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), x1, y1, x2, y2, x3, y3);
-        }
-        let (x, y) = br(C[6]);
-        CGMutablePath::add_line_to_point(Some(path), std::ptr::null(), x, y);
-        for k in [5, 2] {
-            // Walked backwards: from the right edge round to the bottom one.
-            let ((x1, y1), (x2, y2), (x3, y3)) = (br(C[k - 0]), br(C[k - 1]), br(C[k - 2]));
-            CGMutablePath::add_curve_to_point(Some(path), std::ptr::null(), x1, y1, x2, y2, x3, y3);
-        }
-    }
-}
-
 /// Rounds a layer's corners as a continuous squircle, the way system controls are.
 /// Adds a rounded rect with continuous corners (the curve Core Animation's
 /// `kCACornerCurveContinuous` draws) to `path`. The corner starts 1.53 radii

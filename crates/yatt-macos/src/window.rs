@@ -103,12 +103,8 @@ const BOTTOM_BAR_H: f64 = 52.0;
 const SWATCH_D: f64 = 24.0;
 /// The design's hairline: 0.67 pt (one device pixel at 1.5x, as Sketch draws it).
 const HAIR: f64 = 0.67;
-/// The board's rim by the inspector: lighter than drawn (asked for), and its
-/// corners stop this many degrees short of the window's edge.
+/// The board's rim: lighter than drawn (asked for).
 const BOARD_RIM_ALPHA: f64 = 0.12;
-/// How far into the board the rim's strip reaches (the corner's radius
-/// and a little); it sticks 2 pt out past the board's edge.
-const RIM_STRIP: f64 = 20.0;
 /// How far past shut the closing pane is aimed (see `set_inspector`).
 const CLOSE_PAST: f64 = 24.0;
 
@@ -175,8 +171,6 @@ struct Ui {
     /// The window's material under everything, and on it the board's rim: as
     /// drawn, 0.67 pt of 25% white outside the board's rounded edge.
     under: Retained<NSView>,
-    board_rim: Retained<objc2_quartz_core::CAShapeLayer>,
-    rim_view: Retained<crate::classes::PanelView>,
     strip: Retained<FlippedView>,
     pinned: Retained<PassView>,
     /// The columns' split view, under the board's other layers.
@@ -806,25 +800,6 @@ impl MainWindow {
         // Round the board's corners the window is the same inspector material as
         // the pane, never a dark hole.
         let under_view: Retained<NSView>;
-        let board_rim = objc2_quartz_core::CAShapeLayer::new();
-        // The board's outside stroke (as drawn: an outside border on the
-        // board's container) is the board's own: a strip at its right edge,
-        // inside the board's split-view wrapper and pinned to that edge, so
-        // AppKit moves it with the board in the same layout pass. Never a
-        // layer of its own over the window.
-        let rim_view = crate::classes::PanelView::new(mtm);
-        rim_view.setWantsLayer(true);
-        if let Some(l) = rim_view.layer() {
-            l.addSublayer(&board_rim);
-        }
-        rim_view.setAutoresizingMask(
-            objc2_app_kit::NSAutoresizingMaskOptions::ViewMinXMargin
-                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        *rim_view.ivars().on_layout.borrow_mut() = Some(Box::new({
-            let (view, rim) = (rim_view.clone(), board_rim.clone());
-            move || draw_board_rim(&view, &rim)
-        }));
         {
             let sv = split_vc.view();
             if let Some(split) = sv.downcast_ref::<objc2_app_kit::NSSplitView>() {
@@ -844,13 +819,6 @@ impl MainWindow {
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             sv.addSubview_positioned_relativeTo(&under, objc2_app_kit::NSWindowOrderingMode::Below, None);
-            // The window's own edge and corners are the system's (the design's
-            // window border only stands in for them).
-            // Only the edge by the inspector: never along the window's own
-            // edge, where it would cross the system's border.
-            board_rim.setFillColor(None);
-            board_rim.setLineWidth(HAIR);
-            board_rim.setStrokeColor(Some(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA).CGColor()));
             under_view = Retained::into_super(under_fx);
         }
         window.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -863,8 +831,11 @@ impl MainWindow {
             layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
-            // The rim is outside the board, on the window's material (`board_rim`).
-            layer.setBorderWidth(0.0);
+            // The rim is the board's own border, on its own layer (as drawn:
+            // a border on the board's container), on the same continuous
+            // corner: one thing, never a second shape kept in step with it.
+            layer.setBorderWidth(HAIR);
+            layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA).CGColor()));
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
@@ -1055,8 +1026,6 @@ impl MainWindow {
             root,
             hscroll,
             under: under_view,
-            board_rim,
-            rim_view,
             strip,
             pinned,
             _split_view: split_view,
@@ -3046,27 +3015,6 @@ impl Ui {
                 }
             }
         }
-        // The board's rim lives in the board's wrapper, pinned to its right
-        // edge (it is put there once; AppKit keeps it in place after).
-        if let Some(wrapper) = unsafe { self.hscroll.superview() } {
-            let attached = unsafe { self.rim_view.superview() }
-                .is_some_and(|s| std::ptr::eq(&*s, &*wrapper));
-            if !attached {
-                wrapper.setClipsToBounds(false);
-                wrapper.addSubview(&self.rim_view);
-            }
-            let b = wrapper.bounds();
-            let f = NSRect::new(
-                NSPoint::new(b.size.width - RIM_STRIP, 0.0),
-                NSSize::new(RIM_STRIP + 2.0, b.size.height),
-            );
-            if self.rim_view.frame() != f {
-                self.rim_view.setFrame(f);
-            }
-            if self.board_rim.path().is_none() || self.board_rim.frame().size != self.rim_view.bounds().size {
-                draw_board_rim(&self.rim_view, &self.board_rim);
-            }
-        }
         // The board's viewport is the scroll view's: what the inspector leaves.
         let viewport = self.hscroll.bounds().size;
         let vw = viewport.width.max(1.0);
@@ -4073,22 +4021,4 @@ fn copy_glass_make(from: &objc2_app_kit::NSGlassEffectView, to: &objc2_app_kit::
             let _: () = objc2::msg_send![t, set_adaptiveAppearance: v];
         }
     }
-}
-
-/// The board's outside stroke in its strip: the right side and its two
-/// corners, half a hairline outside the board's edge, the corners stopping
-/// short of the window's edge so the line never runs along it.
-fn draw_board_rim(view: &NSView, rim: &objc2_quartz_core::CAShapeLayer) {
-    let b = view.bounds();
-    let edge = RIM_STRIP;
-    // The outside stroke of the board's continuous corner (radius 16): the
-    // same curve, half a hair out, so it lies on the board's own edge.
-    let out = HAIR / 2.0;
-    let path = CGMutablePath::new();
-    crate::style::continuous_right_side(&path, edge + out, -out, b.size.height + out, 16.0 + out);
-    objc2_quartz_core::CATransaction::begin();
-    objc2_quartz_core::CATransaction::setDisableActions(true);
-    rim.setFrame(b);
-    rim.setPath(Some(&path));
-    objc2_quartz_core::CATransaction::commit();
 }
