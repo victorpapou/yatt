@@ -171,6 +171,8 @@ struct Ui {
     /// The window's material under everything, and on it the board's rim: as
     /// drawn, 0.67 pt of 25% white outside the board's rounded edge.
     under: Retained<NSView>,
+    /// `under` took the inspector glass's make (so task windows can copy it).
+    under_matched: Cell<bool>,
     strip: Retained<FlippedView>,
     pinned: Retained<PassView>,
     /// The columns' split view, under the board's other layers.
@@ -530,9 +532,10 @@ impl MainWindow {
                 NSToolbarItem::alloc(mtm),
                 &NSString::from_str(id),
             );
-            item.setLabel(&NSString::from_str(tip));
             item.setToolTip(Some(&NSString::from_str(tip)));
             item.setImage(dim_symbol(sym, tip).as_deref());
+            item.setMinSize(NSSize::new(40.0, 36.0));
+            item.setMaxSize(NSSize::new(40.0, 36.0));
             let weak = inspector_ui.clone();
             let target = ActionTarget::new(mtm, move || {
                 if let Some(ui) = weak.borrow().as_ref().and_then(|w| w.upgrade()) {
@@ -557,19 +560,12 @@ impl MainWindow {
             item
         })
         .collect();
-        // The grouping dropdown: a native menu item with a chevron.
+        // The grouping dropdown: the avatar as its own glass disc (like the
+        // search button's platter), the menu on click. A plain view item —
+        // the menu toolbar item padded its disc and sat its button wider than
+        // the picture, which threw the header's 8 pt spacing off.
         let grouping_item = {
             use crate::board::Grouping;
-            let item = objc2_app_kit::NSMenuToolbarItem::initWithItemIdentifier(
-                objc2_app_kit::NSMenuToolbarItem::alloc(mtm),
-                ns_string!("yatt.grouping"),
-            );
-            item.setLabel(ns_string!("Профиль"));
-            item.setToolTip(Some(ns_string!("Группировка карточек")));
-            item.setImage(avatar().or_else(|| symbol("person.crop.circle.fill", "Профиль")).as_deref());
-            // No capsule of the toolbar's: the picture is its own glass disc.
-            item.setBordered(false);
-            item.setShowsIndicator(false);
             let menu = objc2_app_kit::NSMenu::new(mtm);
             let saved = load_grouping();
             let mut menu_items: Vec<Retained<objc2_app_kit::NSMenuItem>> = Vec::new();
@@ -602,7 +598,36 @@ impl MainWindow {
                 menu_items.push(it);
                 retained.push(Retained::into_super(Retained::into_super(target)));
             }
-            item.setMenu(&menu);
+            let item = crate::classes::PlainToolbarItem::item(mtm, ns_string!("yatt.grouping"));
+            item.setToolTip(Some(ns_string!("Группировка карточек")));
+            // The disc sits at the view's left; the 4 pt the wider view adds on
+            // the right are the 8 pt from the disc to the window's edge (the
+            // toolbar's own inset is 4). The viewer keeps the view 36 pt tall,
+            // centred in the bar like the search button's platter.
+            let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(40.0, 36.0)));
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm)
+            };
+            b.setBordered(false);
+            b.setImage(avatar().or_else(|| symbol("person.crop.circle.fill", "Профиль")).as_deref());
+            b.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(36.0, 36.0)));
+            {
+                let (menu, host) = (menu.clone(), host.clone());
+                let target = ActionTarget::new(mtm, move || {
+                    menu.popUpMenuPositioningItem_atLocation_inView(
+                        None,
+                        NSPoint::new(18.0, 40.0),
+                        Some(&host),
+                    );
+                });
+                unsafe {
+                    b.setTarget(Some(&target));
+                    b.setAction(Some(ActionTarget::sel()));
+                }
+                retained.push(Retained::into_super(Retained::into_super(target)));
+            }
+            host.addSubview(&b);
+            item.setView(Some(&host));
             (item, menu_items)
         };
         let items: Vec<Retained<NSToolbarItem>> = vec![
@@ -619,25 +644,15 @@ impl MainWindow {
             inspector_items[1].clone(),
             inspector_items[2].clone(),
             seps[2].clone(),
-            Retained::into_super(grouping_item.0.clone()),
+            grouping_item.0.clone(),
         ];
         // The toolbar gives neighbouring items one shared bubble; a fixed space
         // between two items gives each its own.
         let id = |item: &Retained<NSToolbarItem>| item.itemIdentifier();
         let flexible = unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy();
         let space = unsafe { NSToolbarSpaceItemIdentifier }.copy();
-        // The timer in the middle of the toolbar (a centred item, so it stays
-        // there as the window resizes), the controls on the right.
-        let space2 = space.clone();
-        let (space3, space4, space5) = (space.clone(), space.clone(), space.clone());
-        let flexible2_space = space.clone();
-        // The timer right after the traffic lights, the start and stopwatch buttons
-        // beside it; the view, grouping and search at the right edge. The
-        // separators follow the column dividers. The inspector's section is only
-        // there while it is open (`Ui::set_inspector` adds and removes it).
         // The design's titlebar: only search and the avatar, at the right.
-        let _ = (space2, space3, space4, space5, flexible2_space);
-        let order: Vec<Retained<NSString>> = vec![flexible, id(&items[6]), space.clone(), id(&items[13])];
+        let order: Vec<Retained<NSString>> = vec![flexible, id(&items[6]), space, id(&items[13])];
         // The inspector's palette and trash in one bubble at the left of its section,
         // «close» in a bubble of its own at the right edge.
         let inspector_ids: Vec<Retained<NSString>> = vec![
@@ -831,6 +846,19 @@ impl MainWindow {
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             sv.addSubview_positioned_relativeTo(&under, objc2_app_kit::NSWindowOrderingMode::Below, None);
+            // Under the glass, the window's own sidebar material (the
+            // desktop blurred behind the window, as Shortcuts' and other
+            // sidebars have it): the glass lies on it, not on nothing.
+            let base = objc2_app_kit::NSVisualEffectView::new(mtm);
+            base.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
+            base.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
+            base.setState(objc2_app_kit::NSVisualEffectState::FollowsWindowActiveState);
+            base.setFrame(sv.bounds());
+            base.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            sv.addSubview_positioned_relativeTo(&base, objc2_app_kit::NSWindowOrderingMode::Below, Some(&under));
             under_view = Retained::into_super(under_fx);
         }
         window.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -1041,6 +1069,7 @@ impl MainWindow {
             root,
             hscroll,
             under: under_view,
+            under_matched: Cell::new(false),
             strip,
             pinned,
             _split_view: split_view,
@@ -1368,6 +1397,38 @@ impl MainWindow {
         self.ui.modal.close_open();
     }
 
+    /// Development aid: logs the pane's toolbar platters (with YATT_TBDBG).
+    pub fn debug_platters(&self) {
+        let p = &self.ui.pane_host;
+        reveal_pane_buttons(&self.ui.window, p.convertRect_toView(p.bounds(), None).origin.x);
+    }
+
+    /// Development aid: the pane's «open in a window» button.
+    pub fn debug_look(&self) {
+        if self.ui.modal.open_task().is_some() {
+            self.ui.force_window.set(true);
+            self.ui.present(true);
+        }
+    }
+
+    /// Development aid: where the pane is and whether it can be seen.
+    pub fn debug_pane(&self) -> String {
+        let p = &self.ui.modal.panel;
+        let sup = unsafe { p.superview() };
+        let in_host = sup.as_ref().is_some_and(|s| (Retained::as_ptr(s) as usize) == (&*self.ui.pane_host as *const _ as usize));
+        let f = p.frame();
+        format!(
+            "host_frame={:?} tamic={} hostcons={} host_sup={:?} host_sup_w={:.0} in_host={in_host} sup={:?} alpha={:.2} hidden={} frame=({:.0},{:.0},{:.0},{:.0}) host_w={:.0} collapsed={} in_window={} force={} open={:?}",
+            self.ui.pane_host.frame(), self.ui.pane_host.translatesAutoresizingMaskIntoConstraints(), self.ui.pane_host.constraints().len(),
+            unsafe { self.ui.pane_host.superview() }.map(|s| s.class().name().to_str().unwrap_or("?").to_string()),
+            unsafe { self.ui.pane_host.superview() }.map_or(-1.0, |s| s.frame().size.width),
+            sup.map(|s| s.class().name().to_str().unwrap_or("?").to_string()),
+            p.alphaValue(), p.isHidden(), f.origin.x, f.origin.y, f.size.width, f.size.height,
+            self.ui.pane_host.frame().size.width, self.ui.inspector.isCollapsed(),
+            self.ui.in_window.get(), self.ui.force_window.get(), self.ui.modal.open_task().is_some()
+        )
+    }
+
     /// Development aid: the toolbar's items (identifier, hidden) and the
     /// pane's width and collapsed state.
     pub fn debug_toolbar(&self) -> String {
@@ -1380,7 +1441,12 @@ impl MainWindow {
         );
         for k in 0..items.len() {
             let it = items.objectAtIndex(k);
-            out.push_str(&format!(" {}{}", it.itemIdentifier(), if it.isHidden() { "(h)" } else { "" }));
+            let id = it.itemIdentifier();
+            let f = it
+                .view()
+                .map(|v| format!("{:?}", v.frame()))
+                .unwrap_or_else(|| "-".into());
+            out.push_str(&format!(" {}{}@{}", id, if it.isHidden() { "(h)" } else { "" }, f));
         }
         out
     }
@@ -1466,6 +1532,19 @@ impl MainWindow {
         if let Some(ex) = ex {
             ex.modal.debug_type(title, notes);
         }
+    }
+
+    /// Development aid: the task window of `id`'s pane and window state.
+    pub fn demo_extra_state(&self, id: TaskId) -> String {
+        let ex = self.ui.extra.borrow().get(&id).cloned();
+        ex.map(|ex| ex.modal.debug_window_state())
+            .unwrap_or_else(|| "no window".into())
+    }
+
+    /// Development aid: saves the task window of `id` as a PNG.
+    pub fn demo_extra_png(&self, id: TaskId, path: &str) -> bool {
+        let ex = self.ui.extra.borrow().get(&id).cloned();
+        ex.is_some_and(|ex| ex.win.capture_png(path))
     }
 
     /// Development aid: undoes in the editor of the task window of `id`, as ⌘Z
@@ -1660,6 +1739,60 @@ impl MainWindow {
         }
         let mut n = 0;
         walk(&frame_view, &frame_view, edge_y, 0, &mut n);
+    }
+
+    /// Development aid: every view in the toolbar band of the window, with its
+    /// frame in window coordinates — to measure the header's spacing.
+    pub fn demo_dump_toolbar_layout(&self) {
+        let Some(content) = self.ui.window.contentView() else { return };
+        let Some(frame_view) = (unsafe { content.superview() }) else { return };
+        let top = self.ui.top_inset.get();
+        eprintln!("tb: pane frame {:?}", self.ui.pane_host.frame());
+        if let Some(w) = self.ui.window.contentView() {
+            let r = self.ui.pane_host.convertRect_toView(
+                self.ui.pane_host.bounds(),
+                Some(&w),
+            );
+            eprintln!("tb: pane in window {:?}", r);
+        }
+        let h = frame_view.bounds().size.height;
+        let band_top = h - top - 4.0;
+        fn walk(v: &objc2_app_kit::NSView, root: &objc2_app_kit::NSView, band_top: f64, depth: usize) {
+            for s in v.subviews().iter() {
+                if s.isHidden() { continue; }
+                let r = root.convertRect_fromView(s.bounds(), Some(&s));
+                if r.origin.y >= band_top && r.size.height > 4.0 && r.size.width > 0.5 {
+                    eprintln!(
+                        "tb: {}{} frame {:?} alpha {:.2}",
+                        "  ".repeat(depth.min(6)),
+                        s.class().name().to_str().unwrap_or("?"),
+                        r,
+                        s.alphaValue()
+                    );
+                }
+                walk(&s, root, band_top, depth + 1);
+            }
+        }
+        walk(&frame_view, &frame_view, band_top, 0);
+        // The title row under the toolbar: its controls' frames in window
+        // coordinates, to measure the header's spacing.
+        let row = self.ui.title_row.view.clone();
+        let origin = row.convertPoint_toView(NSPoint::ZERO, None);
+        eprintln!("tb: title row at {origin:?} size {:?}", row.frame().size);
+        fn walk2(v: &objc2_app_kit::NSView, depth: usize) {
+            for s in v.subviews().iter() {
+                if s.isHidden() { continue; }
+                eprintln!(
+                    "tb:   {}{} frame {:?} alpha {:.2}",
+                    "  ".repeat(depth.min(6)),
+                    s.class().name().to_str().unwrap_or("?"),
+                    s.frame(),
+                    s.alphaValue()
+                );
+                walk2(&s, depth + 1);
+            }
+        }
+        walk2(&row, 0);
     }
 
     /// Development aid: the colour popover with `selected` ticked, as a PNG.
@@ -2176,7 +2309,8 @@ impl Ui {
                 }
                 self.in_window.set(true);
                 self.task_window.attach(&self.modal.panel);
-                self.modal.set_material(true);
+                // The window's own `.inspector` glass is the pane's material.
+                self.modal.set_material(false);
                 self.modal.layout(self.panel_top());
                 // The pane was fading out for the inspector: it shows whole here.
                 let panel = self.modal.panel.clone();
@@ -2199,8 +2333,7 @@ impl Ui {
 
     /// Takes the pane back from the task window to the inspector's view controller.
     fn leave_window(&self) {
-        let blank = objc2_app_kit::NSView::new(self.mtm);
-        self.task_window.detach(&blank);
+        self.task_window.detach(&self.modal.panel);
         self.modal.set_material(false);
         self.pane_host.addSubview(&self.modal.panel);
         lay_out_pane(&self.pane_host, &self.modal.panel, self.pane_full.get());
@@ -2634,6 +2767,8 @@ impl Ui {
         ));
         win.make_extra("");
         win.attach(&modal.panel);
+        // The window's own `.inspector` glass is the pane's material.
+        modal.set_material(false);
         modal.layout(win.top_inset());
         {
             let (wm, ww) = (Rc::downgrade(&modal), Rc::downgrade(&win));
@@ -2740,7 +2875,13 @@ impl Ui {
     /// Slides the inspector pane open or shut (the split item's own animation,
     /// the board narrowing as it goes); the content fades with it.
     fn set_inspector(&self, show: bool) {
-        if self.inspector.isCollapsed() != show {
+        // Already there and staying: nothing to do. A pane still sliding shut
+        // counts as open for this: `isCollapsed` only flips when the spring
+        // lands, so a reopen mid-slide must retarget the spring — returning
+        // here would let it finish, collapse the pane and leave the panel at
+        // alpha ~0 with the task apparently open but invisible.
+        let settled_open = !self.inspector.isCollapsed() && !self.pane_closing.get();
+        if (show && settled_open) || (!show && self.inspector.isCollapsed()) {
             return;
         }
         // Development aid: `YATT_REC_MARK` shows which way the pane last
@@ -2828,7 +2969,13 @@ impl Ui {
                     }
                     let pos = total - w.max(1.0) - split.dividerThickness();
                     split.setPosition_ofDividerAtIndex(pos, 0);
-                    ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
+                    // The pane's own fade rides the slide only while the pane
+                    // is in the inspector: in a window of its own the closing
+                    // spring would keep overwriting the fade-in and leave the
+                    // notes at alpha 0.
+                    if !ui.in_window.get() {
+                        ui.modal.panel.setAlphaValue((w / INSPECTOR_W).clamp(0.0, 1.0));
+                    }
                     let ta = unsafe { objc2_quartz_core::CACurrentMediaTime() };
                     ui._split_view.layoutSubtreeIfNeeded();
                     let tb = unsafe { objc2_quartz_core::CACurrentMediaTime() };
@@ -2970,6 +3117,12 @@ impl Ui {
         let Some(parent) = (unsafe { host.superview() }) else { return };
         // Already moved: keep it as large as the wrapper.
         if parent.class().name().to_bytes().ends_with(b"NSSplitViewItemViewWrapper") {
+            // The system pins the item's view again when the pane shuts
+            // (Auto Layout then sizes it to nothing once it stands outside
+            // its glass): frames rule it here, as large as the wrapper.
+            if !host.translatesAutoresizingMaskIntoConstraints() {
+                host.setTranslatesAutoresizingMaskIntoConstraints(true);
+            }
             let b = parent.bounds();
             if host.frame() != b {
                 host.setFrame(b);
@@ -3003,6 +3156,7 @@ impl Ui {
                 self.under.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
             ) {
                 copy_glass_make(g, u);
+                self.under_matched.set(true);
             }
             if let Some(wrapper) = unsafe { glass.superview() } {
                 glass.setHidden(true);
@@ -3018,9 +3172,25 @@ impl Ui {
         }
     }
 
+    /// The task windows' glass takes the same `.inspector` make the window's
+    /// sheet got, once `under` has it.
+    fn share_glass(&self) {
+        if !self.under_matched.get() {
+            return;
+        }
+        let Some(u) = self.under.downcast_ref::<objc2_app_kit::NSGlassEffectView>() else {
+            return;
+        };
+        self.task_window.match_glass(u);
+        for ex in self.extra.borrow().values() {
+            ex.win.match_glass(u);
+        }
+    }
+
     /// The board is what is left of the split view left of the inspector.
     fn fit_root(&self) {
         self.unify_pane_glass();
+        self.share_glass();
         // The pane's own section of the toolbar exists exactly while the pane
         // does: shut (even while its edge is still held), it goes at once, so
         // the board's buttons reach the window's edge with the board; dragged
@@ -3789,6 +3959,10 @@ fn reveal_pane_buttons(window: &NSWindow, edge: f64) {
     platters(&frame, &mut found);
     for v in found {
         let r = v.convertRect_toView(v.bounds(), None);
+        if std::env::var_os("YATT_TBDBG").is_some() {
+            eprintln!("platter edge={edge:.1} x={:.1} w={:.1} subs={}", r.origin.x, r.size.width, v.subviews().len());
+            for s in v.subviews().iter() { for t in s.subviews().iter() { let q = t.convertRect_toView(t.bounds(), None); eprintln!("   {} x={:.1} w={:.1}", t.class().name().to_str().unwrap_or("?"), q.origin.x, q.size.width); } }
+        }
         if r.origin.x < edge - 1.0 || v.isHidden() {
             continue;
         }
@@ -4108,7 +4282,7 @@ thread_local! {
 
 /// Gives `to` the make of `from`: style, corners, tint and the system's own
 /// variant and appearance (private, so each is asked for first).
-fn copy_glass_make(from: &objc2_app_kit::NSGlassEffectView, to: &objc2_app_kit::NSGlassEffectView) {
+pub(crate) fn copy_glass_make(from: &objc2_app_kit::NSGlassEffectView, to: &objc2_app_kit::NSGlassEffectView) {
     use objc2::runtime::{AnyObject, Sel};
     to.setStyle(from.style());
     to.setTintColor(from.tintColor().as_deref());

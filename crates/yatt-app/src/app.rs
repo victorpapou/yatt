@@ -216,7 +216,7 @@ pub fn run() -> anyhow::Result<()> {
         // Development aid: `YATT_OPEN_FIRST=1` opens the first card a moment
         // after launch (to look at the pane live).
         if std::env::var_os("YATT_OPEN_FIRST").is_some() {
-            let (sink, ws) = (sink.clone(), workspace.clone());
+            let (sink, ws, window) = (sink.clone(), workspace.clone(), window.clone());
             cx.spawn(async move |cx: &mut gpui::AsyncApp| {
                 cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
                 let id = ws.read_with(cx, |ws, _| {
@@ -225,6 +225,40 @@ pub fn run() -> anyhow::Result<()> {
                 if let Ok(Some(id)) = id {
                     sink(yatt_macos::UiEvent::OpenTask(id));
                 }
+                if std::env::var_os("YATT_TBDBG").is_some() {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    window.debug_platters();
+                }
+            })
+            .detach();
+        }
+        // Development aid: `YATT_WIN_THEN_PANE=1` opens the first card in a
+        // window, shuts it, opens it in the pane and logs the pane's state.
+        if std::env::var_os("YATT_WIN_THEN_PANE").is_some() {
+            let (window, sink, ws) = (window.clone(), sink.clone(), workspace.clone());
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                let wait = |ms| cx.background_executor().timer(std::time::Duration::from_millis(ms));
+                wait(2000).await;
+                let id = ws.read_with(cx, |ws, _| {
+                    ws.snapshot().columns.iter().find_map(|c| c.cards.first().map(|c| c.id))
+                });
+                let Ok(Some(id)) = id else { return };
+                sink(yatt_macos::UiEvent::OpenTask(id));
+                wait(1500).await;
+                window.debug_look();
+                wait(1500).await;
+                eprintln!("wtp window: {}", window.debug_pane());
+                window.debug_close_task();
+                wait(1500).await;
+                eprintln!("wtp closed: {}", window.debug_pane());
+                sink(yatt_macos::UiEvent::OpenTask(id));
+                wait(1500).await;
+                eprintln!("wtp pane: {}", window.debug_pane());
+                window.debug_look();
+                wait(1500).await;
+                sink(yatt_macos::UiEvent::OpenTask(id));
+                wait(1500).await;
+                eprintln!("wtp reopen-while-window: {}", window.debug_pane());
             })
             .detach();
         }

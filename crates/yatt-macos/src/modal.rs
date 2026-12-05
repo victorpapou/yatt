@@ -12,7 +12,7 @@ use objc2::rc::{Retained, Weak as ObjcWeak};
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSFont, NSFontWeightMedium, NSFontWeightRegular,
+    NSAppearanceCustomization, NSButton, NSColor, NSFont, NSFontWeightMedium, NSFontWeightRegular,
     NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboard,
     NSPasteboardTypeString, NSTextField, NSView,
 };
@@ -106,10 +106,10 @@ impl Modal {
             objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        panel.addSubview(&material);
         // The inspector's own translucent material (the window is not opaque, so it
         // shows what lies behind the window, blurred).
         material.setState(objc2_app_kit::NSVisualEffectState::Active);
+        panel.addSubview(&material);
         panel.setWantsLayer(true);
         // The pane is the window's glass itself: nothing of its own behind it.
         let content = &panel;
@@ -486,6 +486,23 @@ impl Modal {
 
     pub fn debug_print_editor(&self) {
         self.editor.debug_print_html();
+    }
+
+    /// Development aid: the panel's material and window state, on stderr.
+    pub fn debug_window_state(&self) -> String {
+        let appearance = self.panel.effectiveAppearance().name().to_string();
+        let (opaque, bg) = self.panel.window().map_or((false, String::new()), |w| {
+            let bg = format!("{:?}", w.backgroundColor());
+            (w.isOpaque(), bg)
+        });
+        format!(
+            "panel alpha {:.2} material hidden {} window opaque {} appearance {} bg {}",
+            self.panel.alphaValue(),
+            self.material.isHidden(),
+            opaque,
+            appearance,
+            bg
+        )
     }
 
     /// Development aid: the panel's frame, angle (always 0), how open it is

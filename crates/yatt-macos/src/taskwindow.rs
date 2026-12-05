@@ -2,15 +2,17 @@
 //! native window with a toolbar holding the pane's buttons (look, trash, close)
 //! and the same pane as its content, the one the inspector shows otherwise.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSImage, NSNormalWindowLevel, NSToolbar, NSToolbarDisplayMode,
-    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSView, NSWindow, NSWindowStyleMask,
-    NSWindowToolbarStyle,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSBackingStoreType, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSImage,
+    NSNormalWindowLevel, NSToolbar, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier,
+    NSToolbarItem, NSView, NSWindow, NSWindowStyleMask, NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSCopying, NSPoint, NSRect, NSSize, NSString, ns_string};
 
@@ -18,6 +20,11 @@ use crate::classes::{ActionTarget, ToolbarDelegate, WindowDelegate};
 
 pub struct TaskWindow {
     window: Retained<NSWindow>,
+    /// The window's content: the `.inspector` glass with the pane on top.
+    host: Retained<NSView>,
+    glass: Retained<NSGlassEffectView>,
+    /// The glass took the inspector's make already.
+    glass_done: Cell<bool>,
     _retained: Vec<Retained<AnyObject>>,
 }
 
@@ -53,6 +60,22 @@ impl TaskWindow {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
+        // The same appearance as the main window: the notes' ink is drawn for it
+        // (near-white), so a light system theme must not make the pane light.
+        window.setAppearance(
+            objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
+                objc2_app_kit::NSAppearanceNameDarkAqua
+            })
+            .as_deref(),
+        );
+        if let Ok(name) = std::env::var("YATT_APPEARANCE") {
+            let name = if name == "dark" {
+                unsafe { NSAppearanceNameDarkAqua }
+            } else {
+                unsafe { NSAppearanceNameAqua }
+            };
+            window.setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
+        }
         window.setLevel(NSNormalWindowLevel);
         window.setMinSize(NSSize::new(380.0, 360.0));
         window.setTitlebarAppearsTransparent(true);
@@ -99,27 +122,61 @@ impl TaskWindow {
         window.setToolbar(Some(&toolbar));
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         retained.push(Retained::<AnyObject>::from(Retained::into_super(toolbar)));
+        // The `.inspector` glass under the whole content, like the main
+        // window's sheet and Shortcuts' right block: the window is not opaque
+        // and shows what is behind it through the glass.
+        let host = NSView::new(mtm);
+        let glass = NSGlassEffectView::new(mtm);
+        glass.setStyle(NSGlassEffectViewStyle::Regular);
+        glass.setCornerRadius(0.0);
+        glass.setFrame(host.bounds());
+        glass.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        host.addSubview(&glass);
+        window.setContentView(Some(&host));
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
         Self {
             window,
+            host,
+            glass,
+            glass_done: Cell::new(false),
             _retained: retained,
         }
     }
 
-    /// Shows the pane in the window.
+    /// The glass takes the inspector glass's make (variant, appearance), the
+    /// same copy the main window's sheet gets: the task window then is the
+    /// `.inspector` material, not a plain one.
+    pub fn match_glass(&self, from: &NSGlassEffectView) {
+        if self.glass_done.replace(true) {
+            return;
+        }
+        crate::window::copy_glass_make(from, &self.glass);
+    }
+
+    /// Shows the pane in the window, on the glass.
     pub fn attach(&self, pane: &NSView) {
         unsafe {
             if pane.superview().is_some() {
                 pane.removeFromSuperview();
             }
         }
-        self.window.setContentView(Some(pane));
+        pane.setFrame(self.host.bounds());
+        pane.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        self.host.addSubview(pane);
         self.window.makeKeyAndOrderFront(None);
     }
 
-    /// Takes the pane out and hides the window; `blank` stands in as its content.
-    pub fn detach(&self, blank: &NSView) {
+    /// Takes the pane out and hides the window.
+    pub fn detach(&self, pane: &NSView) {
         self.window.orderOut(None);
-        self.window.setContentView(Some(blank));
+        pane.removeFromSuperview();
     }
 
     /// One of several windows: its own frame, not the shared autosaved one, and a

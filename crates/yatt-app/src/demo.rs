@@ -55,6 +55,73 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
         };
 
         wait(600).await;
+        if std::env::var_os("YATT_DEMO_WINBUG").is_some() {
+            // Task in its own window, closed, reopened in the sidebar: the
+            // panel's alphas every 50 ms, looking for a stuck fade.
+            sink(UiEvent::NewTask { color: None, title: "Окно".into(), status: Status::Backlog });
+            wait(600).await;
+            let ids = ids(cx, 0);
+            sink(UiEvent::OpenInWindow(ids[0]));
+            wait(900).await;
+            for f in 0..10 {
+                let (r, _, _, a) = window.demo_modal_state();
+                eprintln!("winbug,window,{f},{:.1},{:.1}x{:.1} alphas={a:?}", r.origin.x, r.size.width, r.size.height);
+                wait(50).await;
+            }
+            sink(UiEvent::ToggleExpand(ids[0]));
+            wait(900).await;
+            sink(UiEvent::OpenTask(ids[0]));
+            for f in 0..30 {
+                let (r, _, _, a) = window.demo_modal_state();
+                eprintln!("winbug,sidebar,{f},{:.1},{:.1}x{:.1} alphas={a:?}", r.origin.x, r.size.width, r.size.height);
+                wait(50).await;
+            }
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_WINBUG3").is_some() {
+            // Fast hands: window closed while the inspector's spring is still
+            // sliding, the task reopened at once.
+            sink(UiEvent::NewTask { color: None, title: "Скорость".into(), status: Status::Backlog });
+            wait(600).await;
+            let ids = ids(cx, 0);
+            sink(UiEvent::OpenTask(ids[0]));
+            wait(150).await;
+            sink(UiEvent::OpenInWindow(ids[0]));
+            wait(120).await;
+            sink(UiEvent::ToggleExpand(ids[0]));
+            wait(120).await;
+            sink(UiEvent::OpenTask(ids[0]));
+            for f in 0..40 {
+                let (r, _, _, a) = window.demo_modal_state();
+                eprintln!("winbug3,{f},{:.1},{:.1}x{:.1} alphas={a:?}", r.origin.x, r.size.width, r.size.height);
+                wait(40).await;
+            }
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
+        if std::env::var_os("YATT_DEMO_WINBUG2").is_some() {
+            // A in the sidebar, B in a window of its own; B's window closed,
+            // B reopened in the sidebar.
+            sink(UiEvent::NewTask { color: None, title: "А".into(), status: Status::Backlog });
+            sink(UiEvent::NewTask { color: None, title: "Б".into(), status: Status::Backlog });
+            wait(600).await;
+            let ids = ids(cx, 0);
+            sink(UiEvent::OpenTask(ids[0]));
+            wait(800).await;
+            sink(UiEvent::OpenInWindow(ids[1]));
+            wait(800).await;
+            sink(UiEvent::CloseWindow(ids[1]));
+            wait(600).await;
+            sink(UiEvent::OpenTask(ids[1]));
+            for f in 0..30 {
+                let (r, _, _, a) = window.demo_modal_state();
+                eprintln!("winbug2,sidebar,{f},{:.1},{:.1}x{:.1} alphas={a:?}", r.origin.x, r.size.width, r.size.height);
+                wait(50).await;
+            }
+            window.save_edits_then(move || sink(UiEvent::Quit));
+            return;
+        }
         if std::env::var_os("YATT_DEMO_WINDOWS").is_some() {
             // Three tasks: one in the inspector, two in windows of their own; each
             // window's editor typed into and undone separately.
@@ -76,6 +143,10 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
             window.demo_extra_type(ids[1], "Вторая", "заметка-второй");
             window.demo_extra_type(ids[2], "Третья", "заметка-третьей");
             wait(300).await;
+            for (i, id) in ids.iter().enumerate().skip(1) {
+                eprintln!("windows: png {i}: {}", window.demo_extra_png(*id, &format!("{dir}/extra-{i}.png")));
+                eprintln!("windows: state {i}: {}", window.demo_extra_state(*id));
+            }
             let mut rep = window.demo_extra_report();
             rep.sort_by_key(|(i, _)| ids.iter().position(|x| x == i));
             for (id, text) in &rep {
@@ -553,6 +624,15 @@ pub fn start(cx: &mut App, dir: String, ws: Entity<Workspace>, window: Rc<MainWi
                 });
             }
             wait(900).await;
+            if std::env::var_os("YATT_DEMO_TOOLBAR_PANE").is_some() {
+                let ids = ids(cx, 0);
+                if let Some(id) = ids.first() {
+                    sink(UiEvent::OpenTask(*id));
+                }
+                wait(900).await;
+            }
+            eprintln!("demo: {}", window.debug_toolbar());
+            window.demo_dump_toolbar_layout();
             shot("toolbar");
             for (i, (chip, middle)) in window.demo_chips().iter().enumerate() {
                 eprintln!(
