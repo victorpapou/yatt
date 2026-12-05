@@ -106,7 +106,6 @@ const HAIR: f64 = 0.67;
 /// The board's rim by the inspector: lighter than drawn (asked for), and its
 /// corners stop this many degrees short of the window's edge.
 const BOARD_RIM_ALPHA: f64 = 0.12;
-const BOARD_RIM_TRIM_DEG: f64 = 12.0;
 /// How far into the board the rim's strip reaches (the corner's radius
 /// and a little); it sticks 2 pt out past the board's edge.
 const RIM_STRIP: f64 = 20.0;
@@ -4082,22 +4081,11 @@ fn copy_glass_make(from: &objc2_app_kit::NSGlassEffectView, to: &objc2_app_kit::
 fn draw_board_rim(view: &NSView, rim: &objc2_quartz_core::CAShapeLayer) {
     let b = view.bounds();
     let edge = RIM_STRIP;
-    let rc = 16.0 + HAIR / 2.0;
-    let x = edge + HAIR / 2.0 - rc;
-    let (y0, y1) = (16.0, b.size.height - 16.0);
-    let trim = BOARD_RIM_TRIM_DEG.to_radians();
-    let half = std::f64::consts::FRAC_PI_2;
-    // The strip's own coordinates run upward unless the view is flipped.
-    let (a0, a1, a2, a3, cy0, cy1) = if view.isFlipped() {
-        (-half + trim, 0.0, 0.0, half - trim, y0, y1)
-    } else {
-        (half - trim, 0.0, 0.0, -half + trim, y1, y0)
-    };
+    // The outside stroke of the board's continuous corner (radius 16): the
+    // same curve, half a hair out, so it lies on the board's own edge.
+    let out = HAIR / 2.0;
     let path = CGMutablePath::new();
-    unsafe {
-        CGMutablePath::add_arc(Some(&path), std::ptr::null(), x, cy0, rc, a0, a1, view.isFlipped() == false);
-        CGMutablePath::add_arc(Some(&path), std::ptr::null(), x, cy1, rc, a2, a3, view.isFlipped() == false);
-    }
+    crate::style::continuous_right_side(&path, edge + out, -out, b.size.height + out, 16.0 + out);
     objc2_quartz_core::CATransaction::begin();
     objc2_quartz_core::CATransaction::setDisableActions(true);
     rim.setFrame(b);
