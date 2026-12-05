@@ -75,11 +75,12 @@ const RING_D_MINI: f64 = 34.0;
 const RING_LINE: f64 = 3.0;
 const PAD: f64 = 16.0;
 const GROUPING_KEY: &str = "grouping";
-/// A column is never narrower than this: four fit when the board is four times
-/// this wide, otherwise three do and the rest scroll in.
-const COLUMN_MIN_W: f64 = 240.0;
-/// … nor wider: past it the spare width becomes margins round the columns.
-const COLUMN_MAX_W: f64 = 300.0;
+/// A column's width, as drawn: the 216 pt card with 24 pt of air on each side.
+/// Four fit when the board is four times this wide, otherwise three do and the
+/// rest scroll in.
+const COLUMN_W: f64 = 264.0;
+const COLUMN_MIN_W: f64 = COLUMN_W;
+const COLUMN_MAX_W: f64 = COLUMN_W;
 /// The board's least width: three columns of the least width.
 const MIN_BOARD_W: f64 = 2.25 * COLUMN_MIN_W;
 /// The inspector's width.
@@ -2212,7 +2213,7 @@ impl Ui {
         ));
         self.place_capsule(false);
         self.set_new_color(self.new_color.get());
-        // Columns keep their 240–300 pt width; when they are narrower than the
+        // Columns keep their drawn 264 pt width; when they are narrower than the
         // board the spare width splits into equal margins on both sides.
         let col_w = (size.width / COLS as f64).floor().clamp(COLUMN_MIN_W, COLUMN_MAX_W);
         let margin = ((size.width - col_w * COLS as f64) / 2.0).max(0.0);
@@ -2592,28 +2593,31 @@ impl Ui {
         if show && panel.alphaValue() >= 0.999 {
             panel.setAlphaValue(0.0);
         }
-        let changes = move || {
-            item.animator().setCollapsed(!show);
-            panel.animator().setAlphaValue(if show { 1.0 } else { 0.0 });
-        };
-        // Closing: the inspector's own section stays in the toolbar until the pane
-        // has gone, so the toolbar over it stays transparent through the animation
-        // (taking the items away first lets the bar's own background show there).
-        // The items come off the moment the collapse lands, not on a timer.
+        // As in Radian: the pane is there at once (its spring lands in a couple
+        // of frames), its content fading in on the engine's own clock. The
+        // toolbar's section changes in the same frame, so nothing in it jumps.
+        crate::motion::quietly(|| item.setCollapsed(!show));
+        // The board takes what is left in the same frame.
+        self._split_view.layoutSubtreeIfNeeded();
+        self.fit_root();
         if !show && present > self.base_toolbar_len.get() {
-            let toolbar = self.toolbar.clone();
-            let base = self.base_toolbar_len.get();
-            let inspector = self.inspector.clone();
-            animate_with_completion(motion::INSPECTOR_SECS, changes, move || {
-                // Opened again meanwhile: leave it.
-                if inspector.isCollapsed() {
-                    while toolbar.items().len() > base {
-                        toolbar.removeItemAtIndex(toolbar.items().len() as isize - 1);
+            while self.toolbar.items().len() > self.base_toolbar_len.get() {
+                self.toolbar.removeItemAtIndex(self.toolbar.items().len() as isize - 1);
+            }
+        }
+        {
+            use crate::animation::{bind, clock::{Clock, DisplayClock}, tuning, value::Animated};
+            let clock: std::rc::Rc<dyn Clock> = std::rc::Rc::new(DisplayClock::of_window(&panel));
+            let fade = Animated::new(clock, tuning::FADE, panel.alphaValue(), {
+                let w = objc2::rc::Weak::from_retained(&panel);
+                move |a| {
+                    if let Some(p) = w.load() {
+                        p.setAlphaValue(a.clamp(0.0, 1.0));
                     }
                 }
             });
-        } else {
-            animate(true, motion::INSPECTOR_SECS, changes);
+            fade.to(if show { 1.0 } else { 0.0 }, None);
+            let _ = bind::alpha;
         }
     }
 

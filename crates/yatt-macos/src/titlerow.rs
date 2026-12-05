@@ -17,6 +17,8 @@ use objc2_quartz_core::CALayer;
 use objc2_app_kit::NSAnimatablePropertyContainer;
 use objc2_foundation::NSObjectNSKeyValueCoding;
 
+use crate::animation::clock::{Clock, DisplayClock};
+use crate::animation::value::Animated;
 use crate::classes::{ActionTarget, FlippedView, HoverView};
 use crate::durations::Durations;
 use crate::model::{TimerSnap, UiEvent, format_clock};
@@ -39,6 +41,8 @@ pub struct TitleRow {
     stopwatch: Rc<Cell<bool>>,
     /// Which mode's button is shown: (▶, 🍅).
     modes: Cell<(bool, bool)>,
+    /// The motion of the row, on the engine's layers (see `animation`).
+    anim: RowMotion,
     title_w: f64,
 }
 
@@ -171,6 +175,7 @@ impl TitleRow {
         pill.addSubview(&chevron);
         view.addSubview(&pill);
 
+        let anim = RowMotion::new(&view, &title, &clock_box, &play_box, &pill);
         let row = Self {
             view,
             title,
@@ -182,6 +187,7 @@ impl TitleRow {
             pill,
             stopwatch,
             modes: Cell::new((true, true)),
+            anim,
             title_w,
         };
         row.clock_box.setFrameOrigin(NSPoint::new(22.0, 0.0));
@@ -207,15 +213,19 @@ impl TitleRow {
         let cw = self.clock.width().max(1.0);
         self.clock_box.setFrameSize(NSSize::new(cw, 44.0));
         self.clock.view.setFrameOrigin(NSPoint::new(0.0, (44.0 - CLOCK_H) / 2.0));
-        crate::window::animate(animated && !crate::motion::reduce_motion(), SWAP_SECS, || {
+        self.play_box.setFrameSize(play_f.size);
+        self.pill.setFrameSize(pill_f.size);
+        for (v, f) in [(&self.anim.play_x, play_f), (&self.anim.pill_x, pill_f)] {
             if animated {
-                self.play_box.animator().setFrame(play_f);
-                self.pill.animator().setFrame(pill_f);
+                v.to(f.origin.x, None);
             } else {
-                self.play_box.setFrame(play_f);
-                self.pill.setFrame(pill_f);
+                v.set(f.origin.x);
             }
-        });
+        }
+        if !animated {
+            self.play_box.setFrameOrigin(play_f.origin);
+            self.pill.setFrameOrigin(pill_f.origin);
+        }
     }
 
     pub fn update(&self, t: &TimerSnap) {
@@ -259,98 +269,84 @@ impl TitleRow {
         if was != on {
             let (out, inn): (&NSView, &NSView) =
                 if on { (&self.title, &self.clock_box) } else { (&self.clock_box, &self.title) };
-            swap(out, inn);
+            let _ = (out, inn);
+            self.anim.swap(on);
         }
-        for (v, want, old) in [
-            (&*self.play_box as &NSView, modes.0, old_modes.0),
-            (&self.pill, modes.1, old_modes.1),
-        ] {
+        for (v, want, old) in [(&self.anim.play_in, modes.0, old_modes.0), (&self.anim.pill_in, modes.1, old_modes.1)] {
             if want != old {
-                fade(v, want);
+                v.to(if want { 1.0 } else { 0.0 }, None);
             }
         }
         self.layout(changed);
     }
 }
 
-const SWAP_SECS: f64 = 0.35;
-
-/// Rests a view of the row at its place: the title's line.
-fn home(v: &NSView) -> NSPoint {
-    let f = v.frame();
-    NSPoint::new(22.0, if f.size.height > 43.0 { 0.0 } else { 1.0 })
+/// The row's motion, built from the engine's layers: presets by role
+/// (`tuning`), a display-link clock, animated values and bindings. Nothing
+/// here knows how springs or frames work.
+struct RowMotion {
+    /// How present the title and the clock are, 0..1.
+    title_in: Animated,
+    clock_in: Animated,
+    /// Which way each of them moves now: +1 coming up from below, -1 leaving upwards.
+    title_dir: Rc<Cell<f64>>,
+    clock_dir: Rc<Cell<f64>>,
+    play_in: Animated,
+    pill_in: Animated,
+    play_x: Animated,
+    pill_x: Animated,
 }
 
-/// `out` leaves upwards and `inn` comes up from below, both fading and blurring.
-fn swap(out: &NSView, inn: &NSView) {
-    const SHIFT: f64 = 16.0;
-    let (oh, ih) = (home(out), home(inn));
-    inn.setHidden(false);
-    inn.setWantsLayer(true);
-    out.setWantsLayer(true);
-    if crate::motion::reduce_motion() {
-        inn.setFrameOrigin(ih);
-        inn.setAlphaValue(1.0);
-        out.setAlphaValue(0.0);
-        out.setHidden(true);
-        return;
-    }
-    inn.setFrameOrigin(NSPoint::new(ih.x, ih.y + SHIFT));
-    inn.setAlphaValue(0.0);
-    let (o, i) = (objc2::Message::retain(out), objc2::Message::retain(inn));
-    let gone = o.clone();
-    crate::window::animate_with_completion(
-        SWAP_SECS,
-        || {
-            i.animator().setFrameOrigin(ih);
-            i.animator().setAlphaValue(1.0);
-            o.animator().setFrameOrigin(NSPoint::new(oh.x, oh.y - SHIFT));
-            o.animator().setAlphaValue(0.0);
-        },
-        move || {
-            if gone.alphaValue() < 0.01 {
-                gone.setHidden(true);
-                gone.setFrameOrigin(oh);
-            }
-        },
-    );
-    animate_blur(inn, 4.0, 0.0);
-    animate_blur(out, 0.0, 4.0);
-}
+/// How far the title and the clock travel as they trade places.
+const SHIFT: f64 = 16.0;
+/// Their blur when away.
+const BLUR: f64 = 4.0;
 
-/// Shows or hides a button of the row, fading and scaling about its centre.
-fn fade(v: &NSView, show: bool) {
-    v.setWantsLayer(true);
-    if show {
-        v.setHidden(false);
+impl RowMotion {
+    fn new(row: &NSView, title: &NSView, clock: &NSView, play: &NSView, pill: &NSView) -> Self {
+        use crate::animation::{bind, tuning};
+        let clock_src: Rc<dyn Clock> = Rc::new(DisplayClock::new(row));
+        let text = |v: &NSView, home_y: f64, dir: &Rc<Cell<f64>>, x0: f64| {
+            let (alpha, blur, y) = (bind::alpha(v), bind::blur(v), bind::y(v));
+            let dir = dir.clone();
+            Animated::new(clock_src.clone(), tuning::HEADER_SWAP, x0, move |p| {
+                alpha(p);
+                blur((1.0 - p) * BLUR);
+                y(home_y + (1.0 - p) * SHIFT * dir.get());
+            })
+        };
+        let title_dir = Rc::new(Cell::new(1.0));
+        let clock_dir = Rc::new(Cell::new(1.0));
+        let title_in = text(title, title.frame().origin.y, &title_dir, 1.0);
+        let clock_in = text(clock, 0.0, &clock_dir, 0.0);
+        let button = |v: &NSView| {
+            let (alpha, scale) = (bind::alpha(v), bind::scale(v));
+            Animated::new(clock_src.clone(), tuning::HEADER_BUTTON, 1.0, move |p| {
+                alpha(p);
+                scale(0.8 + 0.2 * p);
+            })
+        };
+        let (play_in, pill_in) = (button(play), button(pill));
+        let slide = |v: &NSView| Animated::new(clock_src.clone(), tuning::HEADER_SWAP, v.frame().origin.x, bind::x(v));
+        let (play_x, pill_x) = (slide(play), slide(pill));
+        Self { title_in, clock_in, title_dir, clock_dir, play_in, pill_in, play_x, pill_x }
     }
-    let r = objc2::Message::retain(v);
-    let done = r.clone();
-    crate::window::animate_with_completion(
-        if crate::motion::reduce_motion() { 0.0 } else { SWAP_SECS },
-        || r.animator().setAlphaValue(if show { 1.0 } else { 0.0 }),
-        move || {
-            if !show && done.alphaValue() < 0.01 {
-                done.setHidden(true);
-            }
-        },
-    );
-    if let Some(layer) = v.layer() {
-        use objc2_quartz_core::{CABasicAnimation, CAMediaTiming};
-        let a = CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform.scale")));
-        let (from, to) = if show { (0.8, 1.0) } else { (1.0, 0.8) };
-        unsafe {
-            a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
-            a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
+
+    /// The clock comes in (`on`) or the title does: the one arriving comes up
+    /// from below, the one leaving goes on upwards, as one discrete text change.
+    fn swap(&self, on: bool) {
+        let (inn, inn_dir, out, out_dir) = if on {
+            (&self.clock_in, &self.clock_dir, &self.title_in, &self.title_dir)
+        } else {
+            (&self.title_in, &self.title_dir, &self.clock_in, &self.clock_dir)
+        };
+        inn_dir.set(1.0);
+        if inn.value() < 0.01 {
+            inn.set(0.0);
         }
-        a.setDuration(SWAP_SECS);
-        a.setRemovedOnCompletion(false);
-        a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
-        layer.addAnimation_forKey(&a, Some(ns_string!("row.scale")));
-        if show {
-            // Settle at full size for good once it is in.
-            layer.removeAnimationForKey(ns_string!("row.scale.rest"));
-        }
+        inn.to(1.0, None);
+        out_dir.set(-1.0);
+        out.to(0.0, None);
     }
 }
 
