@@ -107,8 +107,9 @@ impl Modal {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         panel.addSubview(&material);
-        // The design's pane is a flat near-black.
-        material.setHidden(true);
+        // The inspector's own translucent material (the window is not opaque, so it
+        // shows what lies behind the window, blurred).
+        material.setState(objc2_app_kit::NSVisualEffectState::Active);
         panel.setWantsLayer(true);
         // The pane is the window's glass itself: nothing of its own behind it.
         let content = &panel;
