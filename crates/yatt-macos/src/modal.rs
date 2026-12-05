@@ -114,9 +114,11 @@ impl Modal {
         // The pane is the window's glass itself: nothing of its own behind it.
         let content = &panel;
         let title = NSTextField::textFieldWithString(ns_string!(""), mtm);
+        // Semibold (asked for), with Notion's placeholder when it is empty.
         title.setFont(Some(&NSFont::systemFontOfSize_weight(22.0, unsafe {
-            objc2_app_kit::NSFontWeightRegular
+            objc2_app_kit::NSFontWeightSemibold
         })));
+        title.setPlaceholderString(Some(ns_string!("Без названия")));
         // `textFieldWithString` makes a read-only label; the title must be typed into.
         title.setEditable(true);
         title.setSelectable(true);
@@ -126,7 +128,7 @@ impl Modal {
         title.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
         title.setUsesSingleLineMode(false);
-        title.setMaximumNumberOfLines(3);
+        title.setMaximumNumberOfLines(0);
         if let Some(cell) = title.cell() {
             cell.setSendsActionOnEndEditing(true);
             cell.setScrollable(false);
@@ -151,6 +153,32 @@ impl Modal {
                 title.setAction(Some(ActionTarget::sel()));
             }
             retained.push(Retained::into_super(Retained::into_super(target)));
+        }
+
+        // The title grows and shrinks with what is typed: lay the page out again.
+        {
+            let pane = ObjcWeak::from_retained(&panel);
+            let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                if let Some(p) = pane.load()
+                    && let Some(f) = objc2::DefinedClass::ivars(&*p).on_layout.borrow().as_ref()
+                {
+                    f();
+                }
+            });
+            for name in [
+                unsafe { objc2_app_kit::NSControlTextDidChangeNotification },
+                unsafe { objc2_app_kit::NSControlTextDidEndEditingNotification },
+            ] {
+                let observer = unsafe {
+                    objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        Some(&title),
+                        None,
+                        &block,
+                    )
+                };
+                retained.push(unsafe { Retained::cast_unchecked::<AnyObject>(observer) });
+            }
         }
 
         let stats = small_label(mtm);
@@ -462,20 +490,40 @@ impl Modal {
         for r in &self.rules {
             r.setHidden(true);
         }
-        let title_h = self.title.cell().map_or(28.0, |c| {
-            c.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(iw, 90.0))).height
+        // The title wraps to whatever it needs (an empty one keeps its
+        // placeholder's line).
+        // While it is typed into, the text is the field editor's, not the cell's:
+        // measure that on a copy of the cell.
+        let title_h: f64 = self.title.cell().map_or(28.0, |c| {
+            let typed = self.title.currentEditor().map(|e| e.string());
+            let measure: Retained<objc2_app_kit::NSCell> = match &typed {
+                Some(t) => {
+                    let copy: Retained<objc2_app_kit::NSCell> = unsafe { Retained::cast_unchecked(objc2_foundation::NSCopying::copy(&*c)) };
+                    copy.setStringValue(t);
+                    copy
+                }
+                None => c,
+            };
+            measure.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(iw, 10_000.0))).height
         });
-        let title_h = title_h.clamp(28.0, 84.0);
-        let header_h = title_h + 12.0;
+        let title_h = title_h.max(28.0);
+        self.title.setFrameSize(NSSize::new(iw, title_h));
+        // As in Notion: the title is the page's first block, inside what scrolls,
+        // typed into in place. The field's cell keeps 2 pt: the text itself
+        // starts at the pad.
+        let in_page = self.editor.set_header(&self.title, pad - 2.0, title_h);
+        let header_h = if in_page { 0.0 } else { title_h + 12.0 };
+        self.rename.setHidden(in_page);
         self.rename.setFrame(NSRect::new(
             NSPoint::new(0.0, top),
             NSSize::new(w, header_h),
         ));
-        // The field's cell keeps 2 pt: the text itself starts at the pad.
-        self.title.setFrame(NSRect::new(
-            NSPoint::new(pad - 2.0, ty),
-            NSSize::new(iw, title_h),
-        ));
+        if !in_page {
+            self.title.setFrame(NSRect::new(
+                NSPoint::new(pad - 2.0, ty),
+                NSSize::new(iw, title_h),
+            ));
+        }
         // The look button is only the picker's anchor, at the pane's top right
         // (its real button is in the toolbar's inspector section).
         self.look.setFrame(NSRect::new(

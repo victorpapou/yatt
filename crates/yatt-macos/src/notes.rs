@@ -535,6 +535,21 @@ impl NotesEditor {
         }
     }
 
+    /// Puts `view` at the top of the text, inside what scrolls, with the text
+    /// starting `height` below it (Notion's title, which is part of the page).
+    pub fn set_header(&self, view: &NSView, x: f64, height: f64) {
+        let inset = self.text.textContainerInset();
+        let parent = unsafe { view.superview() };
+        if parent.as_deref().map(|p| p as *const NSView) != Some(&**self.text as *const _ as *const NSView) {
+            self.text.addSubview(view);
+        }
+        view.setFrameOrigin(NSPoint::new(x, HEADER_TOP));
+        let top = HEADER_TOP + height + HEADER_GAP;
+        if (inset.height - top).abs() > 0.25 {
+            self.text.setTextContainerInset(NSSize::new(inset.width, top));
+        }
+    }
+
     /// What takes the keyboard when the pane opens.
     pub fn responder(&self) -> &NSView {
         &self.text
@@ -1609,7 +1624,23 @@ pub enum AnyEditor {
     Web(crate::editor::NotesEditor),
 }
 
+/// The page title's top and the room under it, inside the notes' scroll.
+const HEADER_TOP: f64 = 12.0;
+const HEADER_GAP: f64 = 12.0;
+
 impl AnyEditor {
+    /// The title inside the page, where the editor can hold it (the native
+    /// one); false when it cannot, and the title stays above it.
+    pub fn set_header(&self, view: &NSView, x: f64, height: f64) -> bool {
+        match self {
+            Self::Native(e) => {
+                e.set_header(view, x, height);
+                true
+            }
+            Self::Web(_) => false,
+        }
+    }
+
     pub fn new(mtm: MainThreadMarker, on_msg: impl Fn(EditorMsg) + 'static) -> Self {
         if std::env::var_os("YATT_WEB_EDITOR").is_some() {
             Self::Web(crate::editor::NotesEditor::new(mtm, on_msg))
