@@ -2,7 +2,7 @@
 //! ▶ (the stopwatch; ⏸ while it runs), the 🍅 pill with its lengths menu, and,
 //! only while a timer is on, the clock with skip and stop.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
@@ -11,6 +11,8 @@ use objc2::{MainThreadMarker};
 use objc2_app_kit::{NSButton, NSColor, NSFont, NSFontWeightBold, NSFontWeightMedium, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use objc2_quartz_core::CALayer;
+use objc2_app_kit::NSAnimatablePropertyContainer;
+use objc2_foundation::NSObjectNSKeyValueCoding;
 
 use crate::classes::{ActionTarget, FlippedView};
 use crate::durations::Durations;
@@ -24,7 +26,10 @@ pub struct TitleRow {
     pub view: Retained<FlippedView>,
     play: Retained<NSButton>,
     pill: Retained<FlippedView>,
-    clock: Retained<NSTextField>,
+    /// The clock's pill: it comes in beside 🍅 while a timer is on.
+    clock_box: Retained<FlippedView>,
+    clock: NumericClock,
+    on: Cell<bool>,
     skip: Retained<NSButton>,
     stop: Retained<NSButton>,
     /// What ▶ does now.
@@ -113,10 +118,13 @@ impl TitleRow {
         pill.addSubview(&chevron);
         view.addSubview(&pill);
 
-        let clock = NSTextField::labelWithString(ns_string!(""), mtm);
-        clock.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(17.0, unsafe { NSFontWeightMedium })));
-        clock.setTextColor(Some(&srgb(0xed, 1.0)));
-        view.addSubview(&clock);
+        let clock_box = FlippedView::new(mtm, NSRect::ZERO);
+        disc(&clock_box, 18.0);
+        clock_box.setAlphaValue(0.0);
+        clock_box.setHidden(true);
+        let clock = NumericClock::new(mtm);
+        clock_box.addSubview(&clock.view);
+        view.addSubview(&clock_box);
         let skip = {
             let sink = sink.clone();
             symbol_button(mtm, "forward.end.fill", "Пропустить (⌘])", retained, move || sink(UiEvent::Skip))
@@ -126,28 +134,33 @@ impl TitleRow {
             symbol_button(mtm, "stop.fill", "Стоп (⌘.)", retained, move || sink(UiEvent::Stop))
         };
         for b in [&skip, &stop] {
-            disc(b, 16.0);
+            disc(b, 18.0);
             b.setHidden(true);
+            b.setAlphaValue(0.0);
             view.addSubview(b);
         }
-        let row = Self { view, play, pill, clock, skip, stop, stopwatch, title_w };
+        let row = Self { view, play, pill, clock_box, clock, on: Cell::new(false), skip, stop, stopwatch, title_w };
         row.layout();
         row
     }
 
+    /// Every control is 36 pt tall with 8 pt between them, as drawn.
     fn layout(&self) {
+        const H: f64 = 36.0;
+        const GAP: f64 = 8.0;
         let mut x = 22.0 + self.title_w + 18.0;
-        self.play.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(36.0, 36.0)));
-        x += 40.0;
-        self.pill.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(58.0, 36.0)));
-        x += 58.0 + 14.0;
-        let w = self.clock.fittingSize().width.ceil();
-        self.clock.setFrame(NSRect::new(NSPoint::new(x, 11.0), NSSize::new(w, 22.0)));
-        x += w + 10.0;
+        self.play.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(H, H)));
+        x += H + GAP;
+        self.pill.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(58.0, H)));
+        x += 58.0 + GAP;
+        let w = self.clock.width() + 2.0 * 14.0;
+        self.clock_box.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(w, H)));
+        self.clock.view.setFrameOrigin(NSPoint::new(14.0, (H - CLOCK_H) / 2.0));
+        x += w + GAP;
         for b in [&self.skip, &self.stop] {
+            b.setFrame(NSRect::new(NSPoint::new(x, 4.0), NSSize::new(H, H)));
             if !b.isHidden() {
-                b.setFrame(NSRect::new(NSPoint::new(x, 6.0), NSSize::new(32.0, 32.0)));
-                x += 36.0;
+                x += H + GAP;
             }
         }
     }
@@ -165,10 +178,168 @@ impl TitleRow {
         };
         self.play.setImage(crate::window::symbol(name, tip).as_deref());
         self.play.setToolTip(Some(&NSString::from_str(tip)));
-        let text = if on { format_clock(t.clock_ms) } else { String::new() };
-        self.clock.setStringValue(&NSString::from_str(&text));
-        self.skip.setHidden(!(on && t.can_skip));
-        self.stop.setHidden(!t.can_stop);
+        let was = self.on.replace(on);
+        if on {
+            // The first time on, the digits are there at once; then each one that
+            // changes rolls over.
+            self.clock.set(&format_clock(t.clock_ms), was);
+        }
+        let skip = on && t.can_skip;
+        let stop = t.can_stop;
+        let shown = [(&*self.clock_box as &NSView, on), (&self.skip, skip), (&self.stop, stop)];
+        for (v, want) in shown {
+            if want && v.isHidden() {
+                v.setHidden(false);
+                v.setAlphaValue(0.0);
+            }
+        }
         self.layout();
+        crate::window::animate(true, 0.25, || {
+            for (v, want) in shown {
+                v.animator().setAlphaValue(if want { 1.0 } else { 0.0 });
+            }
+        });
+        for (v, want) in shown {
+            if !want {
+                let v = objc2::rc::Weak::from_retained(&objc2::Message::retain(v));
+                let block = block2::RcBlock::new(move |_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                    if let Some(v) = v.load()
+                        && v.alphaValue() < 0.01
+                    {
+                        v.setHidden(true);
+                    }
+                });
+                unsafe {
+                    objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, false, &block);
+                }
+            }
+        }
     }
+}
+
+const CLOCK_H: f64 = 22.0;
+const CLOCK_SIZE: f64 = 17.0;
+
+/// The clock as macOS shows a numeric text transition: the characters sit in
+/// fixed slots, and a digit that changes slides out upwards, fading and
+/// blurring, as the new one comes up from below.
+struct NumericClock {
+    view: Retained<FlippedView>,
+    mtm: MainThreadMarker,
+    chars: RefCell<Vec<(char, Retained<NSTextField>)>>,
+}
+
+impl NumericClock {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let view = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(0.0, CLOCK_H)));
+        view.setWantsLayer(true);
+        if let Some(l) = view.layer() {
+            l.setMasksToBounds(true);
+        }
+        Self { view, mtm, chars: RefCell::new(Vec::new()) }
+    }
+
+    fn glyph(&self, c: char) -> Retained<NSTextField> {
+        let l = NSTextField::labelWithString(&NSString::from_str(&c.to_string()), self.mtm);
+        l.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(CLOCK_SIZE, unsafe { NSFontWeightMedium })));
+        l.setTextColor(Some(&srgb(0xed, 1.0)));
+        l.setWantsLayer(true);
+        l.setLayerUsesCoreImageFilters(true);
+        l
+    }
+
+    fn advance(c: char) -> f64 {
+        if c.is_ascii_digit() { 10.4 } else { 5.6 }
+    }
+
+    fn width(&self) -> f64 {
+        self.chars.borrow().iter().map(|(c, _)| Self::advance(*c)).sum::<f64>().ceil()
+    }
+
+    fn set(&self, text: &str, animated: bool) {
+        let new: Vec<char> = text.chars().collect();
+        let mut chars = self.chars.borrow_mut();
+        let same_shape = chars.len() == new.len();
+        let mut x = 0.0;
+        let mut next = Vec::with_capacity(new.len());
+        for (i, c) in new.iter().enumerate() {
+            let w = Self::advance(*c);
+            let slot = NSRect::new(NSPoint::new(x - 2.0, 0.0), NSSize::new(w + 4.0, CLOCK_H));
+            match chars.get(i) {
+                Some((old, label)) if *old == *c => {
+                    label.setFrame(slot);
+                    next.push((*c, label.clone()));
+                }
+                prev => {
+                    let label = self.glyph(*c);
+                    self.view.addSubview(&label);
+                    if animated && same_shape {
+                        roll(&label, prev.map(|(_, l)| l.clone()), slot);
+                    } else {
+                        label.setFrame(slot);
+                        if let Some((_, l)) = prev {
+                            l.removeFromSuperview();
+                        }
+                    }
+                    next.push((*c, label));
+                }
+            }
+            x += w;
+        }
+        for (_, l) in chars.iter().skip(new.len()) {
+            l.removeFromSuperview();
+        }
+        *chars = next;
+        drop(chars);
+        let w = self.width();
+        self.view.setFrameSize(NSSize::new(w, CLOCK_H));
+    }
+}
+
+/// The new glyph comes up from below into `slot` as the old one leaves upwards.
+fn roll(new: &NSTextField, old: Option<Retained<NSTextField>>, slot: NSRect) {
+    const SHIFT: f64 = 9.0;
+    let below = NSRect::new(NSPoint::new(slot.origin.x, slot.origin.y + SHIFT), slot.size);
+    let above = NSRect::new(NSPoint::new(slot.origin.x, slot.origin.y - SHIFT), slot.size);
+    new.setFrame(below);
+    new.setAlphaValue(0.0);
+    let new_r = objc2::Message::retain(new);
+    let old_c = old.clone();
+    crate::window::animate_with_completion(
+        0.3,
+        || {
+            new_r.animator().setFrame(slot);
+            new_r.animator().setAlphaValue(1.0);
+            if let Some(o) = &old_c {
+                o.animator().setFrame(above);
+                o.animator().setAlphaValue(0.0);
+            }
+        },
+        move || {
+            if let Some(o) = &old {
+                o.removeFromSuperview();
+            }
+        },
+    );
+    animate_blur(new, 3.0, 0.0);
+    if let Some(o) = &old_c {
+        animate_blur(o, 0.0, 3.0);
+    }
+}
+
+/// Blurs `v` from `from` to `to` points over the roll, on a filter of its layer.
+fn animate_blur(v: &NSView, from: f64, to: f64) {
+    use objc2_quartz_core::{CABasicAnimation, CAMediaTiming};
+    let Some(layer) = v.layer() else { return };
+    let Some(f) = crate::style::gaussian(to) else { return };
+    unsafe { f.setValue_forKey(Some(ns_string!("blur")), ns_string!("name")) };
+    let filters = objc2_foundation::NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(f))]);
+    unsafe { layer.setFilters(Some(&filters)) };
+    let a = CABasicAnimation::animationWithKeyPath(Some(ns_string!("filters.blur.inputRadius")));
+    unsafe {
+        a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
+        a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
+    }
+    a.setDuration(0.3);
+    layer.addAnimation_forKey(&a, Some(ns_string!("numeric.blur")));
 }
