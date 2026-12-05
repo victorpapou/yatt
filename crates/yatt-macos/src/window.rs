@@ -335,7 +335,9 @@ impl MainWindow {
         // The board runs under the toolbar; the system softens the edge where
         // each column's rows go under it (the columns are split-view items, so
         // all three get the same effect).
-        window.setTitlebarAppearsTransparent(false);
+        // Transparent: no titlebar background of its own, so the bar never
+        // lights up when the mouse goes over it.
+        window.setTitlebarAppearsTransparent(true);
         // The system's own separator, as in Finder: the line shows when content has
         // gone under the toolbar and not before.
         window.setTitlebarSeparatorStyle(objc2_app_kit::NSTitlebarSeparatorStyle::None);
