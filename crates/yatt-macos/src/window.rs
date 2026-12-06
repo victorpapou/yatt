@@ -869,8 +869,8 @@ impl MainWindow {
         // The pane itself is the system's inspector glass (the window is not
         // opaque, so it shows what is behind the window); round the board's
         // corners the window shows the design's tint, #0C0C0C at 85%.
-        window.setOpaque(false);
-        window.setBackgroundColor(Some(&NSColor::underPageBackgroundColor().colorWithAlphaComponent(0.85)));
+        window.setOpaque(true);
+        // Opaque, as the note window: a non-opaque window gets a darker system edge.
         // Round the board's corners the window is the same inspector material as
         // the pane, never a dark hole.
         let under_view: Retained<NSView>;
@@ -920,7 +920,7 @@ impl MainWindow {
             sv.addSubview_positioned_relativeTo(&base, objc2_app_kit::NSWindowOrderingMode::Below, Some(&under));
             under_view = Retained::into_super(under_fx);
         }
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
         hscroll.setWantsLayer(true);
         hscroll.setDrawsBackground(true);
         hscroll.setBackgroundColor(&NSColor::windowBackgroundColor());
