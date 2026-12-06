@@ -582,6 +582,9 @@ impl Board {
         }
         self.geom.set(geom);
         self.height.set(height);
+        for ci in 0..COLS {
+            self.place_heads(ci, self.grouping.get() != Grouping::None);
+        }
         self.overlay_dy.set(overlay_dy);
         self.retarget();
         // A resize moves the columns under the cards: put the cards there now
@@ -718,6 +721,11 @@ impl Board {
     /// and takes its place (as in Finder).
     fn place_heads(&self, ci: usize, show: bool) {
         let col = &self.cols[ci];
+        // Nothing until the scroll view has its home: the column's header goes
+        // there, never into the scrolling document.
+        if unsafe { col.scroll.superview() }.is_none() {
+            return;
+        }
         let mut heads = col.heads.borrow_mut();
         let is_list = true;
         let groups: Vec<(usize, String)> = if show && is_list {
