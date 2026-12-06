@@ -635,7 +635,9 @@ impl Modal {
             if scroll.contentInsets().top != editor_top {
                 scroll.setContentInsets(inset);
             }
-            fade_edges(&scroll.contentView(), editor_top);
+            if std::env::var_os("YATT_NO_FADE").is_none() {
+                fade_edges(&scroll.contentView(), editor_top);
+            }
         }
         self.editor.set_page_width(w);
     }
@@ -1049,3 +1051,4 @@ fn fade_edges(clip: &NSView, top: f64) {
     mask.setFrame(b);
     CATransaction::commit();
 }
+

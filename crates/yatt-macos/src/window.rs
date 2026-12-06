@@ -851,6 +851,13 @@ impl MainWindow {
             (item, vc_keep)
         };
         let (inspector, inspector_vc) = inspector;
+        // The system's soft scroll edges (its progressive blur) over the
+        // notes, at the pane's top and bottom: accessories of the pane's
+        // split item with the soft style, as AppKit offers it (macOS 26.1).
+        if std::env::var_os("YATT_NO_SOFT_EDGES").is_none() {
+            soft_edge_accessories(mtm, &inspector);
+            soft_titlebar(mtm, &window);
+        }
         // The split-view controller is the window's own content controller, as in
         // Finder, so the toolbar knows the three columns and gives each one its
         // scroll edge effect. Everything else (board, modal) lies over it in
@@ -3183,7 +3190,9 @@ impl Ui {
     /// one (a lighter pane, a darker hole round the board's corners): the
     /// pane leaves it and stands on the window's glass like everything else.
     fn unify_pane_glass(&self) {
-        if std::env::var_os("YATT_NO_UNIFY").is_some() {
+        // The inspector keeps its own native glass: the system's soft scroll
+        // edge then lies over the notes under the bar, one material with it.
+        if std::env::var_os("YATT_UNIFY").is_none() {
             return;
         }
         // The pane is taken out of the inspector's own glass and stands on
@@ -4066,6 +4075,69 @@ fn reveal_pane_buttons(window: &NSWindow, edge: f64) {
         layer.addAnimation_forKey(&anim(ns_string!("opacity"), 0.0, 1.0), Some(ns_string!("revealFade")));
         layer.addAnimation_forKey(&anim(ns_string!("filters.reveal.inputRadius"), BUTTON_REVEAL_BLUR, 0.0), Some(ns_string!("revealBlur")));
     }
+}
+
+/// Height of the pane's soft-edge accessories, in points.
+const SOFT_EDGE_H: f64 = 1.0;
+
+/// Adds a top and a bottom accessory to `item` whose preferred scroll edge
+/// effect is the system's soft style: the notes scrolling under them blur
+/// and fade natively. Does nothing where the system lacks the API.
+fn soft_edge_accessories(mtm: MainThreadMarker, item: &objc2_app_kit::NSSplitViewItem) {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, sel};
+    let (Some(acc_cls), Some(style_cls)) = (
+        AnyClass::get(c"NSSplitViewItemAccessoryViewController"),
+        AnyClass::get(c"NSScrollEdgeEffectStyle"),
+    ) else {
+        return;
+    };
+    let responds: bool = unsafe { msg_send![item, respondsToSelector: sel!(addBottomAlignedAccessoryViewController:)] };
+    if !responds {
+        return;
+    }
+    let soft: Option<Retained<AnyObject>> = unsafe { msg_send![style_cls, softStyle] };
+    let Some(soft) = soft else { return };
+    for bottom in [false, true] {
+        unsafe {
+            let acc: Retained<AnyObject> = msg_send![acc_cls, new];
+            let view = NSView::new(mtm);
+            view.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(10.0, SOFT_EDGE_H)));
+            let _: () = msg_send![&*acc, setView: &*view];
+            let _: () = msg_send![&*acc, setAutomaticallyAppliesContentInsets: false];
+            let can: bool = msg_send![&*acc, respondsToSelector: sel!(setPreferredScrollEdgeEffectStyle:)];
+            if can {
+                let _: () = msg_send![&*acc, setPreferredScrollEdgeEffectStyle: &*soft];
+            }
+            if bottom {
+                let _: () = msg_send![item, addBottomAlignedAccessoryViewController: &*acc];
+            } else {
+                let _: () = msg_send![item, addTopAlignedAccessoryViewController: &*acc];
+            }
+        }
+    }
+}
+
+/// A titlebar accessory with the system's soft scroll edge: what scrolls
+/// under the toolbar blurs into it softly, not under a hard cut.
+pub(crate) fn soft_titlebar(mtm: MainThreadMarker, window: &NSWindow) {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, sel};
+    let Some(style_cls) = AnyClass::get(c"NSScrollEdgeEffectStyle") else { return };
+    let soft: Option<Retained<AnyObject>> = unsafe { msg_send![style_cls, softStyle] };
+    let Some(soft) = soft else { return };
+    let acc = objc2_app_kit::NSTitlebarAccessoryViewController::new(mtm);
+    let view = NSView::new(mtm);
+    view.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(10.0, 0.0)));
+    acc.setView(&view);
+    acc.setLayoutAttribute(objc2_app_kit::NSLayoutAttribute::Bottom);
+    unsafe {
+        let can: bool = msg_send![&*acc, respondsToSelector: sel!(setPreferredScrollEdgeEffectStyle:)];
+        if can {
+            let _: () = msg_send![&*acc, setPreferredScrollEdgeEffectStyle: &*soft];
+        }
+    }
+    window.addTitlebarAccessoryViewController(&acc);
 }
 
 // ---- helpers ----
