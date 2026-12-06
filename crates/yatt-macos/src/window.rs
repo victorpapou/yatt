@@ -907,7 +907,12 @@ impl MainWindow {
             base.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
             base.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
             base.setState(objc2_app_kit::NSVisualEffectState::FollowsWindowActiveState);
-            base.setFrame(sv.bounds());
+            // Past every edge too, like the glass: no rim of its own at the
+            // window's edge.
+            base.setFrame(NSRect::new(
+                NSPoint::new(b.origin.x - 4.0, b.origin.y - 4.0),
+                NSSize::new(b.size.width + 8.0, b.size.height + 8.0),
+            ));
             base.setAutoresizingMask(
                 objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
