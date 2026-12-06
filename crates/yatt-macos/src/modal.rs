@@ -623,12 +623,20 @@ impl Modal {
             NSSize::new(w, 1.0),
         ));
         let editor_top = top + header_h;
-        let editor_size = NSSize::new(w, (h - editor_top).max(0.0));
+        // The notes run up under the bar, inset by it: the system's own soft
+        // scroll edge (its progressive blur) lies over them up there.
+        let editor_size = NSSize::new(w, h.max(0.0));
         self.editor_clip
-            .setFrame(NSRect::new(NSPoint::new(0.0, editor_top), editor_size));
-        self.editor
-            .view()
             .setFrame(NSRect::new(NSPoint::ZERO, editor_size));
+        let view = self.editor.view();
+        view.setFrame(NSRect::new(NSPoint::ZERO, editor_size));
+        if let Some(scroll) = view.downcast_ref::<objc2_app_kit::NSScrollView>() {
+            let inset = objc2_foundation::NSEdgeInsets { top: editor_top, left: 0.0, bottom: 0.0, right: 0.0 };
+            if scroll.contentInsets().top != editor_top {
+                scroll.setContentInsets(inset);
+            }
+            fade_edges(&scroll.contentView(), editor_top);
+        }
         self.editor.set_page_width(w);
     }
 
@@ -969,4 +977,75 @@ mod tests {
         assert_eq!(checklist(a).len(), 2);
         assert!(checklist(b).is_empty());
     }
+}
+
+/// Height of the notes' fade at the bottom edge, in points.
+const FADE_H: f64 = 56.0;
+
+/// The notes fade out at the bottom edge (and into the bar at the top): an
+/// alpha mask on the scroll view's clip view only, so its scroller is left
+/// whole.
+fn fade_edges(clip: &NSView, top: f64) {
+    use objc2_quartz_core::{CAGradientLayer, CATransaction};
+    clip.setWantsLayer(true);
+    let Some(layer) = clip.layer() else { return };
+    let mask = match unsafe { layer.mask() }.and_then(|m| m.downcast::<CAGradientLayer>().ok()) {
+        Some(m) => m,
+        None => {
+            let m = CAGradientLayer::new();
+            let obj = |a: f64| -> Retained<AnyObject> {
+                let c = NSColor::colorWithWhite_alpha(0.0, a).CGColor();
+                unsafe { Retained::retain(Retained::as_ptr(&c) as *mut AnyObject) }.expect("colour")
+            };
+            unsafe { m.setColors(Some(&objc2_foundation::NSArray::from_retained_slice(&[obj(0.0), obj(1.0), obj(1.0), obj(0.0)]))) };
+            unsafe { layer.setMask(Some(&m)) };
+            // The clip view's bounds move as it scrolls, and the mask with
+            // them: it is put back on the visible rect at every scroll.
+            clip.setPostsBoundsChangedNotifications(true);
+            let weak_layer = objc2::rc::Weak::from_retained(&layer);
+            let block = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                if let Some(l) = weak_layer.load() {
+                    if let Some(m) = unsafe { l.mask() } {
+                        CATransaction::begin();
+                        CATransaction::setDisableActions(true);
+                        m.setFrame(l.bounds());
+                        CATransaction::commit();
+                    }
+                }
+            });
+            let token = unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(objc2_app_kit::NSViewBoundsDidChangeNotification),
+                    Some(clip),
+                    None,
+                    &block,
+                )
+            };
+            std::mem::forget(token);
+            m
+        }
+    };
+    // The clip view's layer moves with its bounds as it scrolls: the mask is
+    // set on the visible rect, in its own geometry (top-down when flipped).
+    let b = layer.bounds();
+    let h = b.size.height.max(1.0);
+    let flipped = layer.isGeometryFlipped() || clip.isFlipped();
+    let (start, end) = if flipped { (0.0, 1.0) } else { (1.0, 0.0) };
+    mask.setStartPoint(objc2_foundation::NSPoint::new(0.5, start));
+    mask.setEndPoint(objc2_foundation::NSPoint::new(0.5, end));
+    let t = ((top - 20.0).max(0.0) / h).min(0.5);
+    let t2 = (top / h).min(0.5);
+    let f = (1.0 - FADE_H / h).max(0.5);
+    unsafe {
+        mask.setLocations(Some(&objc2_foundation::NSArray::from_retained_slice(&[
+            objc2_foundation::NSNumber::new_f64(t),
+            objc2_foundation::NSNumber::new_f64(t2),
+            objc2_foundation::NSNumber::new_f64(f),
+            objc2_foundation::NSNumber::new_f64(1.0),
+        ])));
+    }
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    mask.setFrame(b);
+    CATransaction::commit();
 }

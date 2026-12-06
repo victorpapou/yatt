@@ -594,6 +594,8 @@ impl MainWindow {
             let b = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
             b.setBordered(false);
             b.setImage(old.image().as_deref());
+            // The symbol at the size the bar gives its own buttons' symbols.
+            b.setSymbolConfiguration(Some(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithScale(objc2_app_kit::NSImageSymbolScale::Large)));
             b.setFrame(disc);
             unsafe {
                 b.setTarget(old.target().as_deref());
