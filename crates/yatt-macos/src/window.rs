@@ -938,6 +938,26 @@ impl MainWindow {
                 l.setShadowRadius(0.0);
                 l.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, 0.0));
             }
+            // The stroke's path follows the plate's own frame, every change.
+            b.setPostsFrameChangedNotifications(true);
+            plate_rim_path(&b);
+            {
+                let w = objc2::rc::Weak::from_retained(&b);
+                let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                    if let Some(v) = w.load() {
+                        plate_rim_path(&v);
+                    }
+                });
+                let token = unsafe {
+                    objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                        Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                        Some(&b),
+                        None,
+                        &block,
+                    )
+                };
+                std::mem::forget(token);
+            }
             let w = objc2::rc::Weak::from_retained(&b);
             crate::style::themed(move || {
                 if let Some(l) = w.load().and_then(|v| v.layer()) {
@@ -2621,24 +2641,7 @@ impl Ui {
             NSSize::new(size.width, canvas_h),
         ));
         let full = NSRect::new(NSPoint::ZERO, NSSize::new(size.width, board_h));
-        // The plate's outside stroke follows its size.
-        if let Some(l) = unsafe { self.hscroll.superview() }.and_then(|b| b.layer()) {
-            let r = l.bounds();
-            let path = objc2_core_graphics::CGMutablePath::new();
-            unsafe {
-                objc2_core_graphics::CGMutablePath::add_rounded_rect(
-                    Some(&path),
-                    std::ptr::null(),
-                    NSRect::new(
-                        NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
-                        NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
-                    ),
-                    16.0 + HAIR,
-                    16.0 + HAIR,
-                );
-                l.setShadowPath(Some(&path));
-            }
-        }
+
         // The overlay lies exactly over the board, in the host window's coordinates.
         let host = overlay_host(self.mtm, &self.window);
         let frame = self.window.frame();
@@ -4622,4 +4625,26 @@ fn overlay_host(mtm: MainThreadMarker, parent: &NSWindow) -> Retained<NSWindow> 
         })
         .clone()
     })
+}
+
+
+/// The plate's outside stroke: a hard shadow `HAIR` wider than the plate on
+/// every side, on the plate's own corner, from its bounds now.
+fn plate_rim_path(plate: &NSView) {
+    let Some(l) = plate.layer() else { return };
+    let r = plate.bounds();
+    let path = objc2_core_graphics::CGMutablePath::new();
+    unsafe {
+        objc2_core_graphics::CGMutablePath::add_rounded_rect(
+            Some(&path),
+            std::ptr::null(),
+            NSRect::new(
+                NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
+                NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
+            ),
+            16.0 + HAIR,
+            16.0 + HAIR,
+        );
+    }
+    crate::motion::quietly(|| l.setShadowPath(Some(&path)));
 }
