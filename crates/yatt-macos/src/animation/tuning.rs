@@ -23,6 +23,13 @@ pub const MENU: Directional = Directional {
     down: Spring::new(1.0, 987.0, 62.8),
     split: 0.5,
 };
-/// The search button stretching into its field and folding back: a touch
-/// of give, 0.25 s.
-pub const SEARCH: Spring = Spring::new(1.0, 639.0, 40.4);
+/// Three characters of the same 0.25 s motion, to pick per element.
+/// Very eased: critical, no bounce at all.
+pub const EASED: Spring = Spring::new(1.0, 710.0, 53.3);
+/// Slightly bouncy: a hint of give at the end.
+pub const SLIGHT: Spring = Spring::new(1.0, 423.0, 37.0);
+/// Strongly bouncy: a visible overshoot.
+pub const BOUNCY: Spring = Spring::new(1.0, 637.0, 40.4);
+
+/// The search button stretching into its field and folding back.
+pub const SEARCH: Spring = SLIGHT;
