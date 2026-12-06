@@ -327,6 +327,8 @@ pub struct TextIvars {
     cursor_rects: RefCell<Vec<NSRect>>,
     /// The side margin asked for; wider views centre a column of `MAX_TEXT_W`.
     base_x: std::cell::Cell<f64>,
+    /// Shown in the title's place while the first line is empty.
+    title_placeholder: std::cell::Cell<bool>,
 }
 
 /// The note's widest line, in points.
@@ -352,6 +354,31 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), layout] };
             if let Some(f) = self.ivars().on_layout.borrow().as_ref() {
                 f();
+            }
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            let _: () = unsafe { msg_send![super(self), drawRect: dirty] };
+            if !self.ivars().title_placeholder.get() {
+                return;
+            }
+            let text = self.string().to_string();
+            if !text.split('\n').next().unwrap_or("").is_empty() {
+                return;
+            }
+            let font = NSFont::systemFontOfSize_weight(22.0, unsafe { objc2_app_kit::NSFontWeightSemibold });
+            let color = NSColor::tertiaryLabelColor();
+            let keys: [&objc2_foundation::NSString; 2] = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+            let vals: [&AnyObject; 2] = [&font, &color];
+            let attrs = objc2_foundation::NSDictionary::from_slices(&keys, &vals);
+            let origin = self.textContainerOrigin();
+            let pad = unsafe { self.textContainer() }.map_or(0.0, |c| c.lineFragmentPadding());
+            unsafe {
+                objc2_foundation::ns_string!("Без названия").drawAtPoint_withAttributes(
+                    NSPoint::new(origin.x + pad, origin.y),
+                    Some(&*(&*attrs as *const _ as *const objc2_foundation::NSDictionary<objc2_foundation::NSAttributedStringKey, AnyObject>)),
+                );
             }
         }
 
@@ -402,6 +429,7 @@ impl NotesTextView {
             on_click: RefCell::default(),
             cursor_rects: RefCell::default(),
             base_x: std::cell::Cell::new(20.0),
+            title_placeholder: std::cell::Cell::new(false),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -614,6 +642,7 @@ impl NotesEditor {
     /// undo cover it) and comes back as `EditorMsg::Title`.
     pub fn set_task(&self, title: &str, md: &str, key: &str) {
         self.state.title_line.set(true);
+        self.text.ivars().title_placeholder.set(true);
         let title = title.replace(['\n', '\r'], " ");
         self.load(&format!("{title}\n{md}"), key);
     }

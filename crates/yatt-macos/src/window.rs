@@ -2269,8 +2269,10 @@ impl Ui {
             NSPoint::ZERO,
             NSSize::new(cw - (SWATCH_INSET + SWATCH_D + 4.0), ch),
         );
+        // A label draws its text 2 pt in from its frame; the editor's text starts
+        // flush at the inset, so the placeholder sits 2 pt further left.
         self.placeholder.setFrame(NSRect::new(
-            NSPoint::new(CAPSULE_INSET, (CAPSULE_H - 17.0) / 2.0),
+            NSPoint::new(CAPSULE_INSET - 2.0, (CAPSULE_H - 17.0) / 2.0),
             NSSize::new(cw - CAPSULE_INSET - SWATCH_INSET - SWATCH_D - 8.0, 17.0),
         ));
         // The button is a little larger than the swatch it holds (its hover disc).
