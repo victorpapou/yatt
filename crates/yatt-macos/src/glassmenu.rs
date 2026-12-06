@@ -15,6 +15,94 @@ use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 
 use crate::classes::{ActionTarget, FlippedView, HoverView};
 
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{define_class, msg_send, MainThreadOnly};
+use objc2_app_kit::{NSBezierPath, NSResponder};
+use objc2::runtime::NSObject;
+
+const MIN_RADIUS: f64 = 8.0;
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; no Drop impl.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    /// The selector: its corners are concentric with its container's (the
+    /// system's container-concentric radius, macOS 27), so at the first and
+    /// last rows they follow the popover's own round, elsewhere the minimum.
+    pub struct ConcentricView;
+
+    impl ConcentricView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(cornerConfiguration))]
+        fn corner_configuration(&self) -> Option<Retained<AnyObject>> {
+            concentric_config()
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveCornerRadii))]
+        fn did_change_radii(&self) {
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let b = self.bounds();
+            let (tl, tr, bl, br) = radii(self).unwrap_or((MIN_RADIUS, MIN_RADIUS, MIN_RADIUS, MIN_RADIUS));
+            let half = b.size.width.min(b.size.height) / 2.0;
+            let (tl, tr, bl, br) = (tl.min(half), tr.min(half), bl.min(half), br.min(half));
+            let (x0, y0) = (b.origin.x, b.origin.y);
+            let (x1, y1) = (x0 + b.size.width, y0 + b.size.height);
+            // Flipped: y0 is the top.
+            let p = NSBezierPath::bezierPath();
+            p.moveToPoint(NSPoint::new(x0 + tl, y0));
+            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x1, y0), NSPoint::new(x1, y0 + tr), tr);
+            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x1, y1), NSPoint::new(x1 - br, y1), br);
+            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x0, y1), NSPoint::new(x0, y1 - bl), bl);
+            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x0, y0), NSPoint::new(x0 + tl, y0), tl);
+            p.closePath();
+            NSColor::colorWithWhite_alpha(1.0, 0.12).setFill();
+            p.fill();
+        }
+    }
+);
+
+fn concentric_config() -> Option<Retained<AnyObject>> {
+    let conf = AnyClass::get(c"NSViewCornerConfiguration")?;
+    let rad = AnyClass::get(c"NSViewCornerRadius")?;
+    unsafe {
+        let r: Retained<AnyObject> = msg_send![rad, containerConcentricRadiusWithMinimum: MIN_RADIUS];
+        msg_send![conf, configurationWithRadius: &*r]
+    }
+}
+
+fn radii(v: &NSView) -> Option<(f64, f64, f64, f64)> {
+    unsafe {
+        let ok: bool = msg_send![v, respondsToSelector: objc2::sel!(effectiveCornerRadii)];
+        if !ok {
+            return None;
+        }
+        let r: Option<Retained<AnyObject>> = msg_send![v, effectiveCornerRadii];
+        let r = r?;
+        let tl: f64 = msg_send![&*r, topLeft];
+        let tr: f64 = msg_send![&*r, topRight];
+        let bl: f64 = msg_send![&*r, bottomLeft];
+        let br: f64 = msg_send![&*r, bottomRight];
+        Some((tl, tr, bl, br))
+    }
+}
+
+impl ConcentricView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        let v: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+        v.setLayerContentsRedrawPolicy(objc2_app_kit::NSViewLayerContentsRedrawPolicy::DuringViewResize);
+        v
+    }
+}
+
 const ROW_H: f64 = 32.0;
 const PAD: f64 = 6.0;
 const WIDTH: f64 = 200.0;
@@ -22,6 +110,7 @@ const WIDTH: f64 = 200.0;
 pub struct GlassMenu {
     popover: Retained<NSPopover>,
     checks: Vec<Retained<NSImageView>>,
+    selector: Retained<ConcentricView>,
     _keep: Vec<Retained<objc2::runtime::AnyObject>>,
 }
 
@@ -31,12 +120,8 @@ impl GlassMenu {
         let h = PAD * 2.0 + ROW_H * rows.len() as f64;
         let root = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, h)));
         // The selector: one rounded fill, gliding between rows.
-        let selector = NSView::new(mtm);
+        let selector = ConcentricView::new(mtm);
         selector.setWantsLayer(true);
-        if let Some(l) = selector.layer() {
-            l.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
-            crate::style::round(&l, 10.0);
-        }
         selector.setAlphaValue(0.0);
         root.addSubview(&selector);
         let popover = NSPopover::new(mtm);
@@ -104,7 +189,7 @@ impl GlassMenu {
         popover.setContentSize(NSSize::new(WIDTH, h));
         popover.setBehavior(NSPopoverBehavior::Transient);
         popover.setAnimates(true);
-        let this = Rc::new(GlassMenu { popover, checks, _keep: keep });
+        let this = Rc::new(GlassMenu { popover, checks, selector: selector.clone(), _keep: keep });
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
         this
     }
@@ -113,6 +198,11 @@ impl GlassMenu {
     pub fn set_checked(&self, i: usize) {
         for (j, c) in self.checks.iter().enumerate() {
             c.setHidden(j != i);
+        }
+        // Dev aid: the selector shown on a row without the pointer.
+        if let Some(row) = std::env::var("YATT_SELTEST").ok().and_then(|v| v.parse::<usize>().ok()) {
+            self.selector.setFrame(NSRect::new(NSPoint::new(PAD, PAD + ROW_H * row as f64), NSSize::new(WIDTH - PAD * 2.0, ROW_H)));
+            self.selector.setAlphaValue(1.0);
         }
     }
 

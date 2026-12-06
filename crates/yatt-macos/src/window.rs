@@ -648,7 +648,7 @@ impl MainWindow {
             // the right are the 8 pt from the disc to the window's edge (the
             // toolbar's own inset is 4). The viewer keeps the view 36 pt tall,
             // centred in the bar like the search button's platter.
-            let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(40.0, 36.0)));
+            let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(41.0, 36.0)));
             let b = unsafe {
                 NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm)
             };
@@ -690,7 +690,7 @@ impl MainWindow {
             // the glass's content, its rim the glass's own.
             let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
             glass.setCornerRadius(18.0);
-            glass.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(36.0, 36.0)));
+            glass.setFrame(NSRect::new(NSPoint::new(0.5, 0.0), NSSize::new(36.0, 36.0)));
             glass.setContentView(Some(&b));
             // The glass of a button: it stretches and lights under the press
             // (as Radian's avatar: an interactive glass, the picture edge to
