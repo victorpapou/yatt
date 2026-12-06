@@ -134,6 +134,8 @@ struct Head {
     strip: Retained<FlippedView>,
     material: Retained<NSView>,
     line: Retained<FillView>,
+    /// The column's drag tint over the backing, so the header is not a hole in it.
+    tint: Retained<FillView>,
     label: Retained<objc2_app_kit::NSTextField>,
     /// The column's symbol before its name (the first title only).
     icon: Retained<objc2_app_kit::NSImageView>,
@@ -301,6 +303,7 @@ pub struct Board {
     sink: Sink,
     cols: [Column; COLS],
     grouping: Cell<Grouping>,
+    tint_on: Cell<[bool; COLS]>,
     /// The scroll view round all the columns (they scroll sideways in it).
     outer: RefCell<Option<Retained<NSScrollView>>>,
     /// Per column, per slot: the title of the group that starts there.
@@ -401,6 +404,7 @@ impl Board {
             sink,
             cols,
             grouping: Cell::new(Grouping::None),
+            tint_on: Cell::new([false; COLS]),
             outer: RefCell::new(None),
             group_starts: RefCell::new(Default::default()),
             col_titles: RefCell::new(Default::default()),
@@ -512,6 +516,19 @@ impl Board {
     /// A column's native scroll view, for the window to put into the column's
     /// split-view item.
     /// The board's horizontal scroll view, to pass sideways scrolls to.
+    /// The column under a dragged card is tinted; the header's own backing
+    /// takes the tint too, in step with the column's.
+    pub fn set_head_tint(&self, ci: usize, on: bool) {
+        let mut t = self.tint_on.get();
+        t[ci] = on;
+        self.tint_on.set(t);
+        if let Some(h) = self.cols[ci].heads.borrow().first() {
+            let tint = h.tint.clone();
+            let alpha = if on { 1.0 } else { 0.0 };
+            animate(true, motion::COLUMN_TINT_SECS, move || tint.animator().setAlphaValue(alpha));
+        }
+    }
+
     pub fn set_outer_scroll(&self, s: Retained<NSScrollView>) {
         *self.outer.borrow_mut() = Some(s);
     }
@@ -652,7 +669,7 @@ impl Board {
     }
 
     /// A title strip (blur band, hairline, grey semibold label), hidden.
-    fn new_head(&self, parent: &NSView) -> Head {
+    fn new_head(&self, parent: &NSView, ci: usize) -> Head {
         let strip = FlippedView::new(self.mtm, NSRect::ZERO);
         strip.setWantsLayer(true);
         let backing = FlippedView::new(self.mtm, NSRect::ZERO);
@@ -662,6 +679,9 @@ impl Board {
         }
         backing.setHidden(true);
         strip.addSubview(&backing);
+        let tint = FillView::new(self.mtm, Fill::Tint(ci));
+        tint.setAlphaValue(if self.tint_on.get()[ci] { 1.0 } else { 0.0 });
+        strip.addSubview(&tint);
         // Finder's header band: the titlebar-toned blur material, square-edged.
         let blur = objc2_app_kit::NSVisualEffectView::new(self.mtm);
         blur.setMaterial(objc2_app_kit::NSVisualEffectMaterial::HeaderView);
@@ -689,7 +709,7 @@ impl Board {
         strip.addSubview(&label);
         strip.setHidden(true);
         parent.addSubview(&strip);
-        Head { strip, backing, material, line, label, icon }
+        Head { strip, backing, tint, material, line, label, icon }
     }
 
     /// Puts a column's titles in one row of headers: its own name first, then
@@ -721,8 +741,8 @@ impl Board {
             // The column's own header is not part of the scrolling document: it
             // sits fixed over the scroll view's frame, the scroller below it.
             let h = match (heads.is_empty(), unsafe { col.scroll.superview() }) {
-                (true, Some(host)) => self.new_head(&host),
-                _ => self.new_head(&col.doc),
+                (true, Some(host)) => self.new_head(&host, ci),
+                _ => self.new_head(&col.doc, ci),
             };
             heads.push(h);
             self.stacking.borrow_mut().clear();
@@ -787,6 +807,7 @@ impl Board {
                     l.setMasksToBounds(false);
                 }
                 h.backing.setFrame(NSRect::new(NSPoint::new(0.0, -bar_top), NSSize::new(width - 1.0, bar_top + HEAD_H - px_hair())));
+                h.tint.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width - 1.0, HEAD_H - px_hair())));
                 h.backing.setHidden(false);
             }
             // Finder's section rule: 1 pt.
