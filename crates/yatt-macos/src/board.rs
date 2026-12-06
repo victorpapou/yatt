@@ -1774,6 +1774,9 @@ impl Board {
                         .heads
                         .borrow()
                         .iter()
+                        // The first is the column's own header: it lives over
+                        // the scroll view, not in the document.
+                        .skip(1)
                         .map(|h| Retained::into_super(h.strip.clone())),
                 );
             }
