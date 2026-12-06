@@ -670,7 +670,13 @@ impl MainWindow {
                 }
                 retained.push(Retained::into_super(Retained::into_super(target)));
             }
-            host.addSubview(&b);
+            // On the system's glass, like «open in a window»: the picture is
+            // the glass's content, its rim the glass's own.
+            let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
+            glass.setCornerRadius(18.0);
+            glass.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(36.0, 36.0)));
+            glass.setContentView(Some(&b));
+            host.addSubview(&glass);
             item.setView(Some(&host));
             (item, menu_items)
         };
