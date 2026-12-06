@@ -325,7 +325,12 @@ pub struct TextIvars {
     on_click: RefCell<Option<Box<dyn Fn(NSPoint, bool, bool) -> bool>>>,
     /// Where the pointer is an arrow (checkboxes, pictures), not the text beam.
     cursor_rects: RefCell<Vec<NSRect>>,
+    /// The side margin asked for; wider views centre a column of `MAX_TEXT_W`.
+    base_x: std::cell::Cell<f64>,
 }
+
+/// The note's widest line, in points.
+const MAX_TEXT_W: f64 = 540.0;
 
 define_class!(
     // SAFETY: NSTextView has no extra subclassing requirements; no Drop impl.
@@ -337,6 +342,13 @@ define_class!(
     impl NotesTextView {
         #[unsafe(method(layout))]
         fn layout(&self) {
+            let w = self.bounds().size.width;
+            let base = self.ivars().base_x.get();
+            let x = base.max(((w - MAX_TEXT_W) / 2.0).round());
+            let inset = self.textContainerInset();
+            if (inset.width - x).abs() > 0.5 {
+                self.setTextContainerInset(NSSize::new(x, inset.height));
+            }
             let _: () = unsafe { msg_send![super(self), layout] };
             if let Some(f) = self.ivars().on_layout.borrow().as_ref() {
                 f();
@@ -389,6 +401,7 @@ impl NotesTextView {
             on_layout: RefCell::default(),
             on_click: RefCell::default(),
             cursor_rects: RefCell::default(),
+            base_x: std::cell::Cell::new(20.0),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -576,6 +589,7 @@ impl NotesEditor {
 
     /// The text's margins inside the view (the lines start flush with them).
     pub fn set_inset(&self, size: NSSize) {
+        self.text.ivars().base_x.set(size.width);
         self.text.setTextContainerInset(size);
         if let Some(c) = unsafe { self.text.textContainer() } {
             c.setLineFragmentPadding(0.0);

@@ -558,6 +558,11 @@ define_class!(
                     // The redesign: a 1 pt hairline of 8% white inside the edge.
                     layer.setBorderWidth(1.0);
                     layer.setBorderColor(Some(&NSColor::secondarySystemFillColor().CGColor()));
+                    // The design's shadow: 3% black, 2 down, 8 blur.
+                    layer.setShadowColor(Some(&NSColor::blackColor().CGColor()));
+                    layer.setShadowOpacity(0.03);
+                    layer.setShadowRadius(4.0);
+                    layer.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, if self.isFlipped() { 2.0 } else { -2.0 }));
                 }
                 Fill::Chip(_) => crate::style::round(&layer, 9.0),
                 Fill::Sheet => {

@@ -281,16 +281,25 @@ fn control_row(
 fn group(mtm: MainThreadMarker, parent: &NSView, top: f64, rows: Vec<Row>) -> f64 {
     let total: f64 = rows.iter().map(|r| r.h).sum();
     let frame = NSRect::new(NSPoint::new(MARGIN, top), NSSize::new(BOX_W, total));
-    let boxv = objc2_app_kit::NSBox::new(mtm);
-    boxv.setFrame(frame);
-    boxv.setBoxType(objc2_app_kit::NSBoxType::Custom);
-    boxv.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
-    boxv.setBorderWidth(0.0);
-    boxv.setCornerRadius(18.0);
-    boxv.setContentViewMargins(NSSize::ZERO);
-    boxv.setFillColor(&NSColor::quaternarySystemFillColor());
+    // Radian's plate: a near-opaque light sheet over the window's material, a
+    // faint rim, continuous corners.
+    let plate = FlippedView::new(mtm, frame);
+    plate.setWantsLayer(true);
+    if let Some(l) = plate.layer() {
+        style::round(&l, PLATE_R);
+        l.setBorderWidth(1.0);
+    }
+    {
+        let p = plate.clone();
+        style::themed(move || {
+            if let Some(l) = p.layer() {
+                l.setBackgroundColor(Some(&plate_color().CGColor()));
+                l.setBorderColor(Some(&NSColor::separatorColor().colorWithAlphaComponent(0.5).CGColor()));
+            }
+        });
+    }
     let content = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, frame.size));
-    boxv.setContentView(Some(&content));
+    plate.addSubview(&content);
     let boxv = content;
     let mut y = 0.0;
     for (i, row) in rows.iter().enumerate() {
@@ -312,10 +321,68 @@ fn group(mtm: MainThreadMarker, parent: &NSView, top: f64, rows: Vec<Row>) -> f6
             boxv.addSubview(&line);
         }
     }
-    if let Some(b) = unsafe { boxv.superview() } {
-        parent.addSubview(&b);
-    }
+    parent.addSubview(&plate);
     top + total + GAP
+}
+
+/// A section's caption over its plate (Radian's «Team», «Contributors»):
+/// returns where the plate starts.
+fn caption(mtm: MainThreadMarker, parent: &NSView, top: f64, text: &str) -> f64 {
+    let l = text_label(
+        mtm,
+        text,
+        false,
+        NSRect::new(NSPoint::new(MARGIN + INNER, top), NSSize::new(BOX_W - 2.0 * INNER, 17.0)),
+    );
+    l.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightMedium })));
+    l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    parent.addSubview(&l);
+    top + 17.0 + 8.0
+}
+
+const PLATE_R: f64 = 14.0;
+
+/// The plate's sheet: white at 70% in light, white at 6% in dark.
+fn plate_color() -> Retained<NSColor> {
+    thread_local! {
+        static C: Retained<NSColor> = {
+            let block = block2::RcBlock::new(|ap: std::ptr::NonNull<objc2_app_kit::NSAppearance>| -> std::ptr::NonNull<NSColor> {
+                let ap = unsafe { ap.as_ref() };
+                let names = NSArray::from_slice(&[unsafe { objc2_app_kit::NSAppearanceNameAqua }, unsafe { objc2_app_kit::NSAppearanceNameDarkAqua }]);
+                let dark = ap.bestMatchFromAppearancesWithNames(&names).is_some_and(|n| &*n == unsafe { objc2_app_kit::NSAppearanceNameDarkAqua });
+                let c = NSColor::colorWithWhite_alpha(1.0, if dark { 0.06 } else { 0.7 });
+                std::ptr::NonNull::new(Retained::autorelease_return(c)).expect("colour")
+            });
+            unsafe { NSColor::colorWithName_dynamicProvider(Some(ns_string!("yatt.plate")), &block) }
+        };
+    }
+    C.with(|c| c.clone())
+}
+
+/// A coloured settings icon, as Radian's and the system's: `symbol` in white on
+/// a rounded square of `color`.
+fn color_icon(symbol: &str, color: Retained<NSColor>) -> Option<Retained<NSImage>> {
+    let glyph = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None)?;
+    let cfg = NSImageSymbolConfiguration::configurationWithPointSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightSemibold })
+        .configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(
+            &NSArray::from_retained_slice(&[NSColor::whiteColor()]),
+        ));
+    let glyph = glyph.imageWithSymbolConfiguration(&cfg)?;
+    let size = NSSize::new(24.0, 24.0);
+    let block = block2::RcBlock::new(move |r: NSRect| -> objc2::runtime::Bool {
+        let path = objc2_app_kit::NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, 6.0, 6.0);
+        let top = color.blendedColorWithFraction_ofColor(0.18, &NSColor::whiteColor()).unwrap_or(color.clone());
+        if let Some(g) = objc2_app_kit::NSGradient::initWithStartingColor_endingColor(<objc2_app_kit::NSGradient as objc2::AnyThread>::alloc(), &top, &color) {
+            g.drawInBezierPath_angle(&path, -90.0);
+        }
+        let gs = glyph.size();
+        glyph.drawInRect(NSRect::new(
+            NSPoint::new(((r.size.width - gs.width) / 2.0).round(), ((r.size.height - gs.height) / 2.0).round()),
+            gs,
+        ));
+        objc2::runtime::Bool::YES
+    });
+    Some(NSImage::imageWithSize_flipped_drawingHandler(size, false, &block))
 }
 
 /// A pop-up button with `titles` (a swatch each when `swatches` is set),
@@ -343,6 +410,9 @@ fn popup(
         }
     }
     p.selectItemAtIndex(selected as isize);
+    // Radian's rows: the value as plain text with the chevrons, no bezel.
+    p.setBordered(false);
+    p.setAlignment(NSTextAlignment::Right);
     p
 }
 
@@ -401,7 +471,7 @@ fn on_switch(
 fn tab(
     mtm: MainThreadMarker,
     title: &str,
-    symbol: &str,
+    symbol: (&str, Retained<NSColor>),
     view: &Retained<FlippedView>,
     height: f64,
     retained: &mut Vec<Retained<AnyObject>>,
@@ -412,13 +482,7 @@ fn tab(
     vc.setPreferredContentSize(NSSize::new(W, height));
     let item = NSTabViewItem::tabViewItemWithViewController(&vc);
     item.setLabel(&NSString::from_str(title));
-    item.setImage(
-        NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(symbol),
-            Some(&NSString::from_str(title)),
-        )
-        .as_deref(),
-    );
+    item.setImage(color_icon(symbol.0, symbol.1).as_deref());
     retained.push(Retained::<AnyObject>::from(Retained::into_super(Retained::into_super(vc))));
     item
 }
@@ -474,7 +538,7 @@ impl SettingsWindow {
         let refresh: Rc<RefCell<Vec<Box<dyn Fn()>>>> = Rc::default();
 
         // ---- Задачи ----
-        let tasks = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 350.0)));
+        let tasks = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 400.0)));
         let names: Vec<String> = crate::picker::HUE_SWATCH_ORDER
             .iter()
             .map(|h| HUE_NAMES[*h].to_string())
@@ -490,7 +554,8 @@ impl SettingsWindow {
         let colors = unsafe {
             objc2_app_kit::NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm)
         };
-        colors.setBezelStyle(objc2_app_kit::NSBezelStyle::Push);
+        colors.setBordered(false);
+        colors.setAlignment(NSTextAlignment::Right);
         colors.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
         colors.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(190.0, 26.0)));
         fn show_color(b: &objc2_app_kit::NSButton, hue: usize) {
@@ -562,7 +627,7 @@ impl SettingsWindow {
         let next = group(
             mtm,
             &tasks,
-            20.0,
+            caption(mtm, &tasks, 16.0, "Новая задача"),
             vec![
                 control_row(mtm, "Цвет новой задачи", None, &colors),
                 control_row(mtm, "Открывать задачу", None, &open),
@@ -571,7 +636,7 @@ impl SettingsWindow {
         group(
             mtm,
             &tasks,
-            next,
+            caption(mtm, &tasks, next - 4.0, "Цвет карточки"),
             vec![
                 preview,
                 control_row(
@@ -597,10 +662,10 @@ impl SettingsWindow {
                 demo.show(recolor_by_tag());
             }));
         }
-        let tasks_tab = tab(mtm, "Задачи", "checklist", &tasks, 350.0, &mut retained);
+        let tasks_tab = tab(mtm, "Задачи", ("checklist", NSColor::systemBlueColor()), &tasks, 390.0, &mut retained);
 
         // ---- Вид ----
-        let view = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 150.0)));
+        let view = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 130.0)));
         let grouping_pop = popup(
             mtm,
             &["Без группировки".to_string(), "По тегу".to_string(), "По цвету".to_string()],
@@ -617,7 +682,7 @@ impl SettingsWindow {
         group(
             mtm,
             &view,
-            20.0,
+            caption(mtm, &view, 16.0, "Доска"),
             vec![
                 control_row(mtm, "Группировка карточек", None, &grouping_pop),
             ],
@@ -628,7 +693,7 @@ impl SettingsWindow {
                 grouping_pop.selectItemAtIndex(grouping() as isize);
             }));
         }
-        let view_tab = tab(mtm, "Вид", "rectangle.3.group", &view, 150.0, &mut retained);
+        let view_tab = tab(mtm, "Вид", ("rectangle.3.group", NSColor::systemPurpleColor()), &view, 130.0, &mut retained);
 
         // ---- Теги ----
         let tags_pane = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 320.0)));
@@ -712,10 +777,10 @@ impl SettingsWindow {
                 doc.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(W, bottom.max(320.0))));
             }));
         }
-        let tags_tab = tab(mtm, "Теги", "tag", &tags_pane, 320.0, &mut retained);
+        let tags_tab = tab(mtm, "Теги", ("tag.fill", NSColor::systemPinkColor()), &tags_pane, 320.0, &mut retained);
 
         // ---- Помидор ----
-        let timer_pane = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 340.0)));
+        let timer_pane = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(W, 400.0)));
         let state: Rc<std::cell::Cell<(u32, u32, u32, u32, bool, bool)>> =
             Rc::new(std::cell::Cell::new((25, 5, 15, 4, true, false)));
         let send = {
@@ -826,17 +891,17 @@ impl SettingsWindow {
                 send(s);
             });
         }
-        let next = group(mtm, &timer_pane, 20.0, length_rows);
+        let next = group(mtm, &timer_pane, caption(mtm, &timer_pane, 16.0, "Длительность"), length_rows);
         group(
             mtm,
             &timer_pane,
-            next,
+            caption(mtm, &timer_pane, next - 4.0, "Автозапуск"),
             vec![
                 control_row(mtm, "Перерыв стартует сам", None, &auto_b),
                 control_row(mtm, "Работа стартует сама", None, &auto_w),
             ],
         );
-        let timer_tab = tab(mtm, "Помидор", "timer", &timer_pane, 340.0, &mut retained);
+        let timer_tab = tab(mtm, "Помидор", ("timer", NSColor::systemOrangeColor()), &timer_pane, 380.0, &mut retained);
         // The timer's values now in force (from the snapshot), shown without sending.
         let timer_show: Rc<dyn Fn(&crate::model::TimerSnap)> = {
             let (state, every, auto_b, auto_w) =
@@ -867,6 +932,24 @@ impl SettingsWindow {
         // `YATT_SETTINGS_TAB=n`: opens on that tab (for the demo's captures).
         if let Some(n) = std::env::var("YATT_SETTINGS_TAB").ok().and_then(|v| v.parse::<isize>().ok()) {
             tabs.setSelectedTabViewItemIndex(n);
+        }
+        tabs.setTransitionOptions(
+            objc2_app_kit::NSViewControllerTransitionOptions::Crossfade
+                | objc2_app_kit::NSViewControllerTransitionOptions::AllowUserInteraction,
+        );
+        // The window's ground: the inspector's material (Radian's frosted sheet).
+        {
+            let material = objc2_app_kit::NSVisualEffectView::new(mtm);
+            material.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
+            material.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
+            material.setState(objc2_app_kit::NSVisualEffectState::FollowsWindowActiveState);
+            let root = tabs.view();
+            material.setFrame(root.bounds());
+            material.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            root.addSubview_positioned_relativeTo(&material, objc2_app_kit::NSWindowOrderingMode::Below, None);
         }
         let window = NSWindow::windowWithContentViewController(&tabs);
         window.setTitle(ns_string!("Настройки"));
