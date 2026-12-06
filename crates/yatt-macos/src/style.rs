@@ -965,17 +965,20 @@ fn lift_image() -> Option<CFRetained<CGImage>> {
             }
             CGContext::add_path(Some(cx), Some(&all));
             CGContext::eo_clip(Some(cx));
-            let black = CGColor::new_srgb(0.0, 0.0, 0.0, LIFT_ALPHA);
-            // Shadow offsets and blur are in device pixels; y runs up here.
-            CGContext::set_shadow_with_color(
-                Some(cx),
-                CGSize::new(0.0, -LIFT_DROP * EDGE_SCALE),
-                LIFT_BLUR * EDGE_SCALE,
-                Some(&black),
-            );
-            CGContext::set_fill_color_with_color(Some(cx), Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
-            CGContext::add_path(Some(cx), Some(card));
-            CGContext::fill_path(Some(cx));
+            // Several stacked shadows, tight and strong to wide and faint, like an
+            // elevated Apple surface. Offsets and blur are in device pixels; y runs up.
+            for (drop, blur, alpha) in LIFT_LAYERS {
+                let black = CGColor::new_srgb(0.0, 0.0, 0.0, alpha);
+                CGContext::set_shadow_with_color(
+                    Some(cx),
+                    CGSize::new(0.0, -drop * EDGE_SCALE),
+                    blur * EDGE_SCALE,
+                    Some(&black),
+                );
+                CGContext::set_fill_color_with_color(Some(cx), Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
+                CGContext::add_path(Some(cx), Some(card));
+                CGContext::fill_path(Some(cx));
+            }
         });
     }
     IMAGE.with(|i| i.clone())
@@ -1094,11 +1097,10 @@ const INSET_ALPHA_DARK: f64 = 0.2;
 const INSET_DEPTH: f64 = 3.75;
 const INSET_STEPS: usize = 24;
 
-/// The shadow under a carried card: 20% black, 24 pt blur, 8 pt down.
-const LIFT_PAD: f64 = 40.0;
-const LIFT_ALPHA: f64 = 0.2;
-const LIFT_BLUR: f64 = 24.0;
-const LIFT_DROP: f64 = 8.0;
+/// The shadow under a carried card: four soft layers, see `LIFT_LAYERS`.
+const LIFT_PAD: f64 = 56.0;
+/// Stacked shadow layers: (drop pt, blur pt, alpha).
+const LIFT_LAYERS: [(f64, f64, f64); 4] = [(1.0, 2.0, 0.10), (4.0, 8.0, 0.08), (10.0, 20.0, 0.07), (20.0, 36.0, 0.06)];
 
 /// The cards' backdrop (blur and saturation) for a small rounded surface, such
 /// as a column chip, `radius` round at the corners.
