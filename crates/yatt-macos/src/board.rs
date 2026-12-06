@@ -2614,7 +2614,9 @@ impl Card {
             return;
         }
         self.hovered = on;
-        crate::motion::quietly(|| {
+        // Hover is not layout: every part of it eases (SOFTEN_SECS).
+        crate::motion::soften(&self.check_img);
+        crate::motion::eased(crate::motion::SOFTEN_SECS, || {
             self.check_box.checked.set(done);
             self.check_box.fill.setOpacity(if done { 1.0 } else { 0.0 });
             self.check_box.tick.setStrokeEnd(if done { 1.0 } else { 0.0 });
@@ -2624,7 +2626,11 @@ impl Card {
         // The tile stays; only the glyph in it gives way to the checkbox.
         let glyph = self.icon.subviews().firstObject().and_then(|t| t.subviews().firstObject());
         let check = self.check.clone();
-        crate::motion::quietly(move || {
+        if let Some(g) = &glyph {
+            crate::motion::soften(g);
+        }
+        crate::motion::soften(&check);
+        crate::motion::eased(crate::motion::SOFTEN_SECS, move || {
             if let Some(g) = &glyph {
                 g.setAlphaValue(if on { 0.0 } else { 0.6 });
             }
