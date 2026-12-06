@@ -1384,7 +1384,7 @@ impl Board {
         label.setAlphaValue(0.0);
         let count = text_label(mtm, "", 13.0, unsafe { NSFontWeightMedium });
         count.setAlignment(NSTextAlignment::Center);
-        count.setTextColor(Some(&style::text(hue).colorWithAlphaComponent(0.7)));
+        count.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
         count.setAlphaValue(0.0);
 
         // The edge: the outline under everything, the white inner shadow over the
@@ -2588,14 +2588,14 @@ impl Card {
             let ink = style::text(hue);
             self.title.setTextColor(Some(&ink));
             self.time
-                .setTextColor(Some(&ink.colorWithAlphaComponent(0.5)));
+                .setTextColor(Some(&objc2_app_kit::NSColor::tertiaryLabelColor()));
             refresh_title(&self.title);
             refresh_meta(&self.time);
             set_tag_dots(&self.dots, &self.tag_names, self.hue);
             place_dots(&self.title, &self.dots, !self.tag_names.is_empty());
             self.label.setTextColor(Some(&ink));
             self.count
-                .setTextColor(Some(&ink.colorWithAlphaComponent(0.7)));
+                .setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
             let mtm = MainThreadMarker::new().expect("main thread");
             let icon = card_icon(mtm, glyph, hue);
             icon.setFrameOrigin(self.icon.frame().origin);
@@ -2993,7 +2993,7 @@ pub(crate) fn card_face(mtm: MainThreadMarker, id: TaskId, title: &str, hue: usi
         NSPoint::new(CARD_W - TEXT_X - 90.0, 14.0 + (22.0 - 14.0) / 2.0),
         NSSize::new(90.0, 14.0),
     ));
-    time.setTextColor(Some(&ink.colorWithAlphaComponent(0.5)));
+    time.setTextColor(Some(&objc2_app_kit::NSColor::tertiaryLabelColor()));
 
     // Title: two steps up in size, semibold, tracked in a little as display text
     // is, nearly full ink.

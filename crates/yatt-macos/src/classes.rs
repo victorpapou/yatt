@@ -540,7 +540,7 @@ define_class!(
                 Fill::Chip(i) => crate::style::column_color(i).colorWithAlphaComponent(0.14),
                 Fill::Separator => NSColor::separatorColor(),
                 Fill::Tint(i) => crate::style::column_color(i).colorWithAlphaComponent(0.045),
-                Fill::Dim => NSColor::blackColor().colorWithAlphaComponent(0.28),
+                Fill::Dim => NSColor::shadowColor().colorWithAlphaComponent(0.28),
                 // The panel's look comes from the card material inside it.
                 Fill::Panel => NSColor::clearColor(),
                 Fill::Sheet => NSColor::textBackgroundColor(),
@@ -559,7 +559,7 @@ define_class!(
                     layer.setBorderWidth(1.0);
                     layer.setBorderColor(Some(&crate::style::cg(&NSColor::secondarySystemFillColor())));
                     // The design's shadow: 3% black, 2 down, 8 blur.
-                    layer.setShadowColor(Some(&crate::style::cg(&NSColor::blackColor())));
+                    layer.setShadowColor(Some(&crate::style::cg(&NSColor::shadowColor())));
                     layer.setShadowOpacity(0.03);
                     layer.setShadowRadius(4.0);
                     layer.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, if self.isFlipped() { 2.0 } else { -2.0 }));

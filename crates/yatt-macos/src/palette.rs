@@ -75,7 +75,7 @@ impl SwatchView {
             let (r, g, b) = style::swatch_rgb(hue);
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             let ink = if luminance > 0.6 {
-                NSColor::colorWithSRGBRed_green_blue_alpha(0.08, 0.08, 0.09, 1.0)
+                NSColor::blackColor()
             } else {
                 NSColor::whiteColor()
             };

@@ -293,8 +293,8 @@ fn group(mtm: MainThreadMarker, parent: &NSView, top: f64, rows: Vec<Row>) -> f6
         let p = plate.clone();
         style::themed(move || {
             if let Some(l) = p.layer() {
-                l.setBackgroundColor(Some(&crate::style::cg(&plate_color())));
-                l.setBorderColor(Some(&crate::style::cg(&NSColor::separatorColor().colorWithAlphaComponent(0.25))));
+                l.setBackgroundColor(Some(&crate::style::cg(&NSColor::controlBackgroundColor())));
+                l.setBorderColor(Some(&crate::style::cg(&NSColor::separatorColor())));
             }
         });
     }

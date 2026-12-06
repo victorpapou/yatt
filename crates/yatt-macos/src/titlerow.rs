@@ -46,10 +46,6 @@ pub struct TitleRow {
     title_w: f64,
 }
 
-fn srgb(v: u8, a: f64) -> Retained<NSColor> {
-    let c = v as f64 / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(c, c, c, a)
-}
 
 /// A control's capsule: the drawn disc fill with a hover wash inside. Frames go
 /// on the returned view; whatever is added to it next sits above the fill and

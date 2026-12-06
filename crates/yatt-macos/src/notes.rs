@@ -879,7 +879,7 @@ fn restyle(st: &Rc<State>) {
     let string = storage.string().to_string();
     let total = storage.length();
     let ink = st.ink.borrow().clone();
-    let dim = ink.colorWithAlphaComponent(0.35);
+    let dim = { let _ = &ink; NSColor::tertiaryLabelColor() };
     let colors = st.tag_colors.borrow();
     // The caret's line shows its raw `- [ ] `; the others collapse it to a box.
     let sel = text.selectedRange();
@@ -894,7 +894,7 @@ fn restyle(st: &Rc<State>) {
         storage.setAttributes_range(None, full);
         storage.addAttribute_value_range(NSFontAttributeName, &body, full);
         // Body text at 80% (as drawn); subtasks get the full ink below.
-        storage.addAttribute_value_range(NSForegroundColorAttributeName, &ink.colorWithAlphaComponent(0.8), full);
+        storage.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::labelColor(), full);
         storage.addAttribute_value_range(NSParagraphStyleAttributeName, &para, full);
     }
     let set = |name: &NSAttributedStringKey, value: &AnyObject, s: usize, e: usize| {
@@ -950,14 +950,14 @@ fn restyle(st: &Rc<State>) {
                 let f = NSFont::monospacedSystemFontOfSize_weight(BODY - 1.0, unsafe {
                     objc2_app_kit::NSFontWeightRegular
                 });
-                let bg = ink.colorWithAlphaComponent(0.08);
+                let bg = NSColor::quaternarySystemFillColor();
                 unsafe {
                     set(NSFontAttributeName, &f, sp.start, sp.end);
                     set(NSBackgroundColorAttributeName, &bg, sp.start, sp.end);
                 }
             }
             Kind::Quote => {
-                let c = ink.colorWithAlphaComponent(0.7);
+                let c = NSColor::secondaryLabelColor();
                 unsafe { set(NSForegroundColorAttributeName, &c, sp.start, sp.end) };
             }
             // A ticked subtask reads as the others do: only its box says so.

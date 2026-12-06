@@ -3966,7 +3966,7 @@ impl Ring {
         let track = CAShapeLayer::new();
         let arc = CAShapeLayer::new();
         for (layer, color) in [
-            (&track, NSColor::labelColor().colorWithAlphaComponent(0.12)),
+            (&track, NSColor::quaternaryLabelColor()),
             (&arc, NSColor::controlAccentColor()),
         ] {
             layer.setFillColor(None);
@@ -4027,7 +4027,7 @@ impl Column {
         let title = label(mtm, "", 11.5, unsafe { NSFontWeightMedium });
         title.setTextColor(Some(&color));
         let count = label(mtm, "0", 11.0, unsafe { NSFontWeightMedium });
-        count.setTextColor(Some(&color.colorWithAlphaComponent(0.6)));
+        let _ = &color; count.setTextColor(Some(&NSColor::secondaryLabelColor()));
         chip.addSubview(&title);
         chip.addSubview(&count);
         Self {
