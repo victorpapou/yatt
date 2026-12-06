@@ -74,12 +74,16 @@ impl SearchGlass {
 
         let clock: Rc<dyn Clock> = Rc::new(DisplayClock::new(&host));
         let (g, f) = (glass.clone(), field.clone());
+        // Open, the magnifier is the field's small one (13 pt against the
+        // button's 16): it shrinks with the same spring.
+        let shrink = crate::animation::bind::scale(&mag);
         let motion = Animated::new(clock, tuning::SEARCH, 0.0, move |p| {
             let w = FOLDED + (OPEN - FOLDED) * p;
             g.setFrame(NSRect::new(NSPoint::new(OPEN - w, 0.0), NSSize::new(w, H)));
             f.setAlphaValue(((p - 0.35) / 0.65).clamp(0.0, 1.0));
             // Folded, the field takes no clicks.
             f.setHidden(p < 0.01);
+            shrink(1.0 - (1.0 - 13.0 / 16.0) * p.clamp(0.0, 1.0));
         });
 
         let this = Rc::new_cyclic(|weak: &std::rc::Weak<SearchGlass>| {
