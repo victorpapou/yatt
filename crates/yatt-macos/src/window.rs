@@ -2657,8 +2657,12 @@ impl Ui {
             let w = col_w;
             c.view
                 .setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(w, board_h)));
-            c.tint
-                .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w, board_h)));
+            // The drag tint starts at the column's header: above it is the
+            // toolbar's area, where nothing of the column shows.
+            c.tint.setFrame(NSRect::new(
+                NSPoint::new(0.0, top),
+                NSSize::new(w, (board_h - top).max(0.0)),
+            ));
             c.middle.set(x + w / 2.0);
             c.layout_chip(x + w / 2.0, top + CHIP_TOP);
             if i < COLS - 1 {
@@ -2687,6 +2691,7 @@ impl Ui {
         if c.highlighted.replace(on) == on {
             return;
         }
+        self.cards.set_head_tint(index, on);
         let tint = c.tint.clone();
         let alpha = if on { 1.0 } else { 0.0 };
         animate(true, motion::COLUMN_TINT_SECS, move || {
