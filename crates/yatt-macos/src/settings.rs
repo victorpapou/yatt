@@ -294,7 +294,7 @@ fn group(mtm: MainThreadMarker, parent: &NSView, top: f64, rows: Vec<Row>) -> f6
         style::themed(move || {
             if let Some(l) = p.layer() {
                 l.setBackgroundColor(Some(&plate_color().CGColor()));
-                l.setBorderColor(Some(&NSColor::separatorColor().colorWithAlphaComponent(0.5).CGColor()));
+                l.setBorderColor(Some(&NSColor::separatorColor().colorWithAlphaComponent(0.25).CGColor()));
             }
         });
     }
@@ -556,6 +556,7 @@ impl SettingsWindow {
         };
         colors.setBordered(false);
         colors.setAlignment(NSTextAlignment::Right);
+        colors.setImageHugsTitle(true);
         colors.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
         colors.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(190.0, 26.0)));
         fn show_color(b: &objc2_app_kit::NSButton, hue: usize) {
@@ -937,13 +938,19 @@ impl SettingsWindow {
             objc2_app_kit::NSViewControllerTransitionOptions::Crossfade
                 | objc2_app_kit::NSViewControllerTransitionOptions::AllowUserInteraction,
         );
+        let window = NSWindow::windowWithContentViewController(&tabs);
+        window.setTitle(ns_string!("Настройки"));
+        window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setLevel(NSNormalWindowLevel);
+        window.center();
         // The window's ground: the inspector's material (Radian's frosted sheet).
         {
             let material = objc2_app_kit::NSVisualEffectView::new(mtm);
             material.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
             material.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
             material.setState(objc2_app_kit::NSVisualEffectState::FollowsWindowActiveState);
-            let root = tabs.view();
+            let Some(root) = window.contentView().and_then(|c| unsafe { c.superview() }) else { unreachable!() };
             material.setFrame(root.bounds());
             material.setAutoresizingMask(
                 objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
@@ -951,12 +958,6 @@ impl SettingsWindow {
             );
             root.addSubview_positioned_relativeTo(&material, objc2_app_kit::NSWindowOrderingMode::Below, None);
         }
-        let window = NSWindow::windowWithContentViewController(&tabs);
-        window.setTitle(ns_string!("Настройки"));
-        window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
-        unsafe { window.setReleasedWhenClosed(false) };
-        window.setLevel(NSNormalWindowLevel);
-        window.center();
         retained.push(Retained::<AnyObject>::from(Retained::into_super(tabs.clone())));
         retained.push(Retained::<AnyObject>::from(Retained::into_super(timer_tab)));
         retained.push(Retained::<AnyObject>::from(Retained::into_super(tasks_tab)));
