@@ -162,14 +162,14 @@ impl GlassMenu {
             }
             let label = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
             label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            label.setTextColor(Some(&crate::style::control_ink()));
             label.setFrame(NSRect::new(NSPoint::new(10.0, 7.0), NSSize::new(frame.size.width - 40.0, 18.0)));
             row.addSubview(&label);
             let check = NSImageView::new(mtm);
             if let Some(img) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(objc2_foundation::ns_string!("checkmark"), None) {
                 check.setImage(Some(&img));
             }
-            check.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            check.setContentTintColor(Some(&crate::style::control_ink()));
             check.setFrame(NSRect::new(NSPoint::new(frame.size.width - 28.0, 8.0), NSSize::new(16.0, 16.0)));
             check.setHidden(true);
             row.addSubview(&check);
@@ -290,17 +290,18 @@ impl GlassMenu {
                 selector.setAlphaValue(0.0);
             })))
         };
-        let ease = CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseIn });
+        // Soft at both ends (not linear, no hard cut at the end).
+        let ease = unsafe { CAMediaTimingFunction::functionWithControlPoints(0.32, 0.0, 0.2, 1.0) };
         let scale = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("transform.scale")));
         let fade = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("opacity")));
         unsafe {
             scale.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
-            scale.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.6)));
+            scale.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.8)));
             fade.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
             fade.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.0)));
         }
         for a in [&scale, &fade] {
-            a.setDuration(0.16);
+            a.setDuration(0.24);
             a.setTimingFunction(Some(&ease));
             a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
             a.setRemovedOnCompletion(false);

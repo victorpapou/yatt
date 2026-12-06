@@ -112,7 +112,7 @@ fn symbol_button(
     };
     b.setBordered(false);
     b.setImage(crate::window::symbol(name, tip).as_deref());
-    b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    b.setContentTintColor(Some(&crate::style::control_ink()));
     b.setToolTip(Some(&NSString::from_str(tip)));
     retained.push(Retained::into_super(Retained::into_super(target)));
     b

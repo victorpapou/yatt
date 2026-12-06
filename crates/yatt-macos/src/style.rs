@@ -1514,3 +1514,9 @@ mod tests {
     }
 
 }
+
+/// Text and symbols of everything one presses (toolbar, title row, menus):
+/// between the label's white and the system's secondary, a translucent white.
+pub fn control_ink() -> objc2::rc::Retained<objc2_app_kit::NSColor> {
+    objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.72)
+}

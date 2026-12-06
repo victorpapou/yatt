@@ -469,6 +469,13 @@ impl MainWindow {
             ns_string!("yatt.search"),
         );
         search_item.setSearchField(&search);
+        search_item.setImage(dim_symbol("magnifyingglass", "Поиск").as_deref());
+        // The magnifier in the same ink as the bar's other symbols.
+        if let Some(cell) = search.cell().and_then(|c| c.downcast::<objc2_app_kit::NSSearchFieldCell>().ok()) {
+            if let Some(bc) = cell.searchButtonCell() {
+                bc.setImage(dim_symbol("magnifyingglass", "Поиск").as_deref());
+            }
+        }
         search_item.setPreferredWidthForSearchField(220.0);
         search_item.setResignsFirstResponderWithCancel(true);
         // AppKit's own switch (no header, found on the class at run time): the
@@ -590,9 +597,10 @@ impl MainWindow {
             let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(LOOK_X + 36.0, 36.0)));
             let b = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
             b.setBezelStyle(objc2_app_kit::NSBezelStyle::Glass);
-            b.setImage(old.image().as_deref());
+            // A plain symbol tinted with the bar's ink (the dimmed palette
+            // image went opaque under the Large scale).
+            b.setImage(ink_symbol("rectangle.on.rectangle.dashed", "Открыть в отдельном окне", true).as_deref());
             b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
-            b.setSymbolConfiguration(Some(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithScale(objc2_app_kit::NSImageSymbolScale::Large)));
             unsafe {
                 b.setTarget(old.target().as_deref());
                 b.setAction(old.action());
@@ -4270,8 +4278,18 @@ pub(crate) fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>>
 }
 
 /// A symbol drawn in 60% white, as the design's glass buttons have it.
+/// A symbol in the bar's ink, at the bar's large scale if `large`.
+fn ink_symbol(name: &str, description: &str, large: bool) -> Option<Retained<NSImage>> {
+    let colors = objc2_foundation::NSArray::from_retained_slice(&[crate::style::control_ink()]);
+    let mut config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+    if large {
+        config = config.configurationByApplyingConfiguration(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithScale(objc2_app_kit::NSImageSymbolScale::Large));
+    }
+    symbol(name, description)?.imageWithSymbolConfiguration(&config)
+}
+
 fn dim_symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
-    let colors = objc2_foundation::NSArray::from_retained_slice(&[NSColor::secondaryLabelColor()]);
+    let colors = objc2_foundation::NSArray::from_retained_slice(&[crate::style::control_ink()]);
     let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
     symbol(name, description)?.imageWithSymbolConfiguration(&config)
 }
