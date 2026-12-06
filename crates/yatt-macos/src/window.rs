@@ -60,7 +60,7 @@ use crate::classes::{
 use crate::modal::Modal;
 use crate::model::{COLS, Snapshot, TimerSnap, UiEvent, format_clock};
 use crate::motion;
-use crate::physics;
+use crate::cardmotion;
 use crate::style;
 
 pub type Sink = Rc<dyn Fn(UiEvent)>;
@@ -3352,7 +3352,7 @@ impl Ui {
                     let dt = if dt < 0.002 { 0.0 } else { a.at = now; dt };
                     let steps = (dt / (1.0 / 240.0)).ceil() as usize;
                     let h = dt / steps as f64;
-                    let (k, c) = (physics::GLIDE.k, physics::GLIDE.damping());
+                    let (k, c) = (cardmotion::GLIDE.k, cardmotion::GLIDE.damping());
                     for _ in 0..steps {
                         a.v += (-k * (a.x - a.target) - c * a.v) * h;
                         a.x += a.v * h;

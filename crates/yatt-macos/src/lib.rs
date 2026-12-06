@@ -3,7 +3,7 @@
 
 pub mod eventlog;
 pub mod model;
-pub mod physics;
+pub mod cardmotion;
 pub mod animation;
 
 #[cfg(target_os = "macos")]

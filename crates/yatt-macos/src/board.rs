@@ -1,4 +1,4 @@
-//! The cards, laid out and moved on springs ([`crate::physics`]) stepped by a
+//! The cards, laid out and moved on springs ([`crate::cardmotion`]) stepped by a
 //! display-rate timer while anything moves.
 //!
 //! - Each column is a plain list by default in its own native scroll view (rubber
@@ -54,7 +54,7 @@ use crate::classes::{
 };
 use crate::model::{COLS, CardSnap, ColumnSnap, UiEvent, format_duration, moves_into};
 use crate::motion;
-use crate::physics::{self, Body};
+use crate::cardmotion::{self, Body};
 use crate::style::{self, CARD_H, CARD_W};
 use crate::window::{Sink, animate};
 
@@ -279,8 +279,6 @@ struct Drag {
     target: Option<usize>,
     /// Where the cards go in the target column, counted without them.
     index: usize,
-    /// The lead, held where it was grabbed.
-    grip: physics::Grip,
 }
 
 /// A dropped group on its way into its column, all of it at once: it keeps the
@@ -961,7 +959,7 @@ impl Board {
 
     /// The card's rotation where it rests, in degrees.
     pub fn card_angle(&self, id: TaskId) -> f64 {
-        self.cards.borrow().get(&id).map_or(0.0, |c| c.body.tr)
+        self.cards.borrow().get(&id).map_or(0.0, |_| 0.0)
     }
 
     /// Development aid: scrolls a column's list to `y`.
@@ -1098,7 +1096,7 @@ impl Board {
         Some((
             c.body.x + ox + CARD_W / 2.0,
             c.body.y + oy + c.h / 2.0,
-            c.body.r,
+            0.0,
             c.scale,
         ))
     }
@@ -1219,7 +1217,7 @@ impl Board {
 
     /// A list card's left edge in its column's document view.
     fn list_x(&self, ci: usize) -> f64 {
-        physics::centred_left(0.0, self.geom.get()[ci].w, CARD_W)
+        cardmotion::centred_left(0.0, self.geom.get()[ci].w, CARD_W)
     }
 
     fn home_of(&self, ci: usize) -> Space {
@@ -1549,7 +1547,7 @@ impl Board {
                     _ => 0.0,
                 };
                 let y = self.list_y(ci, i, &drag_ids) + shift;
-                self.send_home(card, Space::Doc(ci), (x, y, 0.0));
+                self.send_home(card, Space::Doc(ci), (x, y));
                 // Rows far out of sight jump to their slot: only what can be
                 // seen animates, however long the list.
                 if (card.space == Space::Doc(ci)
@@ -1559,12 +1557,12 @@ impl Board {
                     card.body.settle();
                 }
                 card.set_muted(false);
-                // Arriving cards land (and swing a little); the ones already
+                // Arriving cards land ; the ones already
                 // there just glide over to make room.
                 card.body.spring = if card.space == Space::Doc(ci) {
-                    physics::SHIFT
+                    cardmotion::SHIFT
                 } else {
-                    physics::SLOT
+                    cardmotion::SLOT
                 };
                 card.z = 1.0;
                 card.target_scale = 1.0;
@@ -1581,12 +1579,12 @@ impl Board {
                 let Some(card) = cards.get_mut(id) else {
                     continue;
                 };
-                card.z = physics::group_z(i);
+                card.z = cardmotion::group_z(i);
                 card.set_muted(false);
-                card.target_scale = if i == 0 { 1.0 } else { physics::trail(i).1 };
+                card.target_scale = if i == 0 { 1.0 } else { cardmotion::trail(i).1 };
                 if i == 0 {
                     card.set_lifted(true);
-                    card.body.spring = physics::LEAD;
+                    card.body.spring = cardmotion::LEAD;
                     let look = if drag.group {
                         Look::Lifted {
                             column: label.clone(),
@@ -1610,16 +1608,16 @@ impl Board {
             .map(|d| d.ids.iter().skip(1).copied().collect())
             .unwrap_or_default();
         if let Some(d) = drag.as_ref() {
-            parked.extend(d.ids.iter().skip(1 + physics::TRAIL_SHOWN).copied());
+            parked.extend(d.ids.iter().skip(1 + cardmotion::TRAIL_SHOWN).copied());
             // These never come to rest while dragged: out of the tree at once.
-            at_once.extend(d.ids.iter().skip(1 + physics::TRAIL_SHOWN).copied());
+            at_once.extend(d.ids.iter().skip(1 + cardmotion::TRAIL_SHOWN).copied());
         }
         // A landing group keeps the stacking order it flew in until the last of
         // its cards is down.
         if let Some(l) = self.landing.borrow().as_ref() {
             for (k, id) in l.ids.iter().enumerate() {
                 if let Some(card) = cards.get_mut(id) {
-                    card.z = physics::group_z(k);
+                    card.z = cardmotion::group_z(k);
                 }
             }
         }
@@ -1638,11 +1636,11 @@ impl Board {
                 card.set_fade(1.0);
             }
             if card.flying {
-                card.body.spring = physics::FLY;
+                card.body.spring = cardmotion::FLY;
                 card.z = 900.0;
             }
             // The selection ring shows while choosing, not while dragging.
-            card.set_selected(physics::ring_shown(selected.contains(id), drag.is_some()));
+            card.set_selected(cardmotion::ring_shown(selected.contains(id), drag.is_some()));
         }
         self.restack(&cards);
         drop(cards);
@@ -1693,7 +1691,7 @@ impl Board {
     /// Points a card at its place `(x, y, degrees)` in `home`'s coordinates. A card
     /// away from home flies there on the overlay (in canvas coordinates) and lands
     /// once it is at rest.
-    fn send_home(&self, card: &mut Card, home: Space, (x, y, deg): (f64, f64, f64)) {
+    fn send_home(&self, card: &mut Card, home: Space, (x, y): (f64, f64)) {
         card.home = home;
         if card.space != home && card.space != Space::Overlay {
             relocate(card, Space::Overlay, self);
@@ -1703,7 +1701,7 @@ impl Board {
         } else {
             self.offset(home)
         };
-        card.body.target(x + ox, y + oy, deg);
+        card.body.target(x + ox, y + oy);
     }
 
     /// Orders each parent's subviews by the cards' `z`. Layer zPosition alone does
@@ -1799,43 +1797,19 @@ impl Board {
         }
 
         if let Some(drag) = self.drag.borrow_mut().as_mut() {
-            // The lead chases the pointer; every other card of the group chases the
-            // lead itself on a very stiff spring, so it stays exactly under it.
-            // The lead is held at the point it was grabbed and turns about it as
-            // it is moved (`physics::Grip`); each follower hangs off the card
-            // ahead of it, a chain on strings, its angle swinging on its own
-            // (`Body::step`).
+            // The lead sits under the pointer exactly where it was grabbed;
+            // the rest of the group sits right under it. No lag, no turn.
             let pointer = (drag.cursor.0 - drag.grab.0, drag.cursor.1 - drag.grab.1);
             if let Some(lead) = drag.ids.first().and_then(|id| cards.get_mut(id)) {
-                let s = lead.scale;
-                let h = lead.h;
-                drag.grip.step(drag.cursor, dt, (CARD_W * s, h * s));
-                let (cx, cy) = drag.grip.centre();
-                let (x, y, r) = (cx - CARD_W / 2.0, cy - h / 2.0, drag.grip.theta);
                 let spring = lead.body.spring;
-                lead.body = Body {
-                    spring,
-                    r,
-                    tr: r,
-                    ..Body::at(x, y)
-                };
+                lead.body = Body { spring, ..Body::at(pointer.0, pointer.1) };
             }
-            let at: Vec<Option<(f64, f64)>> = drag
-                .ids
-                .iter()
-                .map(|id| cards.get(id).map(|c| (c.body.x, c.body.y)))
-                .collect();
-            let chain = physics::chain_spring(drag.ids.len());
-            for (i, id) in drag.ids.iter().enumerate() {
+            for id in drag.ids.iter().skip(1) {
                 let Some(card) = cards.get_mut(id) else {
                     continue;
                 };
-                if i == 0 {
-                    continue;
-                }
-                let (tx, ty) = at[i - 1].unwrap_or(pointer);
-                card.body.spring = chain;
-                card.body.target(tx, ty + physics::trail(i).0, 0.0);
+                card.body.spring = cardmotion::LEAD;
+                card.body.target(pointer.0, pointer.1);
             }
         }
 
@@ -1866,10 +1840,8 @@ impl Board {
                 && card.scale == card.target_scale
                 && card.body.x == card.body.tx
                 && card.body.y == card.body.ty
-                && card.body.r == card.body.tr
                 && card.body.vx == 0.0
                 && card.body.vy == 0.0
-                && card.body.vr == 0.0
             {
                 card.apply_frame(overlay_dy);
                 continue;
@@ -2409,10 +2381,6 @@ impl Board {
         };
         *self.press.borrow_mut() = None;
         let group = ids.len() > 1;
-        // Held where it was grabbed: that point, from the card's centre, in the
-        // card's own unturned frame.
-        let centre = (body.x + CARD_W / 2.0, body.y + style::card_h(id) / 2.0);
-        let r = physics::turn((start.x - centre.0, start.y - centre.1), -body.r);
         *self.drag.borrow_mut() = Some(Drag {
             ids,
             group,
@@ -2420,7 +2388,6 @@ impl Board {
             cursor: (p.x, p.y),
             target: Some(col),
             index: 0,
-            grip: physics::Grip::new(r, (start.x, start.y), body.r),
         });
         // Rings off, followers stacked, the tail hidden: right away, not at the
         // first change of target.
@@ -2515,7 +2482,7 @@ impl Board {
         if let Ok(mut cards) = self.cards.try_borrow_mut() {
             for id in &drag.ids {
                 if let Some(c) = cards.get_mut(id) {
-                    c.body.limit_speed(physics::RELEASE_SPEED);
+                    c.body.limit_speed(cardmotion::RELEASE_SPEED);
                 }
             }
         }
@@ -2834,7 +2801,7 @@ impl Card {
         let key = [
             b.x,
             b.y + dy,
-            b.r,
+            0.0,
             s,
             b.vx,
             b.vy,
@@ -2872,8 +2839,6 @@ impl Card {
             NSPoint::new(8.0 * s, h / 2.0 + 6.0 * s),
             NSSize::new(w - 16.0 * s, 16.0 * s),
         ));
-        // The canvas is flipped, so AppKit's positive rotation already reads clockwise.
-        self.view.setFrameCenterRotation(b.r);
     }
 
     /// Fits the edge layers to a `w` × `h` card, when its size has changed.
@@ -2892,13 +2857,11 @@ impl Card {
         }
     }
 
-    /// Point-in-card test that respects the card's rotation.
+    /// Point-in-card test.
     fn contains(&self, p: NSPoint) -> bool {
         let b = &self.body;
         let (cx, cy) = (b.x + CARD_W / 2.0, b.y + self.h / 2.0);
-        let t = (-b.r).to_radians();
-        let (dx, dy) = (p.x - cx, p.y - cy);
-        let (lx, ly) = (dx * t.cos() - dy * t.sin(), dx * t.sin() + dy * t.cos());
+        let (lx, ly) = (p.x - cx, p.y - cy);
         lx.abs() <= self.scale * CARD_W / 2.0 && ly.abs() <= self.scale * self.h / 2.0
     }
 }

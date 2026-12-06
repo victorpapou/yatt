@@ -818,7 +818,7 @@ define_class!(
             self.send(CanvasMsg::Scroll(Scroll {
                 event: Some(event.retain()),
                 at: self.local(event),
-                down: crate::physics::gesture_down(
+                down: crate::cardmotion::gesture_down(
                     event.scrollingDeltaY() * k,
                     event.isDirectionInvertedFromDevice(),
                 ),

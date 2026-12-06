@@ -1,5 +1,5 @@
 //! Every duration and curve the UI animates with, in one place. Card motion is
-//! spring-driven instead; its constants live in `physics.rs`.
+//! spring-driven instead; its constants live in `cardmotion.rs`.
 
 use objc2_app_kit::NSWorkspace;
 
