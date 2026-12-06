@@ -25,7 +25,9 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("corrupt row: {0}")]
     Corrupt(String),
-    #[error("database was written by a newer version of yatt (db version {db_version}, this build knows {app_version})")]
+    #[error(
+        "database was written by a newer version of yatt (db version {db_version}, this build knows {app_version})"
+    )]
     DatabaseTooNew { db_version: i64, app_version: usize },
 }
 
@@ -94,7 +96,11 @@ impl Store {
         let dir = std::env::var_os("YATT_NOTES")
             .map(PathBuf::from)
             .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).join("notes"));
-        store.attach_notes(&dir)?;
+        // The mirror is a convenience: if it cannot start, the app still opens.
+        if let Err(e) = store.attach_notes(&dir) {
+            eprintln!("yatt: notes folder {}: {e}", dir.display());
+            store.notes = None;
+        }
         Ok(store)
     }
 
@@ -106,8 +112,10 @@ impl Store {
         let tasks = self.load_tasks()?;
         let notes = self.notes.as_ref().expect("just set");
         for t in &tasks {
-            if t.deleted_at.is_none() {
-                notes.sync(t).map_err(io)?;
+            if t.deleted_at.is_none()
+                && let Err(e) = notes.sync(t)
+            {
+                eprintln!("yatt: note file for {}: {e}", t.id.0);
             }
         }
         Ok(())
@@ -119,10 +127,10 @@ impl Store {
     }
 
     fn sync_note(&self, t: &Task) -> Result<()> {
-        if let Some(n) = &self.notes {
-            if let Err(e) = n.sync(t) {
-                eprintln!("yatt: note file for {}: {e}", t.id.0);
-            }
+        if let Some(n) = &self.notes
+            && let Err(e) = n.sync(t)
+        {
+            eprintln!("yatt: note file for {}: {e}", t.id.0);
         }
         Ok(())
     }
@@ -168,16 +176,24 @@ impl Store {
             let (task, name) = row?;
             tags.entry(task).or_default().push(name);
         }
-        let mut steps: std::collections::HashMap<String, Vec<yatt_core::Subtask>> = Default::default();
+        let mut steps: std::collections::HashMap<String, Vec<yatt_core::Subtask>> =
+            Default::default();
         let mut stmt = self.conn.prepare(
             "SELECT task_id, title, done FROM subtasks WHERE deleted_at IS NULL
              ORDER BY task_id, position, created_at",
         )?;
         for row in stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
         })? {
             let (task, title, done) = row?;
-            steps.entry(task).or_default().push(yatt_core::Subtask { title, done });
+            steps
+                .entry(task)
+                .or_default()
+                .push(yatt_core::Subtask { title, done });
         }
         for t in &mut tasks {
             if let Some(body) = self.notes.as_ref().and_then(|n| n.body(t.id)) {
@@ -371,9 +387,9 @@ impl Store {
 
     /// One entry by id.
     pub fn entry(&self, id: &str) -> Result<Option<EntryRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT task_id, started_at, ended_at FROM time_entries WHERE id = ?1",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT task_id, started_at, ended_at FROM time_entries WHERE id = ?1")?;
         let mut rows = stmt.query_map(params![id], |r| {
             let task: Option<String> = r.get(0)?;
             Ok((
@@ -403,7 +419,13 @@ impl Store {
     }
 
     /// Adds an entry written by hand.
-    pub fn add_entry(&self, id: &str, task: TaskId, start: Timestamp, end: Timestamp) -> Result<()> {
+    pub fn add_entry(
+        &self,
+        id: &str,
+        task: TaskId,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO time_entries (id, task_id, started_at, ended_at, source)
              VALUES (?1, ?2, ?3, ?4, 'manual')",
@@ -414,7 +436,8 @@ impl Store {
 
     /// Removes an entry.
     pub fn delete_entry(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM time_entries WHERE id = ?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM time_entries WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -671,7 +694,9 @@ fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Result<Task>> {
         color: r.get(13)?,
         icon: r.get(14)?,
         archived_at: r.get::<_, Option<i64>>(15)?.map(ts).transpose()?,
-        status_before_done: r.get::<_, Option<String>>(16)?.and_then(|s| Status::parse(&s)),
+        status_before_done: r
+            .get::<_, Option<String>>(16)?
+            .and_then(|s| Status::parse(&s)),
         tags: Vec::new(),
         subtasks: Vec::new(),
     }))
@@ -879,8 +904,14 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut a = Task::new(TaskId::new(), "a", Status::Backlog, "a0".into(), t(0));
         a.subtasks = vec![
-            yatt_core::Subtask { title: "one".into(), done: true },
-            yatt_core::Subtask { title: "two".into(), done: false },
+            yatt_core::Subtask {
+                title: "one".into(),
+                done: true,
+            },
+            yatt_core::Subtask {
+                title: "two".into(),
+                done: false,
+            },
         ];
         store.save_task(&a).unwrap();
         a.subtasks.remove(0);
