@@ -187,7 +187,7 @@ struct Ui {
     toolbar: Retained<NSToolbar>,
     /// The toolbar's one item, holding the header's view outside minimal mode.
     timer_item: Retained<NSToolbarItem>,
-    search_item: Retained<NSSearchToolbarItem>,
+    search: Rc<crate::searchglass::SearchGlass>,
     /// Height of the titlebar with the toolbar: where the board starts.
     top_inset: Cell<f64>,
     /// Everything below the header; hidden in minimal mode.
@@ -448,77 +448,15 @@ impl MainWindow {
             timer_item.setMinSize(NSSize::new(TIMER_ITEM_W, TOOLBAR_H));
             timer_item.setMaxSize(NSSize::new(TIMER_ITEM_W, TOOLBAR_H));
         }
-        // Search: a native field in the toolbar; every keystroke narrows the board.
-        let search = NSSearchField::new(mtm);
-        search.setPlaceholderString(Some(ns_string!("Поиск")));
-        search.setSendsSearchStringImmediately(true);
-        let search_target = {
-            let (field, sink) = (search.clone(), sink.clone());
-            ActionTarget::new(mtm, move || {
-                sink(UiEvent::SetFilter(field.stringValue().to_string()))
-            })
+        // Search: our own glass button that stretches into a field on the
+        // motion engine's spring; every keystroke narrows the board.
+        let search = {
+            let sink = sink.clone();
+            crate::searchglass::SearchGlass::new(mtm, move |t| sink(UiEvent::SetFilter(t)))
         };
-        unsafe {
-            search.setTarget(Some(&search_target));
-            search.setAction(Some(ActionTarget::sel()));
-        }
-        // The system's own search item: it sits at the right edge, grows when
-        // focused and folds back to a magnifier when left empty.
-        let search_item = NSSearchToolbarItem::initWithItemIdentifier(
-            NSSearchToolbarItem::alloc(mtm),
-            ns_string!("yatt.search"),
-        );
-        search_item.setSearchField(&search);
-        search_item.setImage(dim_symbol("magnifyingglass", "Поиск").as_deref());
-        // The magnifier in the same ink as the bar's other symbols.
-        if let Some(cell) = search.cell().and_then(|c| c.downcast::<objc2_app_kit::NSSearchFieldCell>().ok()) {
-            if let Some(bc) = cell.searchButtonCell() {
-                bc.setImage(dim_symbol("magnifyingglass", "Поиск").as_deref());
-            }
-        }
-        search_item.setPreferredWidthForSearchField(220.0);
-        search_item.setResignsFirstResponderWithCancel(true);
-        // AppKit's own switch (no header, found on the class at run time): the
-        // item shows as a magnifier and expands on click / beginSearchInteraction.
-        unsafe {
-            let _: () = objc2::msg_send![&*search_item, setPrefersCompactRepresentation: true];
-        }
-        retained.push(Retained::into_super(Retained::into_super(search_target)));
-        // A click outside the open search field ends editing, and an empty
-        // field folds back to the magnifier (the board takes no first responder).
-        {
-            let (field, item) = (search.clone(), search_item.clone());
-            let block = block2::RcBlock::new(
-                move |e: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
-                    let e = unsafe { e.as_ref() };
-                    if let Some(w) = field.window() {
-                        if field.currentEditor().is_some() {
-                            let r = field.convertRect_toView(field.bounds(), None);
-                            let p = e.locationInWindow();
-                            let inside = p.x >= r.origin.x
-                                && p.x <= r.origin.x + r.size.width
-                                && p.y >= r.origin.y
-                                && p.y <= r.origin.y + r.size.height;
-                            if !inside {
-                                let empty = field.stringValue().to_string().is_empty();
-                                w.makeFirstResponder(None);
-                                if empty {
-                                    item.endSearchInteraction();
-                                }
-                            }
-                        }
-                    }
-                    e as *const _ as *mut _
-                },
-            );
-            let mask = objc2_app_kit::NSEventMask::LeftMouseDown
-                | objc2_app_kit::NSEventMask::RightMouseDown;
-            if let Some(m) = unsafe {
-                objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block)
-            } {
-                retained.push(m);
-            }
-        }
+        let search_item = crate::classes::PlainToolbarItem::item(mtm, ns_string!("yatt.search"));
+        search_item.setView(Some(&search.host));
+        search_item.setToolTip(Some(ns_string!("Поиск (⌘F)")));
         let split_view = crate::classes::ColumnsSplit::new(mtm);
         split_view.setVertical(true);
         split_view.setDividerStyle(objc2_app_kit::NSSplitViewDividerStyle::Thin);
@@ -722,7 +660,7 @@ impl MainWindow {
             bar.skip.clone(),
             bar.stop.clone(),
             bar.mini.clone(),
-            Retained::into_super(search_item.clone()),
+            search_item.clone(),
             seps[0].clone(),
             seps[1].clone(),
             inspector_items[0].clone(),
@@ -1172,7 +1110,7 @@ impl MainWindow {
             status,
             toolbar,
             timer_item,
-            search_item,
+            search,
             top_inset: Cell::new(52.0),
             board,
             dividers,
@@ -1286,7 +1224,7 @@ impl MainWindow {
         if self.ui.minimal.get() {
             self.ui.toggle_minimal();
         }
-        self.ui.search_item.beginSearchInteraction();
+        self.ui.search.expand();
     }
 
     /// cmd-shift-M: the timer alone in a small floating window, or back to the board.
@@ -4338,7 +4276,7 @@ fn ink_search_buttons(v: &NSView) {
     for s in v.subviews().iter() { ink_search_buttons(&s); }
 }
 
-fn dim_symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
+pub(crate) fn dim_symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
     let colors = objc2_foundation::NSArray::from_retained_slice(&[crate::style::control_ink()]);
     let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
     symbol(name, description)?.imageWithSymbolConfiguration(&config)

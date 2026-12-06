@@ -31,6 +31,7 @@ mod notify;
 mod palette;
 mod picker;
 mod glassmenu;
+mod searchglass;
 mod settings;
 mod taskwindow;
 mod tags;
