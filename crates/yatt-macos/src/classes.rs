@@ -606,7 +606,7 @@ impl FillView {
 
     pub fn set_hover(&self, on: bool) {
         if self.ivars().hover.replace(on) != on {
-            crate::motion::soften(self);
+            crate::motion::soften_for(self, crate::motion::HOVER_SECS);
             self.setNeedsDisplay(true);
         }
     }

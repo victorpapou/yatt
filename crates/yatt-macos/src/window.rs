@@ -1026,7 +1026,9 @@ impl MainWindow {
         style::set_recolor_by_tag(crate::settings::recolor_by_tag());
         style::set_tag_colors(crate::settings::tag_colors());
         style::set_tag_colors(crate::settings::tag_colors());
-        board.addSubview(&cards.overlay);
+        // Flying and dragged cards ride a borderless child window over the whole
+        // window, so they pass over the title row, the toolbar and the inspector.
+        overlay_host(mtm, &window).contentView().expect("content").addSubview(&cards.overlay);
         // The cards fade out under the capsule: the fade and the capsule above
         // every card, flying and dragged ones too, explicitly (own layers, own
         // z), so nothing added in a hurry ends up over them.
@@ -2597,7 +2599,13 @@ impl Ui {
             NSSize::new(size.width, canvas_h),
         ));
         let full = NSRect::new(NSPoint::ZERO, NSSize::new(size.width, board_h));
-        self.cards.overlay.setFrame(full);
+        // The overlay lies exactly over the board, in the host window's coordinates.
+        let host = overlay_host(self.mtm, &self.window);
+        let frame = self.window.frame();
+        if host.frame() != frame {
+            host.setFrame_display(frame, false);
+        }
+        self.cards.overlay.setFrame(self.board.convertRect_toView(full, None));
         self.heads.setFrame(full);
         // The capsule and the fade are as wide as what shows of the board.
         let view_w = self.hscroll.bounds().size.width;
@@ -4541,4 +4549,37 @@ pub(crate) fn copy_glass_make(from: &objc2_app_kit::NSGlassEffectView, to: &objc
             let _: () = objc2::msg_send![t, set_adaptiveAppearance: v];
         }
     }
+}
+
+
+/// The child window that carries the cards' overlay above everything in `parent`:
+/// clear, without a shadow, letting every click through to the window under it.
+fn overlay_host(mtm: MainThreadMarker, parent: &NSWindow) -> Retained<NSWindow> {
+    thread_local! {
+        static HOST: std::cell::OnceCell<Retained<NSWindow>> = const { std::cell::OnceCell::new() };
+    }
+    HOST.with(|h| {
+        h.get_or_init(|| {
+            let w = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    parent.frame(),
+                    objc2_app_kit::NSWindowStyleMask::Borderless,
+                    objc2_app_kit::NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            unsafe { w.setReleasedWhenClosed(false) };
+            w.setOpaque(false);
+            w.setBackgroundColor(Some(&NSColor::clearColor()));
+            w.setHasShadow(false);
+            w.setIgnoresMouseEvents(true);
+            if let Some(c) = w.contentView() {
+                c.setWantsLayer(true);
+            }
+            unsafe { parent.addChildWindow_ordered(&w, objc2_app_kit::NSWindowOrderingMode::Above) };
+            w
+        })
+        .clone()
+    })
 }

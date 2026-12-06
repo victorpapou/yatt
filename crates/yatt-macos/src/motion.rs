@@ -9,6 +9,8 @@ pub const APPEAR_SECS: f64 = 0.22;
 pub const GLASS_SECS: f64 = 0.2;
 /// Any other visual property that changes in place: fill, ring, shadow, text.
 pub const SOFTEN_SECS: f64 = 0.2;
+/// A card's hover: its ground, the glyph giving way to the checkbox.
+pub const HOVER_SECS: f64 = 0.1;
 /// The column under a dragged card tinting in or out.
 pub const COLUMN_TINT_SECS: f64 = 0.2;
 /// The task modal's size when the window has room for it.
@@ -28,6 +30,11 @@ pub const SPRING_CURVE: [f32; 4] = [0.2, 0.9, 0.25, 1.0];
 /// ease in over [`SOFTEN_SECS`] instead of jumping. AppKit disables implicit layer
 /// animations on views, so this adds an explicit fade of the layer's own render.
 pub fn soften(view: &objc2_app_kit::NSView) {
+    soften_for(view, SOFTEN_SECS);
+}
+
+/// [`soften`] over `secs`.
+pub fn soften_for(view: &objc2_app_kit::NSView, secs: f64) {
     let Some(layer) = view.layer() else { return };
     let t = objc2_quartz_core::CATransition::animation();
     unsafe {
@@ -38,7 +45,7 @@ pub fn soften(view: &objc2_app_kit::NSView) {
             ),
         ));
     }
-    objc2_quartz_core::CAMediaTiming::setDuration(&*t, SOFTEN_SECS);
+    objc2_quartz_core::CAMediaTiming::setDuration(&*t, secs);
     layer.addAnimation_forKey(&t, Some(objc2_foundation::ns_string!("soften")));
 }
 
