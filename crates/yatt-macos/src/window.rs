@@ -103,6 +103,9 @@ const BOTTOM_BAR_H: f64 = 52.0;
 const SWATCH_D: f64 = 24.0;
 /// The design's hairline: 0.67 pt (one device pixel at 1.5x, as Sketch draws it).
 const HAIR: f64 = 0.67;
+/// Where «open in a window»'s disc starts in its toolbar view, so that it
+/// stands 8 pt from the board's edge.
+const LOOK_X: f64 = 3.0;
 /// The board's rim: lighter than drawn (asked for).
 const BOARD_RIM_ALPHA: f64 = 0.12;
 /// How far past shut the closing pane is aimed (see `set_inspector`).
@@ -560,6 +563,37 @@ impl MainWindow {
             item
         })
         .collect();
+        // «Open in a window» stands 8 pt from the board's edge, as the
+        // header's buttons stand from theirs: the toolbar's own bubble sits
+        // a point further in (the divider), so this one is a plain item with
+        // a glass disc of its own, placed by hand.
+        let inspector_items: Vec<Retained<NSToolbarItem>> = {
+            let mut v = inspector_items;
+            let old = v[0].clone();
+            let item = crate::classes::PlainToolbarItem::item(mtm, &old.itemIdentifier());
+            item.setLabel(&old.label());
+            item.setToolTip(old.toolTip().as_deref());
+            // 40 by 36, the size of the bar's own bubble round «close».
+            let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(LOOK_X + 40.0, 36.0)));
+            let disc = NSRect::new(NSPoint::new(LOOK_X, 0.0), NSSize::new(40.0, 36.0));
+            let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
+            glass.setCornerRadius(18.0);
+            glass.setFrame(disc);
+            host.addSubview(&glass);
+            let b = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
+            b.setBordered(false);
+            b.setImage(old.image().as_deref());
+            b.setFrame(disc);
+            unsafe {
+                b.setTarget(old.target().as_deref());
+                b.setAction(old.action());
+            }
+            b.setToolTip(old.toolTip().as_deref());
+            host.addSubview(&b);
+            item.setView(Some(&host));
+            v[0] = item;
+            v
+        };
         // The grouping dropdown: the avatar as its own glass disc (like the
         // search button's platter), the menu on click. A plain view item —
         // the menu toolbar item padded its disc and sat its button wider than
@@ -1405,9 +1439,12 @@ impl MainWindow {
 
     /// Development aid: the pane's «open in a window» button.
     pub fn debug_look(&self) {
+        let h = &self.ui.pane_host;
+        eprintln!("look pane={:?}", self.ui.window.convertRectToScreen(h.convertRect_toView(h.bounds(), None)));
         if self.ui.modal.open_task().is_some() {
             self.ui.force_window.set(true);
             self.ui.present(true);
+            eprintln!("look win={:?}", self.ui.task_window.frame());
         }
     }
 
@@ -2305,6 +2342,13 @@ impl Ui {
         if show {
             if want_window {
                 if !self.inspector.isCollapsed() {
+                    // Taken out of the sidebar, the window stands exactly
+                    // where the sidebar was.
+                    let host = &self.pane_host;
+                    if host.frame().size.width > 1.0 {
+                        let r = self.window.convertRectToScreen(host.convertRect_toView(host.bounds(), None));
+                        self.task_window.place(r);
+                    }
                     self.set_inspector(false);
                 }
                 self.in_window.set(true);
@@ -3945,23 +3989,26 @@ const BUTTON_REVEAL_BLUR: f64 = 6.0;
 /// Only their layers animate: the items themselves are already in place.
 fn reveal_pane_buttons(window: &NSWindow, edge: f64) {
     use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAMediaTimingFunction};
-    fn platters(v: &NSView, out: &mut Vec<Retained<NSView>>) {
-        if v.class().name().to_str().is_ok_and(|n| n.contains("ToolbarPlatter")) {
+    // The bar's own bubbles, and our hand-placed ones (plain views in it).
+    fn platters(v: &NSView, in_bar: bool, out: &mut Vec<Retained<NSView>>) {
+        let name = v.class().name().to_str().unwrap_or("");
+        if name.contains("ToolbarPlatter") || (in_bar && name.contains("FlippedView")) {
             out.push(objc2::Message::retain(v));
             return;
         }
+        let in_bar = in_bar || name.contains("NSToolbarView");
         for s in v.subviews().iter() {
-            platters(&s, out);
+            platters(&s, in_bar, out);
         }
     }
     let Some(frame) = window.contentView().and_then(|c| unsafe { c.superview() }) else { return };
     let mut found = Vec::new();
-    platters(&frame, &mut found);
+    platters(&frame, false, &mut found);
     for v in found {
         let r = v.convertRect_toView(v.bounds(), None);
         if std::env::var_os("YATT_TBDBG").is_some() {
-            eprintln!("platter edge={edge:.1} x={:.1} w={:.1} subs={}", r.origin.x, r.size.width, v.subviews().len());
-            for s in v.subviews().iter() { for t in s.subviews().iter() { let q = t.convertRect_toView(t.bounds(), None); eprintln!("   {} x={:.1} w={:.1}", t.class().name().to_str().unwrap_or("?"), q.origin.x, q.size.width); } }
+            eprintln!("platter edge={edge:.1} x={:.1} w={:.1} y={:.1} h={:.1} subs={}", r.origin.x, r.size.width, r.origin.y, r.size.height, v.subviews().len());
+            for s in v.subviews().iter() { for t in s.subviews().iter() { let q = t.convertRect_toView(t.bounds(), None); eprintln!("   {} x={:.1} w={:.1} y={:.1}", t.class().name().to_str().unwrap_or("?"), q.origin.x, q.size.width, q.origin.y); } }
         }
         if r.origin.x < edge - 1.0 || v.isHidden() {
             continue;

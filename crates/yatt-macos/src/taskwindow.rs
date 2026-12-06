@@ -173,6 +173,15 @@ impl TaskWindow {
         self.window.makeKeyAndOrderFront(None);
     }
 
+    pub fn frame(&self) -> NSRect {
+        self.window.frame()
+    }
+
+    /// Puts the window exactly on `frame` (screen points).
+    pub fn place(&self, frame: NSRect) {
+        self.window.setFrame_display(frame, false);
+    }
+
     /// Takes the pane out and hides the window.
     pub fn detach(&self, pane: &NSView) {
         self.window.orderOut(None);
