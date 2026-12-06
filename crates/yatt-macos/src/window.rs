@@ -673,12 +673,13 @@ impl MainWindow {
                     })
                     .collect();
                 let glass_menu = crate::glassmenu::GlassMenu::new(mtm, rows);
-                let (items, host) = (menu_items.clone(), host.clone());
+                let items = menu_items.clone();
+                let anchor: Retained<NSView> = Retained::into_super(Retained::into_super(b.clone()));
                 let _ = &menu;
                 let target = ActionTarget::new(mtm, move || {
                     let on = items.iter().position(|it| it.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(0);
                     glass_menu.set_checked(on);
-                    glass_menu.toggle(&host);
+                    glass_menu.toggle(&anchor);
                 });
                 unsafe {
                     b.setTarget(Some(&target));

@@ -8,10 +8,9 @@ use std::rc::Rc;
 use objc2::{DefinedClass, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAnimationContext, NSButton, NSColor, NSFont, NSImageView, NSPopover, NSPopoverBehavior,
-    NSTextField, NSView, NSViewController,
+    NSAnimationContext, NSButton, NSColor, NSFont, NSImageView, NSTextField, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::classes::{ActionTarget, FlippedView, HoverView};
 
@@ -21,6 +20,26 @@ use objc2_app_kit::{NSBezierPath, NSResponder};
 use objc2::runtime::NSObject;
 
 const MIN_RADIUS: f64 = 8.0;
+/// The menu's own round: half the avatar's 36 pt.
+const RADIUS: f64 = 18.0;
+/// From the anchor's bottom to the menu's top.
+const GAP: f64 = 6.0;
+
+define_class!(
+    // SAFETY: NSPanel has no subclassing requirements; no Drop impl.
+    #[unsafe(super(objc2_app_kit::NSPanel, objc2_app_kit::NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    /// A borderless panel that still takes the keyboard (rows hover only in
+    /// the key window).
+    pub struct KeyPanel;
+
+    impl KeyPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            true
+        }
+    }
+);
 
 define_class!(
     // SAFETY: NSView has no subclassing requirements; no Drop impl.
@@ -108,7 +127,8 @@ const PAD: f64 = 6.0;
 const WIDTH: f64 = 200.0;
 
 pub struct GlassMenu {
-    popover: Retained<NSPopover>,
+    panel: Retained<KeyPanel>,
+    monitor: RefCell<Option<Retained<AnyObject>>>,
     checks: Vec<Retained<NSImageView>>,
     selector: Retained<ConcentricView>,
     _keep: Vec<Retained<objc2::runtime::AnyObject>>,
@@ -124,7 +144,6 @@ impl GlassMenu {
         selector.setWantsLayer(true);
         selector.setAlphaValue(0.0);
         root.addSubview(&selector);
-        let popover = NSPopover::new(mtm);
         let mut keep: Vec<Retained<objc2::runtime::AnyObject>> = Vec::new();
         let mut checks = Vec::new();
         let this_cell: Rc<RefCell<Option<std::rc::Weak<GlassMenu>>>> = Rc::new(RefCell::new(None));
@@ -139,6 +158,7 @@ impl GlassMenu {
                     if inside && first {
                         selector.setFrame(frame);
                     }
+                    selector.setNeedsDisplay(true);
                     let selector = selector.clone();
                     NSAnimationContext::runAnimationGroup(&block2::RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
                         let ctx = unsafe { ctx.as_ref() };
@@ -172,7 +192,7 @@ impl GlassMenu {
             let target = ActionTarget::new(mtm, move || {
                 action();
                 if let Some(m) = cell.borrow().as_ref().and_then(|w| w.upgrade()) {
-                    m.popover.close();
+                    m.close();
                 }
             });
             let b = unsafe { NSButton::buttonWithTitle_target_action(objc2_foundation::ns_string!(""), Some(&target), Some(ActionTarget::sel()), mtm) };
@@ -183,13 +203,24 @@ impl GlassMenu {
             keep.push(Retained::into_super(Retained::into_super(target)));
             root.addSubview(&row);
         }
-        let vc = NSViewController::new(mtm);
-        vc.setView(&root);
-        popover.setContentViewController(Some(&vc));
-        popover.setContentSize(NSSize::new(WIDTH, h));
-        popover.setBehavior(NSPopoverBehavior::Transient);
-        popover.setAnimates(true);
-        let this = Rc::new(GlassMenu { popover, checks, selector: selector.clone(), _keep: keep });
+        // The menu's own panel: no arrow, the system's glass rounded 18.
+        let panel: Retained<KeyPanel> = unsafe {
+            msg_send![KeyPanel::alloc(mtm), initWithContentRect: NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, h)),
+                styleMask: objc2_app_kit::NSWindowStyleMask::Borderless | objc2_app_kit::NSWindowStyleMask::NonactivatingPanel,
+                backing: objc2_app_kit::NSBackingStoreType::Buffered, defer: false]
+        };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(true);
+        panel.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel);
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setHidesOnDeactivate(true);
+        let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
+        glass.setCornerRadius(RADIUS);
+        glass.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, h)));
+        glass.setContentView(Some(&root));
+        panel.setContentView(Some(&glass));
+        let this = Rc::new(GlassMenu { panel, monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
         this
     }
@@ -203,15 +234,57 @@ impl GlassMenu {
         if let Some(row) = std::env::var("YATT_SELTEST").ok().and_then(|v| v.parse::<usize>().ok()) {
             self.selector.setFrame(NSRect::new(NSPoint::new(PAD, PAD + ROW_H * row as f64), NSSize::new(WIDTH - PAD * 2.0, ROW_H)));
             self.selector.setAlphaValue(1.0);
+            self.selector.setNeedsDisplay(true);
         }
     }
 
-    pub fn toggle(&self, anchor: &NSView) {
-        if self.popover.isShown() {
-            self.popover.close();
+    pub fn close(&self) {
+        if let Some(m) = self.monitor.borrow_mut().take() {
+            unsafe { objc2_app_kit::NSEvent::removeMonitor(&m) };
+        }
+        self.panel.orderOut(None);
+        self.selector.setAlphaValue(0.0);
+    }
+
+    /// Opens under `anchor`, the menu's right edge on the anchor's right
+    /// edge (bottom end); or shuts it if open.
+    pub fn toggle(self: &Rc<Self>, anchor: &NSView) {
+        if self.panel.isVisible() {
+            self.close();
             return;
         }
-        self.popover.showRelativeToRect_ofView_preferredEdge(anchor.bounds(), anchor, NSRectEdge::MaxY);
+        let Some(win) = anchor.window() else { return };
+        let r = win.convertRectToScreen(anchor.convertRect_toView(anchor.bounds(), None));
+        let size = self.panel.frame().size;
+        let origin = NSPoint::new(r.origin.x + r.size.width - size.width, r.origin.y - GAP - size.height);
+        self.panel.setFrameOrigin(origin);
+        self.panel.setAlphaValue(0.0);
+        self.panel.makeKeyAndOrderFront(None);
+        let panel = self.panel.clone();
+        NSAnimationContext::runAnimationGroup(&block2::RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
+            unsafe { ctx.as_ref() }.setDuration(0.15);
+            let anim: Retained<objc2_app_kit::NSWindow> = unsafe { Retained::cast_unchecked(objc2_app_kit::NSAnimatablePropertyContainer::animator(&**panel)) };
+            anim.setAlphaValue(1.0);
+        }));
+        // A click elsewhere or Esc shuts it.
+        let weak = Rc::downgrade(self);
+        let block = block2::RcBlock::new(move |event: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
+            let e = unsafe { event.as_ref() };
+            if let Some(m) = weak.upgrade() {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                let mine = e.window(mtm).is_some_and(|w| std::ptr::eq(&*w as *const _ as *const u8, &*m.panel as *const _ as *const u8));
+                let esc = e.r#type() == objc2_app_kit::NSEventType::KeyDown && e.keyCode() == 53;
+                if esc || (!mine && e.r#type() != objc2_app_kit::NSEventType::KeyDown) {
+                    m.close();
+                    if esc {
+                        return std::ptr::null_mut();
+                    }
+                }
+            }
+            event.as_ptr()
+        });
+        let mask = objc2_app_kit::NSEventMask::LeftMouseDown | objc2_app_kit::NSEventMask::RightMouseDown | objc2_app_kit::NSEventMask::KeyDown;
+        let m = unsafe { objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
+        *self.monitor.borrow_mut() = m;
     }
 }
-
