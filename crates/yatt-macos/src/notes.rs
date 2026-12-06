@@ -1314,10 +1314,10 @@ fn place_boxes(st: &Rc<State>) {
         );
         bl.root.setHidden(false);
         crate::motion::quietly(|| bl.root.setFrame(frame));
-        bl.ring.setStrokeColor(Some(&ink.colorWithAlphaComponent(0.4).CGColor()));
+        bl.ring.setStrokeColor(Some(&crate::style::cg(&ink.colorWithAlphaComponent(0.4))));
         bl.ring.setStrokeColor(None);
-        bl.ring.setFillColor(Some(&NSColor::quaternaryLabelColor().CGColor()));
-        bl.fill.setBackgroundColor(Some(&check_blue().CGColor()));
+        bl.ring.setFillColor(Some(&crate::style::cg(&NSColor::quaternaryLabelColor())));
+        bl.fill.setBackgroundColor(Some(&crate::style::cg(&check_blue())));
         if bl.checked.replace(checked) != checked {
             animate_box(bl, checked);
         } else {
@@ -1399,7 +1399,7 @@ pub(crate) fn make_box() -> BoxLayer {
     let tick = CAShapeLayer::new();
     tick.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(BOX, BOX)));
     tick.setFillColor(None);
-    tick.setStrokeColor(Some(&NSColor::whiteColor().CGColor()));
+    tick.setStrokeColor(Some(&crate::style::cg(&NSColor::whiteColor())));
     tick.setLineWidth(2.2);
     unsafe { tick.setLineCap(kCALineCapRound) };
     tick.setLineJoin(unsafe { objc2_quartz_core::kCALineJoinRound });
@@ -1627,7 +1627,7 @@ fn place_images(
         crate::motion::quietly(|| {
             l.setFrame(frame);
             l.setBorderWidth(if selected { 3.0 } else { 0.0 });
-            l.setBorderColor(Some(&NSColor::controlAccentColor().CGColor()));
+            l.setBorderColor(Some(&crate::style::cg(&NSColor::controlAccentColor())));
             if let Some(img) = img {
                 unsafe { l.setContents(Some(&img)) };
             }
@@ -1686,7 +1686,7 @@ fn place_bullets(
         l.setHidden(false);
         crate::motion::quietly(|| {
             l.setFrame(frame);
-            l.setBackgroundColor(Some(&ink.CGColor()));
+            l.setBackgroundColor(Some(&crate::style::cg(&ink)));
         });
     }
 }

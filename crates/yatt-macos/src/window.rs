@@ -1007,16 +1007,16 @@ impl MainWindow {
                 rim.setCornerRadius(SWATCH_D / 2.0 + HAIR);
                 {
                     let rim = rim.clone();
-                    crate::style::themed(move || rim.setBackgroundColor(Some(&NSColor::separatorColor().CGColor())));
+                    crate::style::themed(move || rim.setBackgroundColor(Some(&crate::style::cg(&NSColor::separatorColor()))));
                 }
                 let dot = objc2_quartz_core::CALayer::new();
                 dot.setFrame(NSRect::new(NSPoint::new(HAIR, HAIR), NSSize::new(SWATCH_D, SWATCH_D)));
                 dot.setCornerRadius(SWATCH_D / 2.0);
-                dot.setBackgroundColor(Some(&NSColor::systemYellowColor().CGColor()));
+                dot.setBackgroundColor(Some(&crate::style::cg(&NSColor::systemYellowColor())));
                 dot.setBorderWidth(1.0);
                 {
                     let dot = dot.clone();
-                    crate::style::themed(move || dot.setBorderColor(Some(&NSColor::secondarySystemFillColor().CGColor())));
+                    crate::style::themed(move || dot.setBorderColor(Some(&crate::style::cg(&NSColor::secondarySystemFillColor()))));
                 }
                 rim.addSublayer(&dot);
                 l.addSublayer(&rim);
@@ -2120,7 +2120,7 @@ impl Ui {
             } else {
                 unsafe { NSAppearanceNameAqua }
             };
-            this.window
+            objc2_app_kit::NSApplication::sharedApplication(this.mtm)
                 .setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
         }
         this.restyle();
@@ -2995,7 +2995,7 @@ impl Ui {
                         v
                     });
                     let c = if show { NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.0, 0.0, 1.0) } else { NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 1.0, 1.0) };
-                    if let Some(l) = v.layer() { l.setBackgroundColor(Some(&c.CGColor())); }
+                    if let Some(l) = v.layer() { l.setBackgroundColor(Some(&crate::style::cg(&c))); }
                     let f = v.frame();
                     v.removeFromSuperview();
                     content.addSubview(v);
@@ -3970,7 +3970,7 @@ impl Ring {
             (&arc, NSColor::controlAccentColor()),
         ] {
             layer.setFillColor(None);
-            layer.setStrokeColor(Some(&color.CGColor()));
+            layer.setStrokeColor(Some(&crate::style::cg(&color)));
             layer.setLineWidth(RING_LINE);
             layer.setLineCap(unsafe { kCALineCapRound });
             if let Some(host) = view.layer() {

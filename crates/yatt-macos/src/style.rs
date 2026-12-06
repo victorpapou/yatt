@@ -1604,3 +1604,12 @@ fn hover_ground() -> Retained<NSColor> {
     }
     C.with(|c| c.clone())
 }
+
+/// A colour's CGColor as the app's theme shows it now. Outside drawing,
+/// `NSColor::CGColor` resolves a dynamic colour under whatever appearance is
+/// current, which is not the app's.
+pub fn cg(c: &NSColor) -> objc2::rc::Retained<objc2_core_graphics::CGColor> {
+    let out = std::cell::RefCell::new(None);
+    in_app_appearance(&|| *out.borrow_mut() = Some(c.CGColor()));
+    out.into_inner().expect("colour")
+}

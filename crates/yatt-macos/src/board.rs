@@ -1345,7 +1345,7 @@ impl Board {
         let check_box = crate::notes::make_tile_box();
         check_box
             .fill
-            .setBackgroundColor(Some(&objc2_app_kit::NSColor::controlAccentColor().CGColor()));
+            .setBackgroundColor(Some(&crate::style::cg(&objc2_app_kit::NSColor::controlAccentColor())));
         // The tick is the system's checkmark symbol, not the drawn path.
         check_box.tick.setHidden(true);
         let check_img = NSImageView::new(mtm);
@@ -2622,7 +2622,7 @@ impl Card {
         });
         self.face.set_hover(on);
         if let Some(layer) = self.icon.layer() {
-            layer.setBackgroundColor(Some(&style::card_color(on).CGColor()));
+            layer.setBackgroundColor(Some(&crate::style::cg(&style::card_color(on))));
         }
         // The tile stays; only the glyph in it gives way to the checkbox.
         let glyph = self.icon.subviews().firstObject().and_then(|t| t.subviews().firstObject());

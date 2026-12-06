@@ -545,7 +545,7 @@ define_class!(
                 Fill::Panel => NSColor::clearColor(),
                 Fill::Sheet => NSColor::textBackgroundColor(),
             };
-            layer.setBackgroundColor(Some(&color.CGColor()));
+            layer.setBackgroundColor(Some(&crate::style::cg(&color)));
             match fill {
                 Fill::Card { .. } => {
                     crate::style::round(
@@ -557,9 +557,9 @@ define_class!(
                     // running timer shows as ● in the text.
                     // The redesign: a 1 pt hairline of 8% white inside the edge.
                     layer.setBorderWidth(1.0);
-                    layer.setBorderColor(Some(&NSColor::secondarySystemFillColor().CGColor()));
+                    layer.setBorderColor(Some(&crate::style::cg(&NSColor::secondarySystemFillColor())));
                     // The design's shadow: 3% black, 2 down, 8 blur.
-                    layer.setShadowColor(Some(&NSColor::blackColor().CGColor()));
+                    layer.setShadowColor(Some(&crate::style::cg(&NSColor::blackColor())));
                     layer.setShadowOpacity(0.03);
                     layer.setShadowRadius(4.0);
                     layer.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, if self.isFlipped() { 2.0 } else { -2.0 }));

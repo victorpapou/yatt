@@ -68,7 +68,7 @@ impl SwatchView {
             let dot = CALayer::new();
             dot.setFrame(NSRect::new(NSPoint::new(3.0, 3.0), NSSize::new(D - 6.0, D - 6.0)));
             dot.setCornerRadius((D - 6.0) / 2.0);
-            dot.setBackgroundColor(Some(&style::swatch(hue).CGColor()));
+            dot.setBackgroundColor(Some(&crate::style::cg(&style::swatch(hue))));
             layer.addSublayer(&dot);
             // ...and the chosen one carries the SF Symbol checkmark (semibold), dark on
             // a light colour and white on a dark one, by the colour's luminance.
