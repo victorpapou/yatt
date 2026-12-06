@@ -336,7 +336,12 @@ impl GlassMenu {
         }
         let c = NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0);
         let in_panel = self.panel.convertPointFromScreen(c);
-        self.pivot.set(self.holder.convertPoint_fromView(in_panel, None));
+        // It grows out of the edge that faces its trigger, under the trigger's
+        // centre, so it never passes over the trigger itself.
+        let p = self.holder.convertPoint_fromView(in_panel, None);
+        let b = self.holder.bounds().size;
+        let top = if self.holder.isFlipped() { 0.0 } else { b.height };
+        self.pivot.set(NSPoint::new(p.x.clamp(0.0, b.width), top));
         self.open_flag.set(true);
         self.set_open(true);
         // A click elsewhere or Esc shuts it.
