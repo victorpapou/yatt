@@ -917,7 +917,6 @@ impl MainWindow {
         crate::style::themed_bg(&hscroll, crate::style::ground);
         if let Some(b) = unsafe { hscroll.superview() } {
             crate::style::themed_bg(&b, crate::style::ground);
-            crate::style::themed_border(&b, NSColor::separatorColor);
         }
         if let Some(layer) = unsafe { hscroll.superview() }.and_then(|b| b.layer()) {
             crate::style::round(&layer, 16.0);
@@ -925,8 +924,8 @@ impl MainWindow {
             // The rim is the board's own border, on its own layer (as drawn:
             // a border on the board's container), on the same continuous
             // corner: one thing, never a second shape kept in step with it.
-            layer.setBorderWidth(HAIR);
-            let _ = BOARD_RIM_ALPHA;
+            // No rim of our own: the window's native edge is the only one.
+            let _ = (HAIR, BOARD_RIM_ALPHA);
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
