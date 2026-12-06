@@ -19,6 +19,8 @@ const TRASH: &str = ".deleted";
 struct Known {
     path: PathBuf,
     body: String,
+    /// Title and column last written to the file's header.
+    head: Option<String>,
 }
 
 pub struct NoteFiles {
@@ -38,7 +40,7 @@ impl NoteFiles {
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             if let Some((id, body)) = parse(&text) {
-                known.insert(id, Known { path, body });
+                known.insert(id, Known { path, body, head: None });
             }
         }
         Ok(Self { dir: dir.to_path_buf(), known: RefCell::new(known) })
@@ -68,15 +70,16 @@ impl NoteFiles {
                 if k.path.exists() {
                     std::fs::rename(&k.path, &to)?;
                 }
-                self.known.borrow_mut().insert(t.id, Known { path: to.clone(), body: k.body.clone() });
+                self.known.borrow_mut().insert(t.id, Known { path: to.clone(), body: k.body.clone(), head: k.head.clone() });
                 to
             }
             None => self.free_path(&wanted, t.id),
         };
-        let same = current.as_ref().is_some_and(|k| k.body == t.notes) && path.exists();
+        let head = head_key(t);
+        let same = current.as_ref().is_some_and(|k| k.body == t.notes && k.head.as_deref() == Some(head.as_str())) && path.exists();
         if !same {
-            write_atomic(&path, &render(t.id, &t.notes))?;
-            self.known.borrow_mut().insert(t.id, Known { path, body: t.notes.clone() });
+            write_atomic(&path, &render(t, &t.notes))?;
+            self.known.borrow_mut().insert(t.id, Known { path, body: t.notes.clone(), head: Some(head) });
         }
         Ok(())
     }
@@ -107,7 +110,7 @@ impl NoteFiles {
         if k.path.exists() {
             std::fs::rename(&k.path, &to)?;
         }
-        self.known.borrow_mut().insert(id, Known { path: to, body: k.body });
+        self.known.borrow_mut().insert(id, Known { path: to, body: k.body, head: k.head });
         Ok(())
     }
 
@@ -160,8 +163,29 @@ pub fn file_stem(title: &str) -> String {
     if s.is_empty() { "Без названия".into() } else { s }
 }
 
-fn render(id: TaskId, body: &str) -> String {
-    let mut out = format!("---\nid: {}\n---\n", id.0);
+fn head_key(t: &Task) -> String {
+    format!("{}\u{0}{}", t.title, t.status.as_str())
+}
+
+/// A YAML double-quoted string.
+fn yaml_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `id` links the file to its task; `title` and `status` (the board column)
+/// are written for readers and agents. Only the body is read back.
+fn render(t: &Task, body: &str) -> String {
+    let mut out = format!("---\nid: {}\ntitle: {}\nstatus: {}\n---\n", t.id.0, yaml_quote(&t.title), t.status.as_str());
     if !body.is_empty() {
         out.push('\n');
         out.push_str(body);
@@ -212,7 +236,7 @@ mod tests {
     fn round_trip_keeps_the_text() {
         for body in ["", "одна строка", "# заголовок\n\n- [x] пункт\n", "---\nне шапка"] {
             let id = TaskId(Uuid::now_v7());
-            let (got, b) = parse(&render(id, body)).unwrap();
+            let (got, b) = parse(&render(&{ let mut t = task("т", body); t.id = id; t }, body)).unwrap();
             assert_eq!(got, id);
             assert_eq!(b, body.strip_suffix('\n').unwrap_or(body));
         }
@@ -251,6 +275,20 @@ mod tests {
         assert!(dir.join(TRASH).join("Задача 2.md").exists());
         notes.purge(b.id).unwrap();
         assert!(!dir.join(TRASH).join("Задача 2.md").exists());
+    }
+
+    #[test]
+    fn the_header_carries_title_and_column() {
+        let dir = tmp();
+        let notes = NoteFiles::open(&dir).unwrap();
+        let mut t = task("Заметка", "текст");
+        notes.sync(&t).unwrap();
+        let read = || std::fs::read_to_string(dir.join("Заметка.md")).unwrap();
+        assert!(read().contains("status: backlog"));
+        t.status = yatt_core::Status::InProgress;
+        notes.sync(&t).unwrap();
+        assert!(read().contains("status: in_progress"));
+        assert!(read().contains("title: \"Заметка\""));
     }
 
     #[test]
