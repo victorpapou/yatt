@@ -117,6 +117,8 @@ pub struct GlassMenu {
     open_flag: Rc<std::cell::Cell<bool>>,
     /// The anchor on screen: a click on it is its own action's, not "elsewhere".
     anchor_rect: RefCell<NSRect>,
+    /// The trigger's centre in the glass's coordinates: what it grows from.
+    pivot: Rc<std::cell::Cell<NSPoint>>,
     monitor: RefCell<Option<Retained<AnyObject>>>,
     checks: Vec<Retained<NSImageView>>,
     selector: Retained<ConcentricView>,
@@ -233,7 +235,7 @@ impl GlassMenu {
         holder.addSubview(&glass);
         panel.setContentView(Some(&holder));
         let glass_holder: Retained<NSView> = Retained::into_super(glass.clone());
-        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), monitor: RefCell::new(None), checks, selector: selector.clone(), motion: RefCell::new(None), _keep: keep });
+        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), pivot: Rc::new(std::cell::Cell::new(NSPoint::new(0.0, 0.0))), monitor: RefCell::new(None), checks, selector: selector.clone(), motion: RefCell::new(None), _keep: keep });
         this.motion();
         this.panel.orderOut(None);
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
@@ -261,12 +263,7 @@ impl GlassMenu {
         self.motion.borrow_mut().get_or_insert_with(|| {
             let v = self.holder.clone();
             v.setWantsLayer(true);
-            if let Some(l) = v.layer() {
-                // Grow from and shrink into the top right corner (the avatar's).
-                let f = v.frame();
-                l.setAnchorPoint(objc2_core_foundation::CGPoint::new(1.0, 1.0));
-                l.setPosition(objc2_core_foundation::CGPoint::new(f.origin.x + f.size.width, f.origin.y + f.size.height));
-            }
+            let pivot = self.pivot.clone();
             let clock: Rc<dyn Clock> = Rc::new(DisplayClock::new(&self.holder));
             let w = objc2::rc::Weak::from_retained(&v);
             // One number, 0 shut and 1 open, carries the scale and the fade.
@@ -276,7 +273,14 @@ impl GlassMenu {
                 let s = CLOSED_SCALE + (1.0 - CLOSED_SCALE) * p;
                 objc2_quartz_core::CATransaction::begin();
                 objc2_quartz_core::CATransaction::setDisableActions(true);
-                l.setTransform(objc2_quartz_core::CATransform3D::new_scale(s, s, 1.0));
+                // Scale about the trigger's centre, wherever AppKit keeps the
+                // layer's anchor (view and layer share coordinates).
+                let b = v.bounds().size;
+                let ap = l.anchorPoint();
+                let pv = pivot.get();
+                let (dx, dy) = (pv.x - ap.x * b.width, pv.y - ap.y * b.height);
+                let t = objc2_quartz_core::CATransform3D::new_translation(dx, dy, 0.0).scale(s, s, 1.0).translate(-dx, -dy, 0.0);
+                l.setTransform(t);
                 l.setOpacity(p.clamp(0.0, 1.0) as f32);
                 objc2_quartz_core::CATransaction::commit();
             })
@@ -330,6 +334,9 @@ impl GlassMenu {
             let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
             self.panel.setFrameOrigin(origin);
         }
+        let c = NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0);
+        let in_panel = self.panel.convertPointFromScreen(c);
+        self.pivot.set(self.holder.convertPoint_fromView(in_panel, None));
         self.open_flag.set(true);
         self.set_open(true);
         // A click elsewhere or Esc shuts it.
