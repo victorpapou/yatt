@@ -3193,6 +3193,39 @@ impl Ui {
         // The inspector keeps its own native glass: the system's soft scroll
         // edge then lies over the notes under the bar, one material with it.
         if std::env::var_os("YATT_UNIFY").is_none() {
+            // Round the board's corners the window's sheet takes the
+            // inspector glass's own make, so the corners and the pane are
+            // one material.
+            if self.under_matched.get() {
+                return;
+            }
+            let mut v = unsafe { self.pane_host.superview() };
+            while let Some(cur) = v {
+                if let (Some(g), Some(u)) = (
+                    cur.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
+                    self.under.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
+                ) {
+                    copy_glass_make(g, u);
+                    self.under_matched.set(true);
+                    // The pane is the inspector's glass over the window's
+                    // sheet; round the board's corners a second sheet of the
+                    // same make lies on it too, so both are as light.
+                    let mtm = MainThreadMarker::from(&*self.pane_host);
+                    if let Some(item) = unsafe { self.hscroll.superview() }.and_then(|c| unsafe { c.superview() }) {
+                        let corner = objc2_app_kit::NSGlassEffectView::new(mtm);
+                        copy_glass_make(g, &corner);
+                        corner.setCornerRadius(0.0);
+                        corner.setFrame(item.bounds());
+                        corner.setAutoresizingMask(
+                            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+                        );
+                        item.addSubview_positioned_relativeTo(&corner, objc2_app_kit::NSWindowOrderingMode::Below, None);
+                    }
+                    break;
+                }
+                v = unsafe { cur.superview() };
+            }
             return;
         }
         // The pane is taken out of the inspector's own glass and stands on
