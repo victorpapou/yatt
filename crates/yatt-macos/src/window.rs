@@ -887,7 +887,14 @@ impl MainWindow {
             let under = &under_fx;
             under.setStyle(objc2_app_kit::NSGlassEffectViewStyle::Regular);
             under.setCornerRadius(0.0);
-            under.setFrame(sv.bounds());
+            // The glass draws its own rim at its edge; laid 4 pt past every
+            // side of the window, that rim is cut off and the window keeps
+            // only its native edge.
+            let b = sv.bounds();
+            under.setFrame(NSRect::new(
+                NSPoint::new(b.origin.x - 4.0, b.origin.y - 4.0),
+                NSSize::new(b.size.width + 8.0, b.size.height + 8.0),
+            ));
             under.setAutoresizingMask(
                 objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -934,9 +941,13 @@ impl MainWindow {
         // the dark (the design), the system separator in the light.
         if let Some(b) = unsafe { hscroll.superview() } {
             if let Some(l) = b.layer() {
-                l.setShadowOpacity(1.0);
-                l.setShadowRadius(0.0);
-                l.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, 0.0));
+                // Over the pane beside it, so the stroke on that side shows.
+                l.setZPosition(1.0);
+                let stroke = objc2_quartz_core::CALayer::new();
+                stroke.setName(Some(objc2_foundation::ns_string!("yatt.plateStroke")));
+                stroke.setBorderWidth(HAIR);
+                stroke.setZPosition(1000.0);
+                l.addSublayer(&stroke);
             }
             // The stroke's path follows the plate's own frame, every change.
             b.setPostsFrameChangedNotifications(true);
@@ -966,7 +977,9 @@ impl MainWindow {
                     } else {
                         NSColor::separatorColor()
                     };
-                    l.setShadowColor(Some(&crate::style::cg(&c)));
+                    if let Some(st) = plate_stroke(&l) {
+                        st.setBorderColor(Some(&crate::style::cg(&c)));
+                    }
                 }
             });
         }
@@ -4632,19 +4645,25 @@ fn overlay_host(mtm: MainThreadMarker, parent: &NSWindow) -> Retained<NSWindow> 
 /// every side, on the plate's own corner, from its bounds now.
 fn plate_rim_path(plate: &NSView) {
     let Some(l) = plate.layer() else { return };
+    let Some(st) = plate_stroke(&l) else { return };
     let r = plate.bounds();
-    let path = objc2_core_graphics::CGMutablePath::new();
-    unsafe {
-        objc2_core_graphics::CGMutablePath::add_rounded_rect(
-            Some(&path),
-            std::ptr::null(),
-            NSRect::new(
-                NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
-                NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
-            ),
-            16.0 + HAIR,
-            16.0 + HAIR,
-        );
+    // The split view item's wrapper clips to its bounds: the stroke lies
+    // outside them, so it must let it show (the window still cuts it off).
+    if let Some(w) = unsafe { plate.superview() } {
+        if w.class().name().to_string_lossy().contains("SplitViewItemViewWrapper") && w.clipsToBounds() {
+            w.setClipsToBounds(false);
+        }
     }
-    crate::motion::quietly(|| l.setShadowPath(Some(&path)));
+    crate::motion::quietly(|| {
+        st.setFrame(NSRect::new(
+            NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
+            NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
+        ));
+        crate::style::round(&st, 16.0 + HAIR);
+    });
+}
+
+/// The plate's outside stroke layer (a sublayer of its own layer).
+fn plate_stroke(l: &objc2_quartz_core::CALayer) -> Option<Retained<objc2_quartz_core::CALayer>> {
+    unsafe { l.sublayers() }?.iter().find(|s| s.name().is_some_and(|n| n.to_string() == "yatt.plateStroke"))
 }
