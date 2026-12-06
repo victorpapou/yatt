@@ -531,10 +531,12 @@ impl Board {
     fn doc_top(&self) -> f64 {
         // Grouped, the first title sits right under the toolbar (its row is the
         // gap); ungrouped, the first card keeps its breathing room.
+        // The column's own header is a fixed view above the scroll view (its
+        // height is part of the content inset), so no room for it here.
         if self.grouping.get() == Grouping::None {
-            HEAD_H + 20.0
+            20.0
         } else {
-            HEAD_H
+            0.0
         }
     }
 
@@ -547,7 +549,9 @@ impl Board {
         top: f64,
     ) {
         self.top.set(top);
-        // Lists start under the titlebar and the title row.
+        // Lists start under the titlebar and the column's fixed header, so the
+        // scroller starts below the header too.
+        let top = top + HEAD_H;
         for c in &self.cols {
             let was = c.scroll.contentInsets().top;
             if (was - top).abs() > 0.5 {
@@ -648,7 +652,7 @@ impl Board {
     }
 
     /// A title strip (blur band, hairline, grey semibold label), hidden.
-    fn new_head(&self, doc: &FlippedView) -> Head {
+    fn new_head(&self, parent: &NSView) -> Head {
         let strip = FlippedView::new(self.mtm, NSRect::ZERO);
         strip.setWantsLayer(true);
         let backing = FlippedView::new(self.mtm, NSRect::ZERO);
@@ -684,7 +688,7 @@ impl Board {
         strip.addSubview(&icon);
         strip.addSubview(&label);
         strip.setHidden(true);
-        doc.addSubview(&strip);
+        parent.addSubview(&strip);
         Head { strip, backing, material, line, label, icon }
     }
 
@@ -714,7 +718,12 @@ impl Board {
             items.push((self.list_y(ci, *i, &[]) - HEAD_H, g.clone()));
         }
         while heads.len() < items.len() {
-            let h = self.new_head(&col.doc);
+            // The column's own header is not part of the scrolling document: it
+            // sits fixed over the scroll view's frame, the scroller below it.
+            let h = match (heads.is_empty(), unsafe { col.scroll.superview() }) {
+                (true, Some(host)) => self.new_head(&host),
+                _ => self.new_head(&col.doc),
+            };
             heads.push(h);
             self.stacking.borrow_mut().clear();
         }
@@ -724,6 +733,14 @@ impl Board {
         let seen_top = col.scroll.contentView().bounds().origin.y
             + col.scroll.contentInsets().top
             + CHIP_STICK;
+        let bar_top = self.top.get();
+        // The first header may have been made before the scroll view had a home.
+        if let (Some(h0), Some(host)) = (heads.first(), unsafe { col.scroll.superview() }) {
+            let home = unsafe { h0.strip.superview() };
+            if home.as_deref().map(|v| v as *const NSView) != Some(&*host as *const NSView) {
+                host.addSubview(&h0.strip);
+            }
+        }
         for (k, h) in heads.iter().enumerate() {
             let Some((natural, title)) = items.get(k) else {
                 h.strip.setHidden(true);
@@ -734,9 +751,10 @@ impl Board {
             // The column's own title holds at the top whatever the list does,
             // rubber-banding included; group titles stick under it.
             let y = if k == 0 && is_list {
-                seen_top
+                // In the column's own view: right under the toolbar.
+                bar_top
             } else {
-                let mut y = natural.max(seen_top + HEAD_H);
+                let mut y = natural.max(seen_top);
                 if let Some((next, _)) = items.get(k + 1) {
                     y = y.min(next - HEAD_H);
                 }
@@ -768,8 +786,7 @@ impl Board {
                 if let Some(l) = h.strip.layer() {
                     l.setMasksToBounds(false);
                 }
-                let top = col.scroll.contentInsets().top;
-                h.backing.setFrame(NSRect::new(NSPoint::new(0.0, -top), NSSize::new(width - 1.0, top + HEAD_H - px_hair())));
+                h.backing.setFrame(NSRect::new(NSPoint::new(0.0, -bar_top), NSSize::new(width - 1.0, bar_top + HEAD_H - px_hair())));
                 h.backing.setHidden(false);
             }
             // Finder's section rule: 1 pt.
@@ -814,14 +831,14 @@ impl Board {
         // the stacking only when it is off: re-adding views on every tick makes the
         // window recompute its scroll edges (the toolbar's line flickered).
         let subs = col.doc.subviews();
-        let n = heads.len();
+        let n = heads.len().saturating_sub(1);
         let ordered = subs.count() >= n
-            && heads.iter().enumerate().all(|(k, h)| {
+            && heads.iter().skip(1).enumerate().all(|(k, h)| {
                 let at = subs.count() - n + k;
                 (&*subs.objectAtIndex(at) as *const NSView as usize) == (&**h.strip as *const _ as usize)
             });
         if !ordered {
-            for h in heads.iter() {
+            for h in heads.iter().skip(1) {
                 col.doc.addSubview(&h.strip);
             }
         }
@@ -1511,12 +1528,12 @@ impl Board {
             // A short list must not scroll at all (card flush under the toolbar,
             // its group title stuck over it): the document is then no taller
             // than what shows below the toolbar, less one more inset's worth.
-            let inset = self.cols[ci].scroll.contentInsets().top.max(self.top.get());
+            let inset = self.cols[ci].scroll.contentInsets().top.max(self.top.get() + HEAD_H);
             let doc_h = (self.doc_top()
                 + cards_h
                 + heads as f64 * HEAD_H
                 + LIST_BOTTOM)
-                .max(self.height.get() - 2.0 * inset);
+                .max(self.height.get() - inset - self.top.get());
             // A list that fits does not scroll at all, not even elastically; one
             // that overflows rubber-bands as usual.
             let content_h = self.doc_top()
