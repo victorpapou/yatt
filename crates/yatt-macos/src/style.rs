@@ -1175,11 +1175,17 @@ pub fn glyph_image(symbol: &str, hue: usize) -> Option<Retained<CGImage>> {
 }
 
 pub fn glyph_view(mtm: MainThreadMarker, symbol: &str, hue: usize) -> Retained<NSView> {
-    let image = glyph_image(symbol, hue);
     let layer = CALayer::new();
-    if let Some(image) = image.as_deref() {
-        let image: &AnyObject = unsafe { &*(image as *const CGImage).cast::<AnyObject>() };
-        unsafe { layer.setContents(Some(image)) };
+    {
+        // The glyph is a bitmap in the theme's ink: redrawn when the theme changes.
+        let (weak, symbol) = (objc2::rc::Weak::from_retained(&layer), symbol.to_string());
+        themed(move || {
+            let Some(layer) = weak.load() else { return };
+            if let Some(image) = glyph_image(&symbol, hue).as_deref() {
+                let image: &AnyObject = unsafe { &*(image as *const CGImage).cast::<AnyObject>() };
+                unsafe { layer.setContents(Some(image)) };
+            }
+        });
     }
     layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspect });
     layer.setContentsScale(EDGE_SCALE);
