@@ -213,7 +213,9 @@ impl GlassMenu {
         };
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
-        panel.setHasShadow(true);
+        // The window's own shadow is square (drawn round the panel, not the
+        // glass); the glass casts its own.
+        panel.setHasShadow(false);
         panel.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel);
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setHidesOnDeactivate(true);
