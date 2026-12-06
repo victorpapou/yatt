@@ -112,7 +112,10 @@ fn symbol_button(
     };
     b.setBordered(false);
     b.setImage(crate::window::symbol(name, tip).as_deref());
-    b.setContentTintColor(Some(&crate::style::control_ink()));
+    {
+        let w = objc2::rc::Weak::from_retained(&b);
+        crate::style::themed(move || if let Some(b) = w.load() { b.setContentTintColor(Some(&crate::style::control_ink())) });
+    }
     b.setToolTip(Some(&NSString::from_str(tip)));
     retained.push(Retained::into_super(Retained::into_super(target)));
     b

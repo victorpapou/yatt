@@ -492,7 +492,10 @@ impl MainWindow {
                 &NSString::from_str(id),
             );
             item.setToolTip(Some(&NSString::from_str(tip)));
-            item.setImage(dim_symbol(sym, tip).as_deref());
+            {
+                let (w, sym, tip) = (objc2::rc::Weak::from_retained(&item), sym.to_string(), tip.to_string());
+                crate::style::themed(move || if let Some(i) = w.load() { i.setImage(dim_symbol(&sym, &tip).as_deref()) });
+            }
             item.setMinSize(NSSize::new(36.0, 36.0));
             item.setMaxSize(NSSize::new(36.0, 36.0));
             let weak = inspector_ui.clone();
@@ -537,7 +540,10 @@ impl MainWindow {
             b.setBezelStyle(objc2_app_kit::NSBezelStyle::Glass);
             // A plain symbol tinted with the bar's ink (the dimmed palette
             // image went opaque under the Large scale).
-            b.setImage(ink_symbol("rectangle.on.rectangle.dashed", "Открыть в отдельном окне", true).as_deref());
+            {
+                let w = objc2::rc::Weak::from_retained(&b);
+                crate::style::themed(move || if let Some(b) = w.load() { b.setImage(ink_symbol("rectangle.on.rectangle.dashed", "Открыть в отдельном окне", true).as_deref()) });
+            }
             b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             unsafe {
                 b.setTarget(old.target().as_deref());
