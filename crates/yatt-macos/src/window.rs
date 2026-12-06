@@ -891,7 +891,11 @@ impl MainWindow {
         // split item with the soft style, as AppKit offers it (macOS 26.1).
         if std::env::var_os("YATT_NO_SOFT_EDGES").is_none() {
             soft_edge_accessories(mtm, &inspector);
-            soft_titlebar(mtm, &window);
+            // Off: its accessory makes the titlebar 36 pt taller, over the
+            // title row, and the titlebar takes the row's clicks (▶, 🍅).
+            if std::env::var_os("YATT_SOFT_TITLEBAR").is_some() {
+                soft_titlebar(mtm, &window);
+            }
         }
         // The split-view controller is the window's own content controller, as in
         // Finder, so the toolbar knows the three columns and gives each one its

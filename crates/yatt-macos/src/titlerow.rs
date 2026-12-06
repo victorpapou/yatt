@@ -185,6 +185,7 @@ impl TitleRow {
             symbol_button(mtm, "chevron.down", "Длительность помидора", retained, move || {
                 let items: Vec<_> = durations.menu().itemArray().iter().filter(|it| !it.isSeparatorItem() && !it.hasSubmenu()).collect();
                 let on = items.iter().position(|it| it.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(usize::MAX);
+                if std::env::var_os("YATT_TBDBG").is_some() { eprintln!("chevron click, rows={}", items.len()); }
                 lengths.set_checked(on);
                 let anchor: &NSView = &pill;
                 lengths.toggle(anchor);
