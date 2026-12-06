@@ -152,9 +152,9 @@ impl GlassMenu {
         // Continuous corners, concentric with the panel: its 18 less the
         // 6 pt inset.
         if let Some(l) = selector.layer() {
-            l.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
             crate::style::round(&l, RADIUS - PAD);
         }
+        crate::style::themed_bg(&selector, crate::style::faint_fill);
         selector.setAlphaValue(0.0);
         root.addSubview(&selector);
         let mut keep: Vec<Retained<objc2::runtime::AnyObject>> = Vec::new();

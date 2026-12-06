@@ -842,12 +842,9 @@ impl MainWindow {
         // The toolbar after the columns are split items (its tracking separators
         // follow their dividers), before the controller becomes the content.
         window.setToolbar(Some(&toolbar));
-        // The design is dark, its board #1E1E1E.
-        window.setAppearance(
-            objc2_app_kit::NSAppearance::appearanceNamed(unsafe { objc2_app_kit::NSAppearanceNameDarkAqua }).as_deref(),
-        );
-        let ink = 0x1e as f64 / 255.0;
-        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0)));
+        // The window follows the system's theme; the board is the system's
+        // window background (#1E1E1E in the dark).
+        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         window.setContentViewController(Some(&split_vc));
         // The design's window: glass behind everything, the board a rounded tile
@@ -857,7 +854,7 @@ impl MainWindow {
         // opaque, so it shows what is behind the window); round the board's
         // corners the window shows the design's tint, #0C0C0C at 85%.
         window.setOpaque(false);
-        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0x0c as f64 / 255.0, 0.85)));
+        window.setBackgroundColor(Some(&NSColor::underPageBackgroundColor().colorWithAlphaComponent(0.85)));
         // Round the board's corners the window is the same inspector material as
         // the pane, never a dark hole.
         let under_view: Retained<NSView>;
@@ -898,21 +895,22 @@ impl MainWindow {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         hscroll.setWantsLayer(true);
         hscroll.setDrawsBackground(true);
-        hscroll.setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0));
+        hscroll.setBackgroundColor(&NSColor::windowBackgroundColor());
         hscroll.contentView().setDrawsBackground(true);
-        hscroll.contentView().setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0));
-        if let Some(layer) = hscroll.layer() {
-            layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
+        hscroll.contentView().setBackgroundColor(&NSColor::windowBackgroundColor());
+        crate::style::themed_bg(&hscroll, crate::style::ground);
+        if let Some(b) = unsafe { hscroll.superview() } {
+            crate::style::themed_bg(&b, crate::style::ground);
+            crate::style::themed_border(&b, NSColor::separatorColor);
         }
         if let Some(layer) = unsafe { hscroll.superview() }.and_then(|b| b.layer()) {
-            layer.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(ink, ink, ink, 1.0).CGColor()));
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
             // The rim is the board's own border, on its own layer (as drawn:
             // a border on the board's container), on the same continuous
             // corner: one thing, never a second shape kept in step with it.
             layer.setBorderWidth(HAIR);
-            layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA).CGColor()));
+            let _ = BOARD_RIM_ALPHA;
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
@@ -995,7 +993,7 @@ impl MainWindow {
                 let dot = objc2_quartz_core::CALayer::new();
                 dot.setFrame(NSRect::new(NSPoint::new(HAIR, HAIR), NSSize::new(SWATCH_D, SWATCH_D)));
                 dot.setCornerRadius(SWATCH_D / 2.0);
-                dot.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 214.0 / 255.0, 0.0, 1.0).CGColor()));
+                dot.setBackgroundColor(Some(&NSColor::systemYellowColor().CGColor()));
                 dot.setBorderWidth(1.0);
                 dot.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
                 rim.addSublayer(&dot);
@@ -2787,6 +2785,8 @@ impl Ui {
             return;
         }
         style::set_dark(dark);
+        // Layer colours in system colours, resolved again for the new theme.
+        style::retheme();
         self.cards.restyle();
         self.modal.restyle();
         if let Some(snap) = self.last.borrow().clone() {

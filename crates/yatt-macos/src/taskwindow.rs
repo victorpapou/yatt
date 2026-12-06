@@ -63,14 +63,6 @@ impl TaskWindow {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        // The same appearance as the main window: the notes' ink is drawn for it
-        // (near-white), so a light system theme must not make the pane light.
-        window.setAppearance(
-            objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
-                objc2_app_kit::NSAppearanceNameDarkAqua
-            })
-            .as_deref(),
-        );
         if let Ok(name) = std::env::var("YATT_APPEARANCE") {
             let name = if name == "dark" {
                 unsafe { NSAppearanceNameDarkAqua }
@@ -303,6 +295,5 @@ fn cg_obj(c: Retained<objc2_core_graphics::CGColor>) -> Retained<AnyObject> {
 
 /// A note window's background: the main window's, #1E1E1E.
 fn note_bg() -> Retained<NSColor> {
-    let v = 0x1e as f64 / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0)
+    NSColor::windowBackgroundColor()
 }

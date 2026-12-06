@@ -31,5 +31,6 @@ pub const SLIGHT: Spring = Spring::new(1.0, 423.0, 37.0);
 /// Strongly bouncy: a visible overshoot.
 pub const BOUNCY: Spring = Spring::new(1.0, 637.0, 40.4);
 
-/// The search button stretching into its field and folding back.
-pub const SEARCH: Spring = SLIGHT;
+/// The search button stretching into its field and folding back: SLIGHT
+/// at 0.2 s.
+pub const SEARCH: Spring = Spring::new(1.0, 661.0, 46.3);

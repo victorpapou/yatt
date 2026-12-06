@@ -1203,7 +1203,7 @@ fn line_range(string: &str, loc: usize) -> (usize, usize) {
 }
 
 fn check_blue() -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0x91 as f64 / 255.0, 1.0, 1.0)
+    NSColor::systemBlueColor()
 }
 
 fn previous_line_is_box(string: &str, spans: &[Span], line_start: usize) -> bool {
@@ -1230,7 +1230,7 @@ fn place_heading(st: &Rc<State>, text: &NotesTextView, first_box_y: Option<f64>)
         let mtm = MainThreadMarker::new().expect("main thread");
         let label = objc2_app_kit::NSTextField::labelWithString(objc2_foundation::ns_string!("Подзадачи"), mtm);
         label.setFont(Some(&NSFont::systemFontOfSize(BODY)));
-        label.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.25)));
+        label.setTextColor(Some(&NSColor::tertiaryLabelColor()));
         let rule = crate::classes::FillView::new(mtm, crate::classes::Fill::Separator);
         text.addSubview(&label);
         text.addSubview(&rule);
@@ -1302,7 +1302,7 @@ fn place_boxes(st: &Rc<State>) {
         crate::motion::quietly(|| bl.root.setFrame(frame));
         bl.ring.setStrokeColor(Some(&ink.colorWithAlphaComponent(0.4).CGColor()));
         bl.ring.setStrokeColor(None);
-        bl.ring.setFillColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.08).CGColor()));
+        bl.ring.setFillColor(Some(&NSColor::quaternaryLabelColor().CGColor()));
         bl.fill.setBackgroundColor(Some(&check_blue().CGColor()));
         if bl.checked.replace(checked) != checked {
             animate_box(bl, checked);

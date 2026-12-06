@@ -63,20 +63,20 @@ fn capsule(mtm: MainThreadMarker, radius: f64) -> Retained<HoverView> {
     bg.setAutoresizingMask(fill);
     if let Some(layer) = bg.layer() {
         let layer: &CALayer = &layer;
-        layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.07).CGColor()));
         layer.setCornerRadius(radius);
         layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     }
+    crate::style::themed_bg(&bg, NSColor::quinarySystemFillColor);
     view.addSubview(&bg);
     let wash = FlippedView::new(mtm, NSRect::ZERO);
     wash.setWantsLayer(true);
     wash.setAutoresizingMask(fill);
     if let Some(layer) = wash.layer() {
         let layer: &CALayer = &layer;
-        layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
         layer.setCornerRadius(radius);
         layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     }
+    crate::style::themed_bg(&wash, crate::style::faint_fill);
     wash.setAlphaValue(0.0);
     view.addSubview(&wash);
     {
@@ -126,7 +126,7 @@ impl TitleRow {
         view.setWantsLayer(true);
         let title = NSTextField::labelWithString(ns_string!("Мои задачи"), mtm);
         title.setFont(Some(&NSFont::systemFontOfSize_weight(34.0, unsafe { NSFontWeightBold })));
-        title.setTextColor(Some(&srgb(0xed, 1.0)));
+        title.setTextColor(Some(&NSColor::labelColor()));
         let title_w = title.fittingSize().width.ceil();
         title.setFrame(NSRect::new(NSPoint::new(22.0, 1.0), NSSize::new(title_w, 42.0)));
         view.addSubview(&title);
@@ -195,7 +195,7 @@ impl TitleRow {
         // 12 pt slot 36 pt from the pill's leading edge.
         let cfg = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(8.0, unsafe { objc2_app_kit::NSFontWeightSemibold });
         chevron.setSymbolConfiguration(Some(&cfg));
-        chevron.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.3)));
+        chevron.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
         chevron.setFrame(NSRect::new(NSPoint::new(36.0, 4.0), NSSize::new(12.0, 28.0)));
         pill.addSubview(&chevron);
         view.addSubview(&pill);
@@ -404,7 +404,7 @@ impl NumericClock {
     fn glyph(&self, c: char) -> Retained<NSTextField> {
         let l = NSTextField::labelWithString(&NSString::from_str(&c.to_string()), self.mtm);
         l.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(CLOCK_SIZE, unsafe { NSFontWeightBold })));
-        l.setTextColor(Some(&srgb(0xed, 1.0)));
+        l.setTextColor(Some(&NSColor::labelColor()));
         l.setWantsLayer(true);
         l.setLayerUsesCoreImageFilters(true);
         l

@@ -674,9 +674,7 @@ impl Board {
         strip.setWantsLayer(true);
         let backing = FlippedView::new(self.mtm, NSRect::ZERO);
         backing.setWantsLayer(true);
-        if let Some(l) = backing.layer() {
-            l.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0).CGColor()));
-        }
+        style::themed_bg(&backing, style::ground);
         backing.setHidden(true);
         strip.addSubview(&backing);
         let tint = FillView::new(self.mtm, Fill::Tint(ci));
@@ -698,7 +696,7 @@ impl Board {
         label.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(14.0, unsafe {
             objc2_app_kit::NSFontWeightRegular
         })));
-        let grey = objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(0.54, 0.54, 0.54, 1.0);
+        let grey = objc2_app_kit::NSColor::secondaryLabelColor();
         label.setTextColor(Some(&grey));
         strip.addSubview(&material);
         strip.addSubview(&line);
@@ -3029,8 +3027,10 @@ pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retai
     let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(4.0, 4.0), NSSize::new(24.0, 24.0)));
     tile.setWantsLayer(true);
     if let Some(layer) = tile.layer() {
-        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.1).CGColor()));
         style::round(&layer, 6.0);
+    }
+    style::themed_bg(&tile, style::faint_fill);
+    if false {
     }
     let g = style::glyph_view(mtm, glyph, hue);
     g.setFrame(NSRect::new(NSPoint::new(5.0, 5.0), NSSize::new(14.0, 14.0)));

@@ -538,7 +538,7 @@ define_class!(
             let color = match fill {
                 Fill::Card { .. } => crate::style::card_color(self.ivars().hover.get()),
                 Fill::Chip(i) => crate::style::column_color(i).colorWithAlphaComponent(0.14),
-                Fill::Separator => NSColor::colorWithWhite_alpha(1.0, 0.05),
+                Fill::Separator => NSColor::separatorColor(),
                 Fill::Tint(i) => crate::style::column_color(i).colorWithAlphaComponent(0.045),
                 Fill::Dim => NSColor::blackColor().colorWithAlphaComponent(0.28),
                 // The panel's look comes from the card material inside it.
@@ -557,7 +557,7 @@ define_class!(
                     // running timer shows as ● in the text.
                     // The redesign: a 1 pt hairline of 8% white inside the edge.
                     layer.setBorderWidth(1.0);
-                    layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.08).CGColor()));
+                    layer.setBorderColor(Some(&NSColor::separatorColor().CGColor()));
                 }
                 Fill::Chip(_) => crate::style::round(&layer, 9.0),
                 Fill::Sheet => {

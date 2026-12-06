@@ -340,14 +340,13 @@ fn rgb((r, g, b): Rgb, alpha: f64) -> Retained<NSColor> {
 /// the blur.
 /// A card's background: the board's own (#1E1E1E), 5% white under the pointer.
 pub fn card_color(hover: bool) -> Retained<NSColor> {
-    let v = if hover { 0x29 } else { 0x1e } as f64 / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0)
+    if hover { NSColor::unemphasizedSelectedContentBackgroundColor() } else { ground() }
 }
 
 pub fn fill(_hue: usize) -> Retained<NSColor> {
     // The redesign: every card is the same flat dark tile (#1E1E1E).
     if true {
-        return NSColor::colorWithSRGBRed_green_blue_alpha(0x1e as f64 / 255.0, 0x1e as f64 / 255.0, 0x1e as f64 / 255.0, 1.0);
+        return ground();
     }
     let hue = _hue;
     // Dense enough that text behind is only a soft patch under the light blur.
@@ -417,7 +416,7 @@ pub fn deep_swatch(hue: usize) -> Retained<NSColor> {
 pub fn text(_hue: usize) -> Retained<NSColor> {
     // The redesign: white ink at 96% on every card.
     if true {
-        return NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.96);
+        return NSColor::labelColor();
     }
     let hue = _hue;
     // In an inactive window every card's ink is the grey card's.
@@ -1518,5 +1517,70 @@ mod tests {
 /// Text and symbols of everything one presses (toolbar, title row, menus):
 /// between the label's white and the system's secondary, a translucent white.
 pub fn control_ink() -> objc2::rc::Retained<objc2_app_kit::NSColor> {
-    objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.72)
+    // The system's label colour (white in the dark, black in the light) at 72%.
+    objc2_app_kit::NSColor::labelColor().colorWithAlphaComponent(0.72)
+}
+
+thread_local! {
+    static THEMED: std::cell::RefCell<Vec<Box<dyn Fn()>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` under the app's appearance now and again whenever the system
+/// theme changes: a layer's colour (a CGColor) does not follow it by itself.
+pub fn themed(f: impl Fn() + 'static) {
+    in_app_appearance(&f);
+    THEMED.with(|t| t.borrow_mut().push(Box::new(f)));
+}
+
+/// A view's layer background, in a system colour that follows the theme.
+pub fn themed_bg(v: &NSView, color: fn() -> Retained<NSColor>) {
+    v.setWantsLayer(true);
+    let w = objc2::rc::Weak::from_retained(&objc2::Message::retain(v));
+    themed(move || {
+        if let Some(l) = w.load().and_then(|v| v.layer()) {
+            l.setBackgroundColor(Some(&color().CGColor()));
+        }
+    });
+}
+
+/// A view's layer border, in a system colour that follows the theme.
+pub fn themed_border(v: &NSView, color: fn() -> Retained<NSColor>) {
+    v.setWantsLayer(true);
+    let w = objc2::rc::Weak::from_retained(&objc2::Message::retain(v));
+    themed(move || {
+        if let Some(l) = w.load().and_then(|v| v.layer()) {
+            l.setBorderColor(Some(&color().CGColor()));
+        }
+    });
+}
+
+/// Re-applies every themed colour (the system theme changed).
+pub fn retheme() {
+    THEMED.with(|t| {
+        for f in t.borrow().iter() {
+            in_app_appearance(f.as_ref());
+        }
+    });
+}
+
+#[allow(deprecated)]
+fn in_app_appearance(f: &dyn Fn()) {
+    let Some(mtm) = MainThreadMarker::new() else { return f() };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    let ap = app.effectiveAppearance();
+    let was = objc2_app_kit::NSAppearance::currentAppearance();
+    unsafe { objc2_app_kit::NSAppearance::setCurrentAppearance(Some(&ap)) };
+    f();
+    unsafe { objc2_app_kit::NSAppearance::setCurrentAppearance(was.as_deref()) };
+}
+
+/// The board's and a card's ground: the system's window background
+/// (#1E1E1E in the dark).
+pub fn ground() -> Retained<NSColor> {
+    NSColor::windowBackgroundColor()
+}
+
+/// A faint fill of the label colour (a pill, a highlight, a tile).
+pub fn faint_fill() -> Retained<NSColor> {
+    NSColor::quaternaryLabelColor()
 }
