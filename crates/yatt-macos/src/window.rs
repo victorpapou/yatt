@@ -676,6 +676,16 @@ impl MainWindow {
             glass.setCornerRadius(18.0);
             glass.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(36.0, 36.0)));
             glass.setContentView(Some(&b));
+            // The glass of a button: it stretches and lights under the press
+            // (as Radian's avatar: an interactive glass, the picture edge to
+            // edge inside it, no padding).
+            unsafe {
+                use objc2::{msg_send, sel};
+                let ok: bool = msg_send![&*glass, respondsToSelector: sel!(setEffectIsInteractive:)];
+                if ok {
+                    let _: () = msg_send![&*glass, setEffectIsInteractive: true];
+                }
+            }
             host.addSubview(&glass);
             item.setView(Some(&host));
             (item, menu_items)
