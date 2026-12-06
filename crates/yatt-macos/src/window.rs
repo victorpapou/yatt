@@ -1006,13 +1006,11 @@ impl MainWindow {
         let title_row = crate::titlerow::TitleRow::new(mtm, &sink, &header.durations, &mut retained);
         // The new-task capsule floats over the cards, under the dragged ones.
         let (capsule, capsule_content) = style::glass(mtm, CAPSULE_H / 2.0);
-        // As drawn: a lighter glass than the board under it.
         // Nothing of the editor shows outside the capsule while it grows.
         capsule_content.setWantsLayer(true);
         if let Some(l) = capsule_content.layer() {
             l.setMasksToBounds(true);
-            // As drawn: lighter than the board under it.
-            l.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.08).CGColor()));
+            // The buttons' glass as it is, no fill of its own on top.
             l.setCornerRadius(CAPSULE_H / 2.0);
         }
         // The capsule is a small editor of the same native kind as the notes: the first
@@ -4298,13 +4296,35 @@ fn ink_symbol(name: &str, description: &str, large: bool) -> Option<Retained<NSI
     symbol(name, description)?.imageWithSymbolConfiguration(&config)
 }
 
+fn dump_tree(v: &NSView, d: usize) {
+    let f = v.frame();
+    eprintln!("tree {}{} {:?} hidden={} alpha={:.2}", "  ".repeat(d), v.class().name().to_string_lossy(), (f.origin.x, f.origin.y, f.size.width, f.size.height), v.isHidden(), v.alphaValue());
+    for s in v.subviews().iter() { dump_tree(&s, d + 1); }
+}
+
 fn ink_search_buttons(v: &NSView) {
     let name = v.class().name().to_string_lossy().to_string();
-    if std::env::var_os("YATT_DUMP").is_some() && name.contains("Search") { eprintln!("view {name}"); }
+    if std::env::var_os("YATT_DUMP").is_some() && name.contains("SearchToolbarItemView") { dump_tree(v, 0); }
     // The magnifier is drawn white by SwiftUI inside AppKit's search field;
     // at the ink's alpha it reads as the bar's other symbols.
     if name.contains("SearchFieldAccessoryButton") {
         v.setAlphaValue(0.72);
+    }
+    // Folded, the item is a glass button of its own (the field hidden): its
+    // symbol takes the ink as a tint.
+    if name.contains("SearchToolbarItemView") {
+        for c in v.subviews().iter() {
+            if let Some(b) = c.downcast_ref::<objc2_app_kit::NSButton>() {
+                b.setContentTintColor(Some(&crate::style::control_ink()));
+                let mine = b.image().is_some_and(|i| i.accessibilityDescription().is_some_and(|d| d.to_string() == "Поиск·"));
+                if !mine {
+                    if let Some(img) = dim_symbol("magnifyingglass", "Поиск·") {
+                        b.setImage(Some(&img));
+                    }
+                }
+                if std::env::var_os("YATT_DUMP").is_some() { eprintln!("compact img template={:?}", b.image().map(|i| i.isTemplate())); }
+            }
+        }
     }
     for s in v.subviews().iter() { ink_search_buttons(&s); }
 }
