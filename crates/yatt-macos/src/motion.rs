@@ -6,11 +6,11 @@ use objc2_app_kit::NSWorkspace;
 /// New cards fading in, removed cards fading out.
 pub const APPEAR_SECS: f64 = 0.22;
 /// A card's look changing (blurred content and target label while leading a drag).
-pub const GLASS_SECS: f64 = 0.15;
+pub const GLASS_SECS: f64 = 0.2;
 /// Any other visual property that changes in place: fill, ring, shadow, text.
-pub const SOFTEN_SECS: f64 = 0.15;
+pub const SOFTEN_SECS: f64 = 0.2;
 /// The column under a dragged card tinting in or out.
-pub const COLUMN_TINT_SECS: f64 = 0.15;
+pub const COLUMN_TINT_SECS: f64 = 0.2;
 /// The task modal's size when the window has room for it.
 pub const MODAL_SIZE: (f64, f64) = (600.0, 480.0);
 /// A timer digit rolling to its next value.

@@ -175,7 +175,7 @@ impl GlassMenu {
                     let selector = selector.clone();
                     NSAnimationContext::runAnimationGroup(&block2::RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
                         let ctx = unsafe { ctx.as_ref() };
-                        ctx.setDuration(0.18);
+                        ctx.setDuration(0.2);
                         ctx.setAllowsImplicitAnimation(true);
                         if inside {
                             selector.setFrame(frame);

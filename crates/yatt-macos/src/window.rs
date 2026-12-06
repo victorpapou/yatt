@@ -3896,7 +3896,7 @@ fn numeric_morph(layer: &CALayer, size: (f64, f64), from: DigitPose, to: DigitPo
         spring.setFromValue(Some(&NSValue::valueWithCATransform3D(from.transform(size))));
         spring.setToValue(Some(&NSValue::valueWithCATransform3D(to.transform(size))));
     }
-    spring.setDuration(spring.settlingDuration());
+    spring.setDuration(spring.settlingDuration().min(0.3));
     keep(&spring);
     layer.addAnimation_forKey(&spring, Some(ns_string!("digit.transform")));
     // The blur runs on a filter named on the layer for the length of the change.
@@ -3918,7 +3918,7 @@ fn numeric_morph(layer: &CALayer, size: (f64, f64), from: DigitPose, to: DigitPo
 }
 
 /// Stiffness of the digits' spring: settled in about 0.3 s.
-const DIGIT_STIFFNESS: f64 = 300.0;
+const DIGIT_STIFFNESS: f64 = 707.0;
 
 /// The toolbar's control items, each its own bubble; then the view switch.
 struct Bar {
@@ -4042,7 +4042,7 @@ impl Column {
 }
 
 /// Seconds the pane's toolbar buttons take to come in from a blur.
-const BUTTON_REVEAL_SECS: f64 = 0.32;
+const BUTTON_REVEAL_SECS: f64 = 0.25;
 /// The blur they start from, in points.
 const BUTTON_REVEAL_BLUR: f64 = 6.0;
 

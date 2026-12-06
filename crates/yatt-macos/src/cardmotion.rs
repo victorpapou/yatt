@@ -20,18 +20,18 @@ impl Spring {
     }
 }
 
-/// Settling into a list slot (and the default for a new body): about 0.35 s.
-pub const PILE: Spring = Spring::new(380.0, 1.0);
+/// Settling into a list slot (and the default for a new body): 0.25 s (every card spring settles in 0.2–0.3 s).
+pub const PILE: Spring = Spring::new(707.0, 1.0);
 /// The window's strip gliding to a new column count.
-pub const GLIDE: Spring = Spring::new(240.0, 1.0);
+pub const GLIDE: Spring = Spring::new(707.0, 1.0);
 /// The cards of a dragged group into their places on the lead.
-pub const LEAD: Spring = Spring::new(1200.0, 1.0);
+pub const LEAD: Spring = Spring::new(1100.0, 1.0);
 /// Making room in a list for a dragged card.
-pub const SHIFT: Spring = Spring::new(300.0, 1.0);
+pub const SHIFT: Spring = Spring::new(707.0, 1.0);
 /// A card going into a slot of another list.
-pub const SLOT: Spring = Spring::new(1500.0, 1.0);
+pub const SLOT: Spring = Spring::new(1100.0, 1.0);
 /// A dropped card flying home.
-pub const FLY: Spring = Spring::new(220.0, 1.0);
+pub const FLY: Spring = Spring::new(707.0, 1.0);
 /// The most a released card may be moving, points per second.
 pub const RELEASE_SPEED: f64 = 450.0;
 /// No card moves faster than this, points per second.
