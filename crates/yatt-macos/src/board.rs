@@ -3035,9 +3035,12 @@ pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retai
     let back = FlippedView::new(mtm, NSRect::new(NSPoint::new(10.0, 10.0), NSSize::new(32.0, 32.0)));
     back.setWantsLayer(true);
     if let Some(layer) = back.layer() {
-        layer.setBackgroundColor(Some(&style::card_color(false).CGColor()));
         style::round(&layer, 10.0);
     }
+    fn plain_card() -> Retained<objc2_app_kit::NSColor> {
+        style::card_color(false)
+    }
+    style::themed_bg(&back, plain_card);
     let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(4.0, 4.0), NSSize::new(24.0, 24.0)));
     tile.setWantsLayer(true);
     if let Some(layer) = tile.layer() {
