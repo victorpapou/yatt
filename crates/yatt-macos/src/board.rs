@@ -580,6 +580,11 @@ impl Board {
                 }
             }
         }
+        // The bottom of every column's list fades out the way the sidebar's text
+        // does (the same mask), on the clip view only so the scroller stays whole.
+        for c in &self.cols {
+            crate::modal::fade_edges(&c.scroll.contentView(), 0.0);
+        }
         self.geom.set(geom);
         self.height.set(height);
         for ci in 0..COLS {
