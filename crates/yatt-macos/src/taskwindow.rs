@@ -25,6 +25,9 @@ pub struct TaskWindow {
     glass: Retained<NSGlassEffectView>,
     /// The glass took the inspector's make already.
     glass_done: Cell<bool>,
+    /// The bottom edge over the notes: a blur that deepens and a fade to
+    /// the window's background.
+    bottom: Retained<NSView>,
     _retained: Vec<Retained<AnyObject>>,
 }
 
@@ -135,11 +138,16 @@ impl TaskWindow {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         host.addSubview(&glass);
+        // A note's own window is solid, not see-through: the system's window
+        // background, the glass kept but hidden.
+        glass.setHidden(true);
         window.setContentView(Some(&host));
-        window.setOpaque(false);
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setOpaque(true);
+        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+        let bottom = bottom_edge(mtm, &host);
         Self {
             window,
+            bottom,
             host,
             glass,
             glass_done: Cell::new(false),
@@ -170,6 +178,8 @@ impl TaskWindow {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         self.host.addSubview(pane);
+        // The bottom edge stays over the notes.
+        self.host.addSubview(&self.bottom);
         self.window.makeKeyAndOrderFront(None);
     }
 
@@ -245,4 +255,91 @@ impl TaskWindow {
         let inset = frame - layout;
         if inset > 20.0 && inset < 100.0 { inset } else { 52.0 }
     }
+}
+
+/// Height of the note window's bottom edge, in points.
+const BOTTOM_EDGE_H: f64 = 56.0;
+
+/// The bottom edge of a note window, as Radian's settings bar has at its
+/// edge: the text under it blurs more the lower it goes (a blur behind,
+/// masked by a gradient) and fades out into the window's background.
+fn bottom_edge(mtm: MainThreadMarker, host: &NSView) -> Retained<NSView> {
+    use objc2_quartz_core::{CAGradientLayer, CALayer};
+    let w = host.bounds().size.width;
+    let view = NSView::new(mtm);
+    view.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w, BOTTOM_EDGE_H)));
+    view.setAutoresizingMask(
+        objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+            | objc2_app_kit::NSAutoresizingMaskOptions::ViewMaxYMargin,
+    );
+    view.setWantsLayer(true);
+    view.setLayerUsesCoreImageFilters(true);
+    // Bands of blur, each deeper and lower than the last, each faded in at
+    // its top: together a blur that grows towards the edge.
+    let bands = [(1.0, 1.0), (2.5, 0.75), (5.0, 0.5), (9.0, 0.28)];
+    for (radius, top) in bands {
+        let band = NSView::new(mtm);
+        band.setFrame(view.bounds());
+        band.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        band.setWantsLayer(true);
+        band.setLayerUsesCoreImageFilters(true);
+        if let Some(f) = crate::style::gaussian(radius) {
+            band.setBackgroundFilters(&objc2_foundation::NSArray::from_retained_slice(&[f]));
+        }
+        if let Some(layer) = band.layer() {
+            let mask = CAGradientLayer::new();
+            mask.setFrame(layer.bounds());
+            mask.setAutoresizingMask(objc2_quartz_core::CAAutoresizingMask::LayerWidthSizable | objc2_quartz_core::CAAutoresizingMask::LayerHeightSizable);
+            let on = NSColor::colorWithWhite_alpha(0.0, 1.0).CGColor();
+            let off = NSColor::colorWithWhite_alpha(0.0, 0.0).CGColor();
+            unsafe {
+                let colors = objc2_foundation::NSArray::from_retained_slice(&[
+                    cg_obj(on.clone()),
+                    cg_obj(on),
+                    cg_obj(off),
+                ]);
+                mask.setColors(Some(&colors));
+                // Not flipped: y 0 at the bottom.
+                mask.setLocations(Some(&objc2_foundation::NSArray::from_retained_slice(&[
+                    objc2_foundation::NSNumber::new_f64(0.0),
+                    objc2_foundation::NSNumber::new_f64(1.0 - top),
+                    objc2_foundation::NSNumber::new_f64((1.0 - top + 0.25).min(1.0)),
+                ])));
+            }
+            mask.setStartPoint(objc2_foundation::NSPoint::new(0.5, 0.0));
+            mask.setEndPoint(objc2_foundation::NSPoint::new(0.5, 1.0));
+            unsafe { layer.setMask(Some(&mask)) };
+        }
+        view.addSubview(&band);
+    }
+    // The fade: the window's background, from nothing at the top to whole
+    // at the very edge.
+    let fade = CAGradientLayer::new();
+    fade.setFrame(view.bounds());
+    fade.setAutoresizingMask(objc2_quartz_core::CAAutoresizingMask::LayerWidthSizable | objc2_quartz_core::CAAutoresizingMask::LayerHeightSizable);
+    let bg = NSColor::windowBackgroundColor();
+    let solid = bg.colorWithAlphaComponent(1.0).CGColor();
+    let clear = bg.colorWithAlphaComponent(0.0).CGColor();
+    unsafe {
+        fade.setColors(Some(&objc2_foundation::NSArray::from_retained_slice(&[
+            cg_obj(solid),
+            cg_obj(clear),
+        ])));
+    }
+    fade.setStartPoint(objc2_foundation::NSPoint::new(0.5, 0.0));
+    fade.setEndPoint(objc2_foundation::NSPoint::new(0.5, 1.0));
+    if let Some(layer) = view.layer() {
+        let _: &CALayer = &layer;
+        layer.addSublayer(&fade);
+    }
+    view
+}
+
+/// A Core Graphics colour as the object a layer's colour list holds.
+fn cg_obj(c: Retained<objc2_core_graphics::CGColor>) -> Retained<AnyObject> {
+    let p = Retained::as_ptr(&c) as *mut AnyObject;
+    unsafe { Retained::retain(p) }.expect("colour")
 }

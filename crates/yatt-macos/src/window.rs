@@ -331,6 +331,17 @@ impl MainWindow {
                             real(UiEvent::OpenTask(id));
                         }
                     }
+                    // The open note stands in a window of its own: another
+                    // one gets a window too, never takes that one's place.
+                    UiEvent::OpenTask(id)
+                        if slot
+                            .borrow()
+                            .as_ref()
+                            .and_then(|w| w.upgrade())
+                            .is_some_and(|ui| ui.in_window.get() && ui.modal.open_task().is_some_and(|o| o != id)) =>
+                    {
+                        real(UiEvent::OpenInWindow(id));
+                    }
                     UiEvent::OpenSettings(tab) => {
                         if let Some(ui) = slot.borrow().as_ref().and_then(|w| w.upgrade()) {
                             ui.settings.show_tab(tab);
