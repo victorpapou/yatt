@@ -996,7 +996,7 @@ const FADE_H: f64 = 56.0;
 /// The notes fade out at the bottom edge (and into the bar at the top): an
 /// alpha mask on the scroll view's clip view only, so its scroller is left
 /// whole.
-fn fade_edges(clip: &NSView, top: f64) {
+pub(crate) fn fade_edges(clip: &NSView, top: f64) {
     use objc2_quartz_core::{CAGradientLayer, CATransaction};
     clip.setWantsLayer(true);
     let Some(layer) = clip.layer() else { return };
