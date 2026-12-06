@@ -1243,6 +1243,16 @@ impl MainWindow {
         ui.window.setFrameAutosaveName(frame_name);
         ui.window.makeKeyAndOrderFront(None);
         ui.window.makeFirstResponder(Some(&ui.root));
+        // The compact search item's magnifier in the bar's ink.
+        {
+            let w = ui.window.clone();
+            let block = block2::RcBlock::new(move |_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                if let Some(frame) = w.contentView().and_then(|v| unsafe { v.superview() }) {
+                    ink_search_buttons(&frame);
+                }
+            });
+            let _ = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.5, true, &block) };
+        }
         Self { ui }
     }
 
@@ -4286,6 +4296,17 @@ fn ink_symbol(name: &str, description: &str, large: bool) -> Option<Retained<NSI
         config = config.configurationByApplyingConfiguration(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithScale(objc2_app_kit::NSImageSymbolScale::Large));
     }
     symbol(name, description)?.imageWithSymbolConfiguration(&config)
+}
+
+fn ink_search_buttons(v: &NSView) {
+    let name = v.class().name().to_string_lossy().to_string();
+    if std::env::var_os("YATT_DUMP").is_some() && name.contains("Search") { eprintln!("view {name}"); }
+    // The magnifier is drawn white by SwiftUI inside AppKit's search field;
+    // at the ink's alpha it reads as the bar's other symbols.
+    if name.contains("SearchFieldAccessoryButton") {
+        v.setAlphaValue(0.72);
+    }
+    for s in v.subviews().iter() { ink_search_buttons(&s); }
 }
 
 fn dim_symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {

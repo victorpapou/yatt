@@ -297,16 +297,16 @@ impl GlassMenu {
                 })))
             };
         }
-        for (key, from, to, damping) in [("transform.scale", s0, s1, if open { 64.0 } else { 80.0 }), ("opacity", o0, o1, 80.0)] {
+        for (key, from, to, damping) in [("transform.scale", s0, s1, if open { (204.0, 22.9) } else { (400.0, 40.0) }), ("opacity", o0, o1, if open { (204.0, 28.6) } else { (400.0, 40.0) })] {
             let a = CASpringAnimation::animationWithKeyPath(Some(&NSString::from_str(key)));
             unsafe {
                 a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
                 a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
             }
             a.setMass(1.0);
-            a.setStiffness(1600.0);
-            a.setDamping(damping);
-            a.setDuration(a.settlingDuration());
+            a.setStiffness(damping.0);
+            a.setDamping(damping.1);
+            a.setDuration(if open { 0.35 } else { 0.30 });
             l.addAnimation_forKey(&a, Some(&NSString::from_str(key)));
         }
         CATransaction::commit();
