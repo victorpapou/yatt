@@ -30,6 +30,7 @@ mod notify;
 #[cfg(target_os = "macos")]
 mod palette;
 mod picker;
+mod glassmenu;
 mod settings;
 mod taskwindow;
 mod tags;

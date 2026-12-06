@@ -656,13 +656,29 @@ impl MainWindow {
             b.setImage(avatar().or_else(|| symbol("person.crop.circle.fill", "Профиль")).as_deref());
             b.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(36.0, 36.0)));
             {
-                let (menu, host) = (menu.clone(), host.clone());
+                // Radian's kind of dropdown: a glass popover whose one
+                // highlight glides between the rows (the NSMenu keeps the
+                // state and the actions).
+                let rows: Vec<(String, Box<dyn Fn()>)> = menu_items
+                    .iter()
+                    .map(|it| {
+                        let title = it.title().to_string();
+                        let it = it.clone();
+                        let f: Box<dyn Fn()> = Box::new(move || unsafe {
+                            if let (Some(t), Some(a)) = (it.target(), it.action()) {
+                                let _: () = objc2::msg_send![&*t, performSelector: a, withObject: &*it];
+                            }
+                        });
+                        (title, f)
+                    })
+                    .collect();
+                let glass_menu = crate::glassmenu::GlassMenu::new(mtm, rows);
+                let (items, host) = (menu_items.clone(), host.clone());
+                let _ = &menu;
                 let target = ActionTarget::new(mtm, move || {
-                    menu.popUpMenuPositioningItem_atLocation_inView(
-                        None,
-                        NSPoint::new(18.0, 40.0),
-                        Some(&host),
-                    );
+                    let on = items.iter().position(|it| it.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(0);
+                    glass_menu.set_checked(on);
+                    glass_menu.toggle(&host);
                 });
                 unsafe {
                     b.setTarget(Some(&target));
