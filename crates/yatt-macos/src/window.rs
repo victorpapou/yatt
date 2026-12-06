@@ -600,7 +600,10 @@ impl MainWindow {
                 b.setAction(old.action());
             }
             b.setToolTip(old.toolTip().as_deref());
-            host.addSubview(&b);
+            // The button inside the glass, as its content: laid beside it,
+            // the glass drew over the symbol.
+            b.setFrame(NSRect::new(NSPoint::ZERO, disc.size));
+            glass.setContentView(Some(&b));
             item.setView(Some(&host));
             v[0] = item;
             v

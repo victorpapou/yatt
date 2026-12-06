@@ -23,6 +23,20 @@ body {
    panel's width (--page) while the panel grows round it, so the notes never
    reflow during the morph. */
 #editor { width: 100%; height: 100%; overflow-x: hidden; overflow-y: auto; }
+/* The edges: text fades out at the top (once scrolled) and the bottom, and
+   blurs more the nearer the edge. The scroller's own strip at the right is
+   left out of both, so the scrollbar never fades. */
+#editor {
+  --top: 0px; --bottom: 56px; --bar: 14px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--top), #000 calc(100% - var(--bottom)), transparent 100%), linear-gradient(#000, #000);
+  -webkit-mask-size: calc(100% - var(--bar)) 100%, var(--bar) 100%;
+  -webkit-mask-position: 0 0, 100% 0;
+  -webkit-mask-repeat: no-repeat;
+}
+.edge { position: fixed; left: 0; right: 14px; pointer-events: none; z-index: 5; }
+.edge > div { position: absolute; inset: 0; }
+.edge.bottom { bottom: 0; height: 56px; }
+.edge.top { top: 0; height: 0; }
 .ProseMirror {
   box-sizing: border-box; width: var(--page, 100%); min-height: 100%; outline: none;
   padding: 20px 24px 24px;
@@ -159,6 +173,36 @@ const editor = new Editor({
   },
   onBlur: () => { if (timer) flush() },
 })
+
+// The edges' blur: bands of backdrop blur, each stronger and nearer the
+// edge, each faded in: a blur that deepens towards the edge.
+{
+  const scroller = document.getElementById('editor')
+  const edge = (where) => {
+    const box = document.createElement('div')
+    box.className = 'edge ' + where
+    const dir = where === 'bottom' ? 'to bottom' : 'to top'
+    ;[[1, 0], [2, 25], [4, 50], [8, 75]].forEach(([r, from]) => {
+      const band = document.createElement('div')
+      band.style.webkitBackdropFilter = band.style.backdropFilter = `blur(${r}px)`
+      const m = `linear-gradient(${dir}, transparent ${from}%, #000 ${Math.min(from + 25, 100)}%)`
+      band.style.webkitMaskImage = band.style.maskImage = m
+      box.appendChild(band)
+    })
+    document.body.appendChild(box)
+    return box
+  }
+  edge('bottom')
+  const top = edge('top')
+  // At rest the title sits at the top: the top edge grows in as it scrolls.
+  const onScroll = () => {
+    const t = Math.min(scroller.scrollTop, 32)
+    scroller.style.setProperty('--top', t + 'px')
+    top.style.height = t + 'px'
+  }
+  scroller.addEventListener('scroll', onScroll, { passive: true })
+  onScroll()
+}
 
 window.yatt = {
   setMarkdown(md) {
