@@ -24,6 +24,8 @@ const MIN_RADIUS: f64 = 8.0;
 const RADIUS: f64 = 18.0;
 /// From the anchor's bottom to the menu's top.
 const GAP: f64 = 6.0;
+/// The scale it shrinks into its corner to.
+const CLOSED_SCALE: f64 = 0.35;
 /// Room round the glass in its panel, so the glass's shadow is never cut
 /// square by the panel's edge.
 const MARGIN: f64 = 30.0;
@@ -109,6 +111,12 @@ const WIDTH: f64 = 200.0;
 pub struct GlassMenu {
     panel: Retained<KeyPanel>,
     holder: Retained<NSView>,
+    /// The state the menu is animating to.
+    open: std::cell::Cell<bool>,
+    /// The same, shared with the shut animation's completion.
+    open_flag: Rc<std::cell::Cell<bool>>,
+    /// The anchor on screen: a click on it is its own action's, not "elsewhere".
+    anchor_rect: RefCell<NSRect>,
     monitor: RefCell<Option<Retained<AnyObject>>>,
     checks: Vec<Retained<NSImageView>>,
     selector: Retained<ConcentricView>,
@@ -204,6 +212,11 @@ impl GlassMenu {
         panel.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel);
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setHidesOnDeactivate(true);
+        panel.setRestorable(false);
+        panel.orderOut(None);
+        if std::env::var_os("YATT_TBDBG").is_some() {
+            eprintln!("glassmenu panel visible at birth: {}", panel.isVisible());
+        }
         let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
         glass.setCornerRadius(RADIUS);
         unsafe {
@@ -219,7 +232,7 @@ impl GlassMenu {
         holder.addSubview(&glass);
         panel.setContentView(Some(&holder));
         let glass_holder: Retained<NSView> = Retained::into_super(glass.clone());
-        let this = Rc::new(GlassMenu { panel, holder: glass_holder, monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
+        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
         this
     }
@@ -237,98 +250,94 @@ impl GlassMenu {
         }
     }
 
-    /// As a popover comes: it grows out of its anchor's corner (the top
-    /// right) on a spring and fades in.
-    fn pop_in(&self) {
-        use objc2_quartz_core::{CABasicAnimation, CASpringAnimation, CAMediaTimingFunction, CAMediaTiming};
+    /// The one state the menu animates to: open or shut. Each change runs
+    /// from wherever the menu is now (its presented scale and opacity), on
+    /// a spring, so quick clicks turn it round mid-way instead of restarting.
+    fn set_open(&self, open: bool) {
+        use objc2_quartz_core::{CASpringAnimation, CAMediaTiming, CATransaction};
+        if self.open.replace(open) == open {
+            return;
+        }
         let v = &self.holder;
         v.setWantsLayer(true);
         let Some(l) = v.layer() else { return };
+        // Grow from and shrink into the top right corner (the avatar's).
         let f = v.frame();
-        // Grow from the top right corner (the view is not flipped: top is max y).
         l.setAnchorPoint(objc2_core_foundation::CGPoint::new(1.0, 1.0));
         l.setPosition(objc2_core_foundation::CGPoint::new(f.origin.x + f.size.width, f.origin.y + f.size.height));
-        let spring = CASpringAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("transform.scale")));
-        unsafe {
-            spring.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(0.6)));
-            spring.setToValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+        let now = |key: &str, dflt: f64| -> f64 {
+            let shown = if self.panel.isVisible() { unsafe { l.presentationLayer() } } else { None };
+            let Some(p) = shown else { return dflt };
+            let n: Option<Retained<objc2_foundation::NSNumber>> = unsafe { msg_send![&*p, valueForKeyPath: &*NSString::from_str(key)] };
+            n.map_or(dflt, |n| n.doubleValue())
+        };
+        let (s0, o0) = (now("transform.scale", CLOSED_SCALE), now("opacity", 0.0));
+        let (s1, o1) = if open { (1.0, 1.0) } else { (CLOSED_SCALE, 0.0) };
+        if open {
+            self.panel.setAlphaValue(1.0);
+            self.panel.makeKeyAndOrderFront(None);
         }
-        spring.setMass(1.0);
-        spring.setStiffness(420.0);
-        spring.setDamping(30.0);
-        spring.setDuration(spring.settlingDuration());
-        l.addAnimation_forKey(&spring, Some(objc2_foundation::ns_string!("pop")));
-        let fade = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("opacity")));
-        unsafe {
-            fade.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(0.0)));
-            fade.setToValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        unsafe { objc2_foundation::NSObjectNSKeyValueCoding::setValue_forKeyPath(&**l, Some(&objc2_foundation::NSNumber::new_f64(s1)), &NSString::from_str("transform.scale")) };
+        l.setOpacity(o1 as f32);
+        CATransaction::commit();
+        let panel = self.panel.clone();
+        let selector = self.selector.clone();
+        let still_open = self.open_flag.clone();
+        CATransaction::begin();
+        if !open {
+            unsafe {
+                CATransaction::setCompletionBlock(Some(&block2::RcBlock::new(move || {
+                    // Shut only if no click opened it again meanwhile.
+                    if !still_open.get() {
+                        panel.orderOut(None);
+                        selector.setAlphaValue(0.0);
+                    }
+                })))
+            };
         }
-        fade.setDuration(0.12);
-        fade.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
-        l.addAnimation_forKey(&fade, Some(objc2_foundation::ns_string!("fade")));
+        for (key, from, to, damping) in [("transform.scale", s0, s1, if open { 64.0 } else { 80.0 }), ("opacity", o0, o1, 80.0)] {
+            let a = CASpringAnimation::animationWithKeyPath(Some(&NSString::from_str(key)));
+            unsafe {
+                a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
+                a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
+            }
+            a.setMass(1.0);
+            a.setStiffness(1600.0);
+            a.setDamping(damping);
+            a.setDuration(a.settlingDuration());
+            l.addAnimation_forKey(&a, Some(&NSString::from_str(key)));
+        }
+        CATransaction::commit();
     }
 
     pub fn close(&self) {
         if let Some(m) = self.monitor.borrow_mut().take() {
             unsafe { objc2_app_kit::NSEvent::removeMonitor(&m) };
         }
-        if !self.panel.isVisible() {
-            return;
-        }
-        // Back into the avatar's corner, as a popover goes.
-        use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, CATransaction};
-        let Some(l) = self.holder.layer() else {
-            self.panel.orderOut(None);
-            return;
-        };
-        let panel = self.panel.clone();
-        let selector = self.selector.clone();
-        CATransaction::begin();
-        unsafe {
-            CATransaction::setCompletionBlock(Some(&block2::RcBlock::new(move || {
-                panel.orderOut(None);
-                selector.setAlphaValue(0.0);
-            })))
-        };
-        // Soft at both ends (not linear, no hard cut at the end).
-        let ease = unsafe { CAMediaTimingFunction::functionWithControlPoints(0.32, 0.0, 0.2, 1.0) };
-        let scale = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("transform.scale")));
-        let fade = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("opacity")));
-        unsafe {
-            scale.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
-            scale.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.8)));
-            fade.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
-            fade.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.0)));
-        }
-        for a in [&scale, &fade] {
-            a.setDuration(0.24);
-            a.setTimingFunction(Some(&ease));
-            a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
-            a.setRemovedOnCompletion(false);
-        }
-        l.addAnimation_forKey(&scale, Some(objc2_foundation::ns_string!("pop")));
-        l.addAnimation_forKey(&fade, Some(objc2_foundation::ns_string!("fade")));
-        CATransaction::commit();
+        self.open_flag.set(false);
+        self.set_open(false);
     }
 
     /// Opens under `anchor`, the menu's right edge on the anchor's right
     /// edge (bottom end); or shuts it if open.
     pub fn toggle(self: &Rc<Self>, anchor: &NSView) {
-        if self.panel.isVisible() {
+        if self.open.get() {
             self.close();
             return;
         }
         let Some(win) = anchor.window() else { return };
         let r = win.convertRectToScreen(anchor.convertRect_toView(anchor.bounds(), None));
-        let size = self.panel.frame().size;
-        let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
-        self.panel.setFrameOrigin(origin);
-        self.panel.setAlphaValue(1.0);
-        if let Some(l) = self.holder.layer() {
-            l.removeAllAnimations();
+        *self.anchor_rect.borrow_mut() = r;
+        // Placed only when it is not on screen (mid-way out it stays put).
+        if !self.panel.isVisible() {
+            let size = self.panel.frame().size;
+            let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
+            self.panel.setFrameOrigin(origin);
         }
-        self.panel.makeKeyAndOrderFront(None);
-        self.pop_in();
+        self.open_flag.set(true);
+        self.set_open(true);
         // A click elsewhere or Esc shuts it.
         let weak = Rc::downgrade(self);
         let block = block2::RcBlock::new(move |event: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
@@ -342,7 +351,12 @@ impl GlassMenu {
                 let on_glass = p.x >= MARGIN && p.y >= MARGIN && p.x <= size.width - MARGIN && p.y <= size.height - MARGIN;
                 let mine = mine && on_glass;
                 let esc = e.r#type() == objc2_app_kit::NSEventType::KeyDown && e.keyCode() == 53;
-                if esc || (!mine && e.r#type() != objc2_app_kit::NSEventType::KeyDown) {
+                let on_anchor = e.window(mtm).is_some_and(|w| {
+                    let r = *m.anchor_rect.borrow();
+                    let p = w.convertPointToScreen(e.locationInWindow());
+                    p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height
+                });
+                if esc || (!mine && !on_anchor && e.r#type() != objc2_app_kit::NSEventType::KeyDown) {
                     m.close();
                     if esc {
                         return std::ptr::null_mut();
@@ -352,6 +366,9 @@ impl GlassMenu {
             event.as_ptr()
         });
         let mask = objc2_app_kit::NSEventMask::LeftMouseDown | objc2_app_kit::NSEventMask::RightMouseDown | objc2_app_kit::NSEventMask::KeyDown;
+        if let Some(old) = self.monitor.borrow_mut().take() {
+            unsafe { objc2_app_kit::NSEvent::removeMonitor(&old) };
+        }
         let m = unsafe { objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
         *self.monitor.borrow_mut() = m;
     }
