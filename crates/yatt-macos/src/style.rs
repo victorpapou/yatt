@@ -1601,7 +1601,7 @@ fn hover_ground() -> Retained<NSColor> {
                 let names = NSArray::from_slice(&[unsafe { objc2_app_kit::NSAppearanceNameAqua }, unsafe { objc2_app_kit::NSAppearanceNameDarkAqua }]);
                 let dark = ap.bestMatchFromAppearancesWithNames(&names).is_some_and(|n| &*n == unsafe { objc2_app_kit::NSAppearanceNameDarkAqua });
                 let (g, ink) = if dark { (30.0 / 255.0, 1.0) } else { (1.0, 0.0) };
-                let v = g + (ink - g) * 0.047;
+                let v = g + (ink - g) * 0.027;
                 let c = NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0);
                 std::ptr::NonNull::new(Retained::autorelease_return(c)).expect("colour")
             });

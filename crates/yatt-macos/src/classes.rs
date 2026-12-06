@@ -557,7 +557,7 @@ define_class!(
                     // running timer shows as ● in the text.
                     // The redesign: a 1 pt hairline of 8% white inside the edge.
                     layer.setBorderWidth(1.0);
-                    layer.setBorderColor(Some(&crate::style::cg(&NSColor::secondarySystemFillColor())));
+                    layer.setBorderColor(Some(&crate::style::cg(&NSColor::tertiarySystemFillColor())));
                     // The design's shadow: 3% black, 2 down, 8 blur.
                     layer.setShadowColor(Some(&crate::style::cg(&NSColor::shadowColor())));
                     layer.setShadowOpacity(0.03);

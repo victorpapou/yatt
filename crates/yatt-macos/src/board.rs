@@ -2621,9 +2621,6 @@ impl Card {
             self.check_img.setAlphaValue(if done { 1.0 } else { 0.0 });
         });
         self.face.set_hover(on);
-        if let Some(layer) = self.icon.layer() {
-            layer.setBackgroundColor(Some(&crate::style::cg(&style::card_color(on))));
-        }
         // The tile stays; only the glyph in it gives way to the checkbox.
         let glyph = self.icon.subviews().firstObject().and_then(|t| t.subviews().firstObject());
         let check = self.check.clone();
@@ -3037,10 +3034,7 @@ pub(crate) fn card_icon(mtm: MainThreadMarker, glyph: &str, hue: usize) -> Retai
     if let Some(layer) = back.layer() {
         style::round(&layer, 10.0);
     }
-    fn plain_card() -> Retained<objc2_app_kit::NSColor> {
-        style::card_color(false)
-    }
-    style::themed_bg(&back, plain_card);
+
     let tile = FlippedView::new(mtm, NSRect::new(NSPoint::new(4.0, 4.0), NSSize::new(24.0, 24.0)));
     tile.setWantsLayer(true);
     if let Some(layer) = tile.layer() {
@@ -3160,6 +3154,27 @@ fn cover_view(mtm: MainThreadMarker) -> Retained<NSView> {
         layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
     }
     strip.addSubview(&picture);
+    // The icon's rim is a hole cut in the picture (4 pt round the tile), not a
+    // painted ring: whatever the card's colour or glass shows through it.
+    if let Some(layer) = strip.layer() {
+        use objc2_core_graphics::CGMutablePath;
+        let mask = objc2_quartz_core::CAShapeLayer::new();
+        mask.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, style::COVER_H)));
+        let path = CGMutablePath::new();
+        unsafe {
+            CGMutablePath::add_rect(Some(&path), std::ptr::null(), NSRect::new(NSPoint::ZERO, NSSize::new(CARD_W, style::COVER_H)));
+            CGMutablePath::add_rounded_rect(
+                Some(&path),
+                std::ptr::null(),
+                NSRect::new(NSPoint::new(10.0, 42.0), NSSize::new(32.0, 32.0)),
+                10.0,
+                10.0,
+            );
+        }
+        mask.setPath(Some(&path));
+        mask.setFillRule(unsafe { objc2_quartz_core::kCAFillRuleEvenOdd });
+        unsafe { layer.setMask(Some(&mask)) };
+    }
     strip.setHidden(true);
     Retained::into_super(strip)
 }
