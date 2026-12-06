@@ -558,6 +558,7 @@ impl Modal {
 
     pub fn layout(&self, top: f64) {
         self.top.set(top);
+        fade_bottom(&self.panel);
         self.material.setFrame(self.panel.bounds());
         let size = self.panel.bounds().size;
         let (w, h) = (size.width, size.height);
@@ -969,4 +970,50 @@ mod tests {
         assert_eq!(checklist(a).len(), 2);
         assert!(checklist(b).is_empty());
     }
+}
+
+/// Height of the fade at the pane's bottom edge, in points.
+const FADE_H: f64 = 56.0;
+
+/// The notes fade out towards the pane's bottom edge: an alpha mask on the
+/// pane's own layer, so it shows on whatever lies behind (the sidebar's
+/// glass or a note window).
+fn fade_bottom(panel: &NSView) {
+    use objc2_quartz_core::CAGradientLayer;
+    panel.setWantsLayer(true);
+    let Some(layer) = panel.layer() else { return };
+    let b = layer.bounds();
+    let h = b.size.height.max(1.0);
+    let mask = match unsafe { layer.mask() }.and_then(|m| m.downcast::<CAGradientLayer>().ok()) {
+        Some(m) => m,
+        None => {
+            let m = CAGradientLayer::new();
+            let on = NSColor::colorWithWhite_alpha(0.0, 1.0).CGColor();
+            let off = NSColor::colorWithWhite_alpha(0.0, 0.0).CGColor();
+            let obj = |c: Retained<objc2_core_graphics::CGColor>| -> Retained<AnyObject> {
+                unsafe { Retained::retain(Retained::as_ptr(&c) as *mut AnyObject) }.expect("colour")
+            };
+            unsafe { m.setColors(Some(&objc2_foundation::NSArray::from_retained_slice(&[obj(off), obj(on.clone()), obj(on)]))) };
+            unsafe { layer.setMask(Some(&m)) };
+            m
+        }
+    };
+    // y runs down in the pane (flipped) or up: either way the clear end is
+    // the bottom edge on screen.
+    let flipped = panel.isFlipped();
+    let (start, end) = if flipped { (1.0, 0.0) } else { (0.0, 1.0) };
+    mask.setStartPoint(objc2_foundation::NSPoint::new(0.5, start));
+    mask.setEndPoint(objc2_foundation::NSPoint::new(0.5, end));
+    let f = (FADE_H / h).min(1.0);
+    unsafe {
+        mask.setLocations(Some(&objc2_foundation::NSArray::from_retained_slice(&[
+            objc2_foundation::NSNumber::new_f64(0.0),
+            objc2_foundation::NSNumber::new_f64(f),
+            objc2_foundation::NSNumber::new_f64(1.0),
+        ])));
+    }
+    objc2_quartz_core::CATransaction::begin();
+    objc2_quartz_core::CATransaction::setDisableActions(true);
+    mask.setFrame(b);
+    objc2_quartz_core::CATransaction::commit();
 }

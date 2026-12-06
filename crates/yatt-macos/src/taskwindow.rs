@@ -138,8 +138,8 @@ impl TaskWindow {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         host.addSubview(&glass);
-        // A note's own window is solid, not see-through: the pane's #363636
-        // from the design, the glass kept but hidden.
+        // A note's own window is solid, not see-through: the main window's
+        // #1E1E1E, the glass kept but hidden.
         glass.setHidden(true);
         window.setContentView(Some(&host));
         window.setOpaque(true);
@@ -178,8 +178,7 @@ impl TaskWindow {
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         self.host.addSubview(pane);
-        // The bottom edge stays over the notes.
-        self.host.addSubview(&self.bottom);
+
         self.window.makeKeyAndOrderFront(None);
     }
 
@@ -302,8 +301,8 @@ fn cg_obj(c: Retained<objc2_core_graphics::CGColor>) -> Retained<AnyObject> {
     unsafe { Retained::retain(p) }.expect("colour")
 }
 
-/// A note window's background, the design's pane: #363636.
+/// A note window's background: the main window's, #1E1E1E.
 fn note_bg() -> Retained<NSColor> {
-    let v = 0x36 as f64 / 255.0;
+    let v = 0x1e as f64 / 255.0;
     NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0)
 }

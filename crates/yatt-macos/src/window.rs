@@ -1442,6 +1442,21 @@ impl MainWindow {
         self.ui.modal.close_open();
     }
 
+    /// Development aid: an event as the board sends it (through the
+    /// window's own routing).
+    pub fn debug_send(&self, e: UiEvent) {
+        (self.ui.sink)(e);
+    }
+
+    /// Development aid: the note windows, main pane's and extra ones.
+    pub fn debug_windows(&self) -> String {
+        let mut out = format!("main in_window={} win={:?} panel={:?}", self.ui.in_window.get(), self.ui.task_window.frame().size, self.ui.modal.panel.frame().size);
+        for (id, ex) in self.ui.extra.borrow().iter() {
+            out.push_str(&format!(" | extra {id:?} win={:?} panel={:?}", ex.win.frame().size, ex.modal.panel.frame().size));
+        }
+        out
+    }
+
     /// Development aid: logs the pane's toolbar platters (with YATT_TBDBG).
     pub fn debug_platters(&self) {
         let p = &self.ui.pane_host;
@@ -2352,14 +2367,15 @@ impl Ui {
         let want_window = crate::settings::open_in_window() || self.force_window.get();
         if show {
             if want_window {
+                // The window stands where the sidebar is (or would be): the
+                // window's right edge, the sidebar's full width, its height.
+                {
+                    let main = self.window.frame();
+                    let w = INSPECTOR_W;
+                    let r = NSRect::new(NSPoint::new(main.origin.x + main.size.width - w, main.origin.y), NSSize::new(w, main.size.height));
+                    self.task_window.place(r);
+                }
                 if !self.inspector.isCollapsed() {
-                    // Taken out of the sidebar, the window stands exactly
-                    // where the sidebar was.
-                    let host = &self.pane_host;
-                    if host.frame().size.width > 1.0 {
-                        let r = self.window.convertRectToScreen(host.convertRect_toView(host.bounds(), None));
-                        self.task_window.place(r);
-                    }
                     self.set_inspector(false);
                 }
                 self.in_window.set(true);

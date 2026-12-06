@@ -232,6 +232,30 @@ pub fn run() -> anyhow::Result<()> {
             })
             .detach();
         }
+        // Development aid: `YATT_MULTI=1` opens three cards the ways the
+        // board does (double click, click) and logs the note windows.
+        if std::env::var_os("YATT_MULTI").is_some() {
+            let (window, ws) = (window.clone(), workspace.clone());
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                let wait = |ms| cx.background_executor().timer(std::time::Duration::from_millis(ms));
+                wait(2000).await;
+                let ids = ws.read_with(cx, |ws, _| {
+                    ws.snapshot().columns.iter().flat_map(|c| c.cards.iter().map(|c| c.id)).take(3).collect::<Vec<_>>()
+                }).unwrap_or_default();
+                if ids.len() < 3 { eprintln!("multi: too few cards"); return; }
+                window.debug_send(yatt_macos::UiEvent::OpenInWindow(ids[0]));
+                wait(1200).await;
+                eprintln!("multi 1: {}", window.debug_windows());
+                window.debug_send(yatt_macos::UiEvent::OpenTask(ids[1]));
+                window.debug_send(yatt_macos::UiEvent::OpenInWindow(ids[1]));
+                wait(1200).await;
+                eprintln!("multi 2: {}", window.debug_windows());
+                window.debug_send(yatt_macos::UiEvent::OpenInWindow(ids[2]));
+                wait(1200).await;
+                eprintln!("multi 3: {}", window.debug_windows());
+            })
+            .detach();
+        }
         // Development aid: `YATT_WIN_THEN_PANE=1` opens the first card in a
         // window, shuts it, opens it in the pane and logs the pane's state.
         if std::env::var_os("YATT_WIN_THEN_PANE").is_some() {
