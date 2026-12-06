@@ -23,5 +23,5 @@ pub const MENU: Directional = Directional {
     split: 0.5,
 };
 /// The search button stretching into its field and folding back: a touch
-/// of give, about a third of a second.
-pub const SEARCH: Spring = Spring::new(1.0, 320.0, 28.6);
+/// of give, about a quarter of a second.
+pub const SEARCH: Spring = Spring::new(1.0, 460.0, 34.3);
