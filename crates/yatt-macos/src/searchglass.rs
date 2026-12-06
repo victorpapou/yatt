@@ -67,7 +67,6 @@ impl SearchGlass {
 
         let mag = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
         mag.setBordered(false);
-        }
         mag.setImage(crate::window::ink_symbol("magnifyingglass", "Поиск", true).as_deref());
         mag.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(FOLDED, H)));
         mag.setToolTip(Some(ns_string!("Поиск (⌘F)")));
