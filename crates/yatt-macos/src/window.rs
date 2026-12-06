@@ -653,7 +653,13 @@ impl MainWindow {
             item.setView(Some(&host));
             (item, menu_items)
         };
-        let items: Vec<Retained<NSToolbarItem>> = vec![
+        // Dev aid: the system's own compact search beside ours, to compare.
+        let native_cmp = {
+            let it = NSSearchToolbarItem::initWithItemIdentifier(NSSearchToolbarItem::alloc(mtm), ns_string!("yatt.nativeSearch"));
+            unsafe { let _: () = objc2::msg_send![&*it, setPrefersCompactRepresentation: true]; }
+            Retained::into_super(it)
+        };
+        let mut items: Vec<Retained<NSToolbarItem>> = vec![
             timer_item.clone(),
             bar.start.clone(),
             bar.stopwatch.clone(),
@@ -675,7 +681,11 @@ impl MainWindow {
         let flexible = unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy();
         let space = unsafe { NSToolbarSpaceItemIdentifier }.copy();
         // The design's titlebar: only search and the avatar, at the right.
-        let order: Vec<Retained<NSString>> = vec![flexible, id(&items[6]), space, id(&items[13])];
+        let mut order: Vec<Retained<NSString>> = vec![flexible, id(&items[6]), space.clone(), id(&items[13])];
+        if std::env::var_os("YATT_NATIVECMP").is_some() {
+            order.insert(1, native_cmp.itemIdentifier());
+            items.push(native_cmp.clone());
+        }
         // The inspector's palette and trash in one bubble at the left of its section,
         // «close» in a bubble of its own at the right edge.
         let inspector_ids: Vec<Retained<NSString>> = vec![
@@ -989,13 +999,19 @@ impl MainWindow {
                 let rim = objc2_quartz_core::CALayer::new();
                 rim.setFrame(NSRect::new(NSPoint::new(pad - HAIR, pad - HAIR), NSSize::new(SWATCH_D + 2.0 * HAIR, SWATCH_D + 2.0 * HAIR)));
                 rim.setCornerRadius(SWATCH_D / 2.0 + HAIR);
-                rim.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.5).CGColor()));
+                {
+                    let rim = rim.clone();
+                    crate::style::themed(move || rim.setBackgroundColor(Some(&NSColor::separatorColor().CGColor())));
+                }
                 let dot = objc2_quartz_core::CALayer::new();
                 dot.setFrame(NSRect::new(NSPoint::new(HAIR, HAIR), NSSize::new(SWATCH_D, SWATCH_D)));
                 dot.setCornerRadius(SWATCH_D / 2.0);
                 dot.setBackgroundColor(Some(&NSColor::systemYellowColor().CGColor()));
                 dot.setBorderWidth(1.0);
-                dot.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
+                {
+                    let dot = dot.clone();
+                    crate::style::themed(move || dot.setBorderColor(Some(&NSColor::secondarySystemFillColor().CGColor())));
+                }
                 rim.addSublayer(&dot);
                 l.addSublayer(&rim);
             }

@@ -1386,6 +1386,9 @@ impl Board {
         glass.setHidden(true);
         // The outer edge is the design's drop shadow (6% black, 2 down, 4 blur).
         edges.inner.setHidden(true);
+        // One edge: the card's own 1 pt border (classes::Fill::Card); the
+        // drawn outline bitmap on top of it read as a second, harder rim.
+        edges.outer.setHidden(true);
         for v in [
             &*edges.lift,
             &edges.ring,

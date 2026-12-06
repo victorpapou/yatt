@@ -557,7 +557,7 @@ define_class!(
                     // running timer shows as ● in the text.
                     // The redesign: a 1 pt hairline of 8% white inside the edge.
                     layer.setBorderWidth(1.0);
-                    layer.setBorderColor(Some(&NSColor::separatorColor().CGColor()));
+                    layer.setBorderColor(Some(&NSColor::secondarySystemFillColor().CGColor()));
                 }
                 Fill::Chip(_) => crate::style::round(&layer, 9.0),
                 Fill::Sheet => {

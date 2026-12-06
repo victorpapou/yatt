@@ -66,7 +66,7 @@ fn capsule(mtm: MainThreadMarker, radius: f64) -> Retained<HoverView> {
         layer.setCornerRadius(radius);
         layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     }
-    crate::style::themed_bg(&bg, NSColor::quinarySystemFillColor);
+    crate::style::themed_bg(&bg, NSColor::secondarySystemFillColor);
     view.addSubview(&bg);
     let wash = FlippedView::new(mtm, NSRect::ZERO);
     wash.setWantsLayer(true);

@@ -340,7 +340,7 @@ fn rgb((r, g, b): Rgb, alpha: f64) -> Retained<NSColor> {
 /// the blur.
 /// A card's background: the board's own (#1E1E1E), 5% white under the pointer.
 pub fn card_color(hover: bool) -> Retained<NSColor> {
-    if hover { NSColor::unemphasizedSelectedContentBackgroundColor() } else { ground() }
+    if hover { hover_ground() } else { ground() }
 }
 
 pub fn fill(_hue: usize) -> Retained<NSColor> {
@@ -1582,5 +1582,25 @@ pub fn ground() -> Retained<NSColor> {
 
 /// A faint fill of the label colour (a pill, a highlight, a tile).
 pub fn faint_fill() -> Retained<NSColor> {
-    NSColor::quaternaryLabelColor()
+    NSColor::systemFillColor()
+}
+
+/// A hovered card: the ground with the system's tertiary fill over it
+/// (4.7% of the label colour), opaque, in either theme.
+fn hover_ground() -> Retained<NSColor> {
+    thread_local! {
+        static C: Retained<NSColor> = {
+            let block = block2::RcBlock::new(|ap: std::ptr::NonNull<objc2_app_kit::NSAppearance>| -> std::ptr::NonNull<NSColor> {
+                let ap = unsafe { ap.as_ref() };
+                let names = NSArray::from_slice(&[unsafe { objc2_app_kit::NSAppearanceNameAqua }, unsafe { objc2_app_kit::NSAppearanceNameDarkAqua }]);
+                let dark = ap.bestMatchFromAppearancesWithNames(&names).is_some_and(|n| &*n == unsafe { objc2_app_kit::NSAppearanceNameDarkAqua });
+                let (g, ink) = if dark { (30.0 / 255.0, 1.0) } else { (1.0, 0.0) };
+                let v = g + (ink - g) * 0.047;
+                let c = NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0);
+                std::ptr::NonNull::new(Retained::autorelease_return(c)).expect("colour")
+            });
+            unsafe { NSColor::colorWithName_dynamicProvider(Some(ns_string!("yatt.hoverGround")), &block) }
+        };
+    }
+    C.with(|c| c.clone())
 }
