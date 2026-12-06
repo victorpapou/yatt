@@ -921,14 +921,34 @@ impl MainWindow {
         if let Some(layer) = unsafe { hscroll.superview() }.and_then(|b| b.layer()) {
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
-            // The rim is the board's own border, on its own layer (as drawn:
-            // a border on the board's container), on the same continuous
-            // corner: one thing, never a second shape kept in step with it.
-            // The design's rim: an outside stroke of white at 25% on the board's
-            // container. White, not a separator grey: on the light ground it
-            // vanishes into the native edge, in the dark it lights the edge.
-            layer.setBorderWidth(HAIR);
-            layer.setBorderColor(Some(&crate::style::cg(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA))));
+        }
+        // The plate's rim: a hairline 1 pt inside the window's native edge, so
+        // the two never fall on one pixel; white at 25% in the dark (the
+        // design), the system separator in the light, both visible.
+        if let Some(b) = unsafe { hscroll.superview() } {
+            let rim = crate::classes::PassView::new(mtm);
+            rim.setWantsLayer(true);
+            rim.setFrame(NSRect::new(NSPoint::new(1.0, 1.0), NSSize::new(b.bounds().size.width - 2.0, b.bounds().size.height - 2.0)));
+            rim.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            if let Some(l) = rim.layer() {
+                crate::style::round(&l, 15.0);
+                l.setBorderWidth(HAIR);
+            }
+            let w = objc2::rc::Weak::from_retained(&rim);
+            crate::style::themed(move || {
+                if let Some(l) = w.load().and_then(|v| v.layer()) {
+                    let c = if crate::style::dark() {
+                        NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA)
+                    } else {
+                        NSColor::separatorColor()
+                    };
+                    l.setBorderColor(Some(&crate::style::cg(&c)));
+                }
+            });
+            b.addSubview(&rim);
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
