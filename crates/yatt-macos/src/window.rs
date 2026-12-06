@@ -105,7 +105,7 @@ const SWATCH_D: f64 = 24.0;
 const HAIR: f64 = 0.67;
 /// Where «open in a window»'s disc starts in its toolbar view, so that it
 /// stands 8 pt from the board's edge.
-const LOOK_X: f64 = 3.0;
+const LOOK_X: f64 = 4.0;
 /// The board's rim: lighter than drawn (asked for).
 const BOARD_RIM_ALPHA: f64 = 0.12;
 /// How far past shut the closing pane is aimed (see `set_inspector`).
@@ -578,6 +578,32 @@ impl MainWindow {
         // header's buttons stand from theirs: the toolbar's own bubble sits
         // a point further in (the divider), so this one is a plain item with
         // a glass disc of its own, placed by hand.
+        // «Open in a window» stands as far from the board's edge as from the
+        // window's top (8 pt): a plain item with the system's glass button,
+        // placed by hand (the toolbar's own bubble sits a point further in).
+        let inspector_items: Vec<Retained<NSToolbarItem>> = {
+            let mut v = inspector_items;
+            let old = v[0].clone();
+            let item = crate::classes::PlainToolbarItem::item(mtm, &old.itemIdentifier());
+            item.setLabel(&old.label());
+            item.setToolTip(old.toolTip().as_deref());
+            let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(LOOK_X + 36.0, 36.0)));
+            let b = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
+            b.setBezelStyle(objc2_app_kit::NSBezelStyle::Glass);
+            b.setImage(old.image().as_deref());
+            b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+            b.setSymbolConfiguration(Some(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithScale(objc2_app_kit::NSImageSymbolScale::Large)));
+            unsafe {
+                b.setTarget(old.target().as_deref());
+                b.setAction(old.action());
+            }
+            b.setToolTip(old.toolTip().as_deref());
+            b.setFrame(NSRect::new(NSPoint::new(LOOK_X, 0.0), NSSize::new(36.0, 36.0)));
+            host.addSubview(&b);
+            item.setView(Some(&host));
+            v[0] = item;
+            v
+        };
         // The grouping dropdown: the avatar as its own glass disc (like the
         // search button's platter), the menu on click. A plain view item —
         // the menu toolbar item padded its disc and sat its button wider than
@@ -3160,7 +3186,7 @@ impl Ui {
     fn unify_pane_glass(&self) {
         // The inspector keeps its own native glass: the system's soft scroll
         // edge then lies over the notes under the bar, one material with it.
-        if std::env::var_os("YATT_UNIFY").is_none() {
+        if std::env::var_os("YATT_NATIVE_PANE").is_some() {
             // One sheet each: the pane is the inspector's own glass on the
             // window's base; round the board's corners lies one glass of the
             // very same make on the same base (the window's own sheet is

@@ -635,6 +635,15 @@ impl Modal {
             if scroll.contentInsets().top != editor_top {
                 scroll.setContentInsets(inset);
             }
+            // No system pocket over the notes: on the window's one sheet it
+            // draws a hard band; the notes' own fade is the soft edge.
+            unsafe {
+                use objc2::{msg_send, sel};
+                let ok: bool = msg_send![scroll, respondsToSelector: sel!(setAllowedPocketEdges:)];
+                if ok {
+                    let _: () = msg_send![scroll, setAllowedPocketEdges: 0usize];
+                }
+            }
             if std::env::var_os("YATT_NO_FADE").is_none() {
                 fade_edges(&scroll.contentView(), editor_top);
             }
