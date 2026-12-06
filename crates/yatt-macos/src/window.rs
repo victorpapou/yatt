@@ -918,26 +918,27 @@ impl MainWindow {
         if let Some(b) = unsafe { hscroll.superview() } {
             crate::style::themed_bg(&b, crate::style::ground);
         }
+        // The plate: its corner on its own layer, the content clipped by the
+        // scroll view's (so nothing outside the plate's bounds is cut off).
         if let Some(layer) = unsafe { hscroll.superview() }.and_then(|b| b.layer()) {
+            crate::style::round(&layer, 16.0);
+            layer.setMasksToBounds(false);
+        }
+        if let Some(layer) = hscroll.layer() {
             crate::style::round(&layer, 16.0);
             layer.setMasksToBounds(true);
         }
-        // The plate's rim: a hairline 1 pt inside the window's native edge, so
-        // the two never fall on one pixel; white at 25% in the dark (the
-        // design), the system separator in the light, both visible.
+        // The plate's rim is an outside stroke of its own layer (a hard shadow
+        // HAIR wider than it): it takes no room in the layout, and where the
+        // plate meets the window's edge the window cuts it off. White at 25% in
+        // the dark (the design), the system separator in the light.
         if let Some(b) = unsafe { hscroll.superview() } {
-            let rim = crate::classes::PassView::new(mtm);
-            rim.setWantsLayer(true);
-            rim.setFrame(NSRect::new(NSPoint::new(1.0, 1.0), NSSize::new(b.bounds().size.width - 2.0, b.bounds().size.height - 2.0)));
-            rim.setAutoresizingMask(
-                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            if let Some(l) = rim.layer() {
-                crate::style::round(&l, 15.0);
-                l.setBorderWidth(HAIR);
+            if let Some(l) = b.layer() {
+                l.setShadowOpacity(1.0);
+                l.setShadowRadius(0.0);
+                l.setShadowOffset(objc2_core_foundation::CGSize::new(0.0, 0.0));
             }
-            let w = objc2::rc::Weak::from_retained(&rim);
+            let w = objc2::rc::Weak::from_retained(&b);
             crate::style::themed(move || {
                 if let Some(l) = w.load().and_then(|v| v.layer()) {
                     let c = if crate::style::dark() {
@@ -945,10 +946,9 @@ impl MainWindow {
                     } else {
                         NSColor::separatorColor()
                     };
-                    l.setBorderColor(Some(&crate::style::cg(&c)));
+                    l.setShadowColor(Some(&crate::style::cg(&c)));
                 }
             });
-            b.addSubview(&rim);
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
@@ -2621,6 +2621,24 @@ impl Ui {
             NSSize::new(size.width, canvas_h),
         ));
         let full = NSRect::new(NSPoint::ZERO, NSSize::new(size.width, board_h));
+        // The plate's outside stroke follows its size.
+        if let Some(l) = unsafe { self.hscroll.superview() }.and_then(|b| b.layer()) {
+            let r = l.bounds();
+            let path = objc2_core_graphics::CGMutablePath::new();
+            unsafe {
+                objc2_core_graphics::CGMutablePath::add_rounded_rect(
+                    Some(&path),
+                    std::ptr::null(),
+                    NSRect::new(
+                        NSPoint::new(r.origin.x - HAIR, r.origin.y - HAIR),
+                        NSSize::new(r.size.width + 2.0 * HAIR, r.size.height + 2.0 * HAIR),
+                    ),
+                    16.0 + HAIR,
+                    16.0 + HAIR,
+                );
+                l.setShadowPath(Some(&path));
+            }
+        }
         // The overlay lies exactly over the board, in the host window's coordinates.
         let host = overlay_host(self.mtm, &self.window);
         let frame = self.window.frame();
