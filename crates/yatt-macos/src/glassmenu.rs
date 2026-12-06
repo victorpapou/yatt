@@ -24,6 +24,9 @@ const MIN_RADIUS: f64 = 8.0;
 const RADIUS: f64 = 18.0;
 /// From the anchor's bottom to the menu's top.
 const GAP: f64 = 6.0;
+/// Room round the glass in its panel, so the glass's shadow is never cut
+/// square by the panel's edge.
+const MARGIN: f64 = 30.0;
 
 define_class!(
     // SAFETY: NSPanel has no subclassing requirements; no Drop impl.
@@ -207,7 +210,7 @@ impl GlassMenu {
         }
         // The menu's own panel: no arrow, the system's glass rounded 18.
         let panel: Retained<KeyPanel> = unsafe {
-            msg_send![KeyPanel::alloc(mtm), initWithContentRect: NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, h)),
+            msg_send![KeyPanel::alloc(mtm), initWithContentRect: NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH + MARGIN * 2.0, h + MARGIN * 2.0)),
                 styleMask: objc2_app_kit::NSWindowStyleMask::Borderless | objc2_app_kit::NSWindowStyleMask::NonactivatingPanel,
                 backing: objc2_app_kit::NSBackingStoreType::Buffered, defer: false]
         };
@@ -221,9 +224,12 @@ impl GlassMenu {
         panel.setHidesOnDeactivate(true);
         let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
         glass.setCornerRadius(RADIUS);
-        glass.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, h)));
+        glass.setFrame(NSRect::new(NSPoint::new(MARGIN, MARGIN), NSSize::new(WIDTH, h)));
         glass.setContentView(Some(&root));
-        panel.setContentView(Some(&glass));
+        let holder = NSView::new(mtm);
+        holder.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH + MARGIN * 2.0, h + MARGIN * 2.0)));
+        holder.addSubview(&glass);
+        panel.setContentView(Some(&holder));
         let this = Rc::new(GlassMenu { panel, monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
         this
@@ -260,7 +266,7 @@ impl GlassMenu {
         let Some(win) = anchor.window() else { return };
         let r = win.convertRectToScreen(anchor.convertRect_toView(anchor.bounds(), None));
         let size = self.panel.frame().size;
-        let origin = NSPoint::new(r.origin.x + r.size.width - size.width, r.origin.y - GAP - size.height);
+        let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
         self.panel.setFrameOrigin(origin);
         self.panel.setAlphaValue(0.0);
         self.panel.makeKeyAndOrderFront(None);
@@ -277,6 +283,11 @@ impl GlassMenu {
             if let Some(m) = weak.upgrade() {
                 let mtm = MainThreadMarker::new().expect("main thread");
                 let mine = e.window(mtm).is_some_and(|w| std::ptr::eq(&*w as *const _ as *const u8, &*m.panel as *const _ as *const u8));
+                // The margin round the glass is not the menu.
+                let p = e.locationInWindow();
+                let size = m.panel.frame().size;
+                let on_glass = p.x >= MARGIN && p.y >= MARGIN && p.x <= size.width - MARGIN && p.y <= size.height - MARGIN;
+                let mine = mine && on_glass;
                 let esc = e.r#type() == objc2_app_kit::NSEventType::KeyDown && e.keyCode() == 53;
                 if esc || (!mine && e.r#type() != objc2_app_kit::NSEventType::KeyDown) {
                     m.close();
