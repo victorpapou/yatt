@@ -548,8 +548,8 @@ impl MainWindow {
             );
             item.setToolTip(Some(&NSString::from_str(tip)));
             item.setImage(dim_symbol(sym, tip).as_deref());
-            item.setMinSize(NSSize::new(40.0, 36.0));
-            item.setMaxSize(NSSize::new(40.0, 36.0));
+            item.setMinSize(NSSize::new(36.0, 36.0));
+            item.setMaxSize(NSSize::new(36.0, 36.0));
             let weak = inspector_ui.clone();
             let target = ActionTarget::new(mtm, move || {
                 if let Some(ui) = weak.borrow().as_ref().and_then(|w| w.upgrade()) {
@@ -578,38 +578,6 @@ impl MainWindow {
         // header's buttons stand from theirs: the toolbar's own bubble sits
         // a point further in (the divider), so this one is a plain item with
         // a glass disc of its own, placed by hand.
-        let inspector_items: Vec<Retained<NSToolbarItem>> = {
-            let mut v = inspector_items;
-            let old = v[0].clone();
-            let item = crate::classes::PlainToolbarItem::item(mtm, &old.itemIdentifier());
-            item.setLabel(&old.label());
-            item.setToolTip(old.toolTip().as_deref());
-            // 40 by 36, the size of the bar's own bubble round «close».
-            let host = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(LOOK_X + 40.0, 36.0)));
-            let disc = NSRect::new(NSPoint::new(LOOK_X, 0.0), NSSize::new(40.0, 36.0));
-            let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
-            glass.setCornerRadius(18.0);
-            glass.setFrame(disc);
-            host.addSubview(&glass);
-            let b = unsafe { NSButton::buttonWithTitle_target_action(ns_string!(""), None, None, mtm) };
-            b.setBordered(false);
-            b.setImage(old.image().as_deref());
-            // The symbol at the size the bar gives its own buttons' symbols.
-            b.setSymbolConfiguration(Some(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithScale(objc2_app_kit::NSImageSymbolScale::Large)));
-            b.setFrame(disc);
-            unsafe {
-                b.setTarget(old.target().as_deref());
-                b.setAction(old.action());
-            }
-            b.setToolTip(old.toolTip().as_deref());
-            // The button inside the glass, as its content: laid beside it,
-            // the glass drew over the symbol.
-            b.setFrame(NSRect::new(NSPoint::ZERO, disc.size));
-            glass.setContentView(Some(&b));
-            item.setView(Some(&host));
-            v[0] = item;
-            v
-        };
         // The grouping dropdown: the avatar as its own glass disc (like the
         // search button's platter), the menu on click. A plain view item —
         // the menu toolbar item padded its disc and sat its button wider than
@@ -3193,25 +3161,32 @@ impl Ui {
         // The inspector keeps its own native glass: the system's soft scroll
         // edge then lies over the notes under the bar, one material with it.
         if std::env::var_os("YATT_UNIFY").is_none() {
-            // Round the board's corners the window's sheet takes the
-            // inspector glass's own make, so the corners and the pane are
-            // one material.
+            // One sheet each: the pane is the inspector's own glass on the
+            // window's base; round the board's corners lies one glass of the
+            // very same make on the same base (the window's own sheet is
+            // hidden, so nowhere are two stacked).
+            if self.under_matched.get() {
+                return;
+            }
             let mut v = unsafe { self.pane_host.superview() };
             while let Some(cur) = v {
-                if let (Some(g), Some(u)) = (
-                    cur.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
-                    self.under.downcast_ref::<objc2_app_kit::NSGlassEffectView>(),
-                ) {
-                    copy_glass_make(g, u);
-                    self.under_matched.set(true);
-                    // One sheet: the inspector's own glass draws nothing (its
-                    // drawing view is hidden; the pane stays in it, so the
-                    // system's soft scroll edge still lies over the notes),
-                    // and the window's sheet of the same make shows through.
-                    for sv in cur.subviews().iter() {
-                        if sv.class().name().to_bytes().windows(15).any(|w| w == b"CoreHostingView") {
-                            sv.setHidden(true);
+                if let Some(g) = cur.downcast_ref::<objc2_app_kit::NSGlassEffectView>() {
+                    let mtm = MainThreadMarker::from(&*self.pane_host);
+                    if let Some(item) = unsafe { self.hscroll.superview() }.and_then(|c| unsafe { c.superview() }) {
+                        let corner = objc2_app_kit::NSGlassEffectView::new(mtm);
+                        copy_glass_make(g, &corner);
+                        corner.setCornerRadius(0.0);
+                        corner.setFrame(item.bounds());
+                        corner.setAutoresizingMask(
+                            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+                        );
+                        item.addSubview_positioned_relativeTo(&corner, objc2_app_kit::NSWindowOrderingMode::Below, None);
+                        self.under.setHidden(true);
+                        if let Some(u) = self.under.downcast_ref::<objc2_app_kit::NSGlassEffectView>() {
+                            copy_glass_make(g, u);
                         }
+                        self.under_matched.set(true);
                     }
                     break;
                 }
