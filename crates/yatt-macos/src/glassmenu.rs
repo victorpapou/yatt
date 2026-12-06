@@ -69,7 +69,9 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let b = self.bounds();
-            let (tl, tr, bl, br) = radii(self).unwrap_or((MIN_RADIUS, MIN_RADIUS, MIN_RADIUS, MIN_RADIUS));
+            // Concentric with the panel: its 18 less the 6 pt inset, on every corner.
+            let r = RADIUS - PAD;
+            let (tl, tr, bl, br) = (r, r, r, r);
             let half = b.size.width.min(b.size.height) / 2.0;
             let (tl, tr, bl, br) = (tl.min(half), tr.min(half), bl.min(half), br.min(half));
             let (x0, y0) = (b.origin.x, b.origin.y);
