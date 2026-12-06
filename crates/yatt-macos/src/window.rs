@@ -4234,7 +4234,7 @@ pub(crate) fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>>
 
 /// A symbol drawn in 60% white, as the design's glass buttons have it.
 /// A symbol in the bar's ink, at the bar's large scale if `large`.
-fn ink_symbol(name: &str, description: &str, large: bool) -> Option<Retained<NSImage>> {
+pub(crate) fn ink_symbol(name: &str, description: &str, large: bool) -> Option<Retained<NSImage>> {
     let colors = objc2_foundation::NSArray::from_retained_slice(&[crate::style::control_ink()]);
     let mut config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
     if large {
