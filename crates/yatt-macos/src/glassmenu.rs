@@ -162,14 +162,14 @@ impl GlassMenu {
             }
             let label = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
             label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-            label.setTextColor(Some(&NSColor::labelColor()));
+            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
             label.setFrame(NSRect::new(NSPoint::new(10.0, 7.0), NSSize::new(frame.size.width - 40.0, 18.0)));
             row.addSubview(&label);
             let check = NSImageView::new(mtm);
             if let Some(img) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(objc2_foundation::ns_string!("checkmark"), None) {
                 check.setImage(Some(&img));
             }
-            check.setContentTintColor(Some(&NSColor::labelColor()));
+            check.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
             check.setFrame(NSRect::new(NSPoint::new(frame.size.width - 28.0, 8.0), NSSize::new(16.0, 16.0)));
             check.setHidden(true);
             row.addSubview(&check);
@@ -272,8 +272,42 @@ impl GlassMenu {
         if let Some(m) = self.monitor.borrow_mut().take() {
             unsafe { objc2_app_kit::NSEvent::removeMonitor(&m) };
         }
-        self.panel.orderOut(None);
-        self.selector.setAlphaValue(0.0);
+        if !self.panel.isVisible() {
+            return;
+        }
+        // Back into the avatar's corner, as a popover goes.
+        use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, CATransaction};
+        let Some(l) = self.holder.layer() else {
+            self.panel.orderOut(None);
+            return;
+        };
+        let panel = self.panel.clone();
+        let selector = self.selector.clone();
+        CATransaction::begin();
+        unsafe {
+            CATransaction::setCompletionBlock(Some(&block2::RcBlock::new(move || {
+                panel.orderOut(None);
+                selector.setAlphaValue(0.0);
+            })))
+        };
+        let ease = CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseIn });
+        let scale = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("transform.scale")));
+        let fade = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("opacity")));
+        unsafe {
+            scale.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+            scale.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.6)));
+            fade.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+            fade.setToValue(Some(&objc2_foundation::NSNumber::new_f64(0.0)));
+        }
+        for a in [&scale, &fade] {
+            a.setDuration(0.16);
+            a.setTimingFunction(Some(&ease));
+            a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
+            a.setRemovedOnCompletion(false);
+        }
+        l.addAnimation_forKey(&scale, Some(objc2_foundation::ns_string!("pop")));
+        l.addAnimation_forKey(&fade, Some(objc2_foundation::ns_string!("fade")));
+        CATransaction::commit();
     }
 
     /// Opens under `anchor`, the menu's right edge on the anchor's right
@@ -289,6 +323,9 @@ impl GlassMenu {
         let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
         self.panel.setFrameOrigin(origin);
         self.panel.setAlphaValue(1.0);
+        if let Some(l) = self.holder.layer() {
+            l.removeAllAnimations();
+        }
         self.panel.makeKeyAndOrderFront(None);
         self.pop_in();
         // A click elsewhere or Esc shuts it.

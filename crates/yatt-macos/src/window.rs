@@ -1020,7 +1020,7 @@ impl MainWindow {
             mtm,
         );
         placeholder.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        placeholder.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.55)));
+        placeholder.setTextColor(Some(&NSColor::tertiaryLabelColor()));
         capsule_content.addSubview_positioned_relativeTo(
             &placeholder,
             objc2_app_kit::NSWindowOrderingMode::Below,
@@ -4271,7 +4271,7 @@ pub(crate) fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>>
 
 /// A symbol drawn in 60% white, as the design's glass buttons have it.
 fn dim_symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
-    let colors = objc2_foundation::NSArray::from_retained_slice(&[NSColor::colorWithWhite_alpha(1.0, 0.6)]);
+    let colors = objc2_foundation::NSArray::from_retained_slice(&[NSColor::secondaryLabelColor()]);
     let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
     symbol(name, description)?.imageWithSymbolConfiguration(&config)
 }
