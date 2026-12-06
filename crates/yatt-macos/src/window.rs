@@ -107,7 +107,7 @@ const HAIR: f64 = 0.67;
 /// stands 8 pt from the board's edge.
 const LOOK_X: f64 = 3.0;
 /// The board's rim: lighter than drawn (asked for).
-const BOARD_RIM_ALPHA: f64 = 0.12;
+const BOARD_RIM_ALPHA: f64 = 0.25;
 /// How far past shut the closing pane is aimed (see `set_inspector`).
 const CLOSE_PAST: f64 = 24.0;
 
@@ -924,8 +924,11 @@ impl MainWindow {
             // The rim is the board's own border, on its own layer (as drawn:
             // a border on the board's container), on the same continuous
             // corner: one thing, never a second shape kept in step with it.
-            // No rim of our own: the window's native edge is the only one.
-            let _ = (HAIR, BOARD_RIM_ALPHA);
+            // The design's rim: an outside stroke of white at 25% on the board's
+            // container. White, not a separator grey: on the light ground it
+            // vanishes into the native edge, in the dark it lights the edge.
+            layer.setBorderWidth(HAIR);
+            layer.setBorderColor(Some(&crate::style::cg(&NSColor::colorWithWhite_alpha(1.0, BOARD_RIM_ALPHA))));
         }
         split_vc.view().layoutSubtreeIfNeeded();
         // The board layers (cards, chips, drops) lie over the columns in the same
