@@ -105,7 +105,7 @@ const SWATCH_D: f64 = 24.0;
 const HAIR: f64 = 0.67;
 /// Where «open in a window»'s disc starts in its toolbar view, so that it
 /// stands 8 pt from the board's edge.
-const LOOK_X: f64 = 3.0;
+const LOOK_X: f64 = 2.0;
 /// The board's rim: lighter than drawn (asked for).
 const BOARD_RIM_ALPHA: f64 = 0.12;
 /// How far past shut the closing pane is aimed (see `set_inspector`).
