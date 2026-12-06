@@ -59,6 +59,22 @@ impl Law for Spring {
     }
 }
 
+/// One spring on the way up, another on the way down: a menu opens on
+/// `up` and shuts on `down`, chosen by where the target lies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Directional {
+    pub up: Spring,
+    pub down: Spring,
+    /// Targets at or above this go `up`.
+    pub split: f64,
+}
+
+impl Law for Directional {
+    fn step(&self, s: &mut State, target: f64, dt: f64) {
+        if target >= self.split { self.up.step(s, target, dt) } else { self.down.step(s, target, dt) }
+    }
+}
+
 /// No motion: the value is at its target at once (Reduce Motion).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Instant;

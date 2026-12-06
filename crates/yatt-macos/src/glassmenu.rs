@@ -120,6 +120,7 @@ pub struct GlassMenu {
     monitor: RefCell<Option<Retained<AnyObject>>>,
     checks: Vec<Retained<NSImageView>>,
     selector: Retained<ConcentricView>,
+    motion: RefCell<Option<crate::animation::value::Animated>>,
     _keep: Vec<Retained<objc2::runtime::AnyObject>>,
 }
 
@@ -232,7 +233,9 @@ impl GlassMenu {
         holder.addSubview(&glass);
         panel.setContentView(Some(&holder));
         let glass_holder: Retained<NSView> = Retained::into_super(glass.clone());
-        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
+        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), monitor: RefCell::new(None), checks, selector: selector.clone(), motion: RefCell::new(None), _keep: keep });
+        this.motion();
+        this.panel.orderOut(None);
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
         this
     }
@@ -253,63 +256,54 @@ impl GlassMenu {
     /// The one state the menu animates to: open or shut. Each change runs
     /// from wherever the menu is now (its presented scale and opacity), on
     /// a spring, so quick clicks turn it round mid-way instead of restarting.
+    fn motion(&self) -> crate::animation::value::Animated {
+        use crate::animation::{clock::{Clock, DisplayClock}, tuning, value::Animated};
+        self.motion.borrow_mut().get_or_insert_with(|| {
+            let v = self.holder.clone();
+            v.setWantsLayer(true);
+            if let Some(l) = v.layer() {
+                // Grow from and shrink into the top right corner (the avatar's).
+                let f = v.frame();
+                l.setAnchorPoint(objc2_core_foundation::CGPoint::new(1.0, 1.0));
+                l.setPosition(objc2_core_foundation::CGPoint::new(f.origin.x + f.size.width, f.origin.y + f.size.height));
+            }
+            let clock: Rc<dyn Clock> = Rc::new(DisplayClock::new(&self.holder));
+            let w = objc2::rc::Weak::from_retained(&v);
+            // One number, 0 shut and 1 open, carries the scale and the fade.
+            Animated::new(clock, tuning::MENU, 0.0, move |p| {
+                let Some(v) = w.load() else { return };
+                let Some(l) = v.layer() else { return };
+                let s = CLOSED_SCALE + (1.0 - CLOSED_SCALE) * p;
+                objc2_quartz_core::CATransaction::begin();
+                objc2_quartz_core::CATransaction::setDisableActions(true);
+                l.setTransform(objc2_quartz_core::CATransform3D::new_scale(s, s, 1.0));
+                l.setOpacity(p.clamp(0.0, 1.0) as f32);
+                objc2_quartz_core::CATransaction::commit();
+            })
+        }).clone()
+    }
+
     fn set_open(&self, open: bool) {
-        use objc2_quartz_core::{CASpringAnimation, CAMediaTiming, CATransaction};
         if self.open.replace(open) == open {
             return;
         }
-        let v = &self.holder;
-        v.setWantsLayer(true);
-        let Some(l) = v.layer() else { return };
-        // Grow from and shrink into the top right corner (the avatar's).
-        let f = v.frame();
-        l.setAnchorPoint(objc2_core_foundation::CGPoint::new(1.0, 1.0));
-        l.setPosition(objc2_core_foundation::CGPoint::new(f.origin.x + f.size.width, f.origin.y + f.size.height));
-        let now = |key: &str, dflt: f64| -> f64 {
-            let shown = if self.panel.isVisible() { unsafe { l.presentationLayer() } } else { None };
-            let Some(p) = shown else { return dflt };
-            let n: Option<Retained<objc2_foundation::NSNumber>> = unsafe { msg_send![&*p, valueForKeyPath: &*NSString::from_str(key)] };
-            n.map_or(dflt, |n| n.doubleValue())
-        };
-        let (s0, o0) = (now("transform.scale", CLOSED_SCALE), now("opacity", 0.0));
-        let (s1, o1) = if open { (1.0, 1.0) } else { (CLOSED_SCALE, 0.0) };
+        let motion = self.motion();
         if open {
             self.panel.setAlphaValue(1.0);
             self.panel.makeKeyAndOrderFront(None);
         }
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        unsafe { objc2_foundation::NSObjectNSKeyValueCoding::setValue_forKeyPath(&**l, Some(&objc2_foundation::NSNumber::new_f64(s1)), &NSString::from_str("transform.scale")) };
-        l.setOpacity(o1 as f32);
-        CATransaction::commit();
-        let panel = self.panel.clone();
-        let selector = self.selector.clone();
-        let still_open = self.open_flag.clone();
-        CATransaction::begin();
-        if !open {
-            unsafe {
-                CATransaction::setCompletionBlock(Some(&block2::RcBlock::new(move || {
-                    // Shut only if no click opened it again meanwhile.
-                    if !still_open.get() {
-                        panel.orderOut(None);
-                        selector.setAlphaValue(0.0);
-                    }
-                })))
-            };
-        }
-        for (key, from, to, damping) in [("transform.scale", s0, s1, if open { (204.0, 22.9) } else { (400.0, 40.0) }), ("opacity", o0, o1, if open { (204.0, 28.6) } else { (400.0, 40.0) })] {
-            let a = CASpringAnimation::animationWithKeyPath(Some(&NSString::from_str(key)));
-            unsafe {
-                a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(from)));
-                a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(to)));
-            }
-            a.setMass(1.0);
-            a.setStiffness(damping.0);
-            a.setDamping(damping.1);
-            a.setDuration(if open { 0.35 } else { 0.30 });
-            l.addAnimation_forKey(&a, Some(&NSString::from_str(key)));
-        }
-        CATransaction::commit();
+        let done: Option<Box<dyn FnOnce()>> = if open {
+            None
+        } else {
+            let (panel, selector, still_open) = (self.panel.clone(), self.selector.clone(), self.open_flag.clone());
+            Some(Box::new(move || {
+                if !still_open.get() {
+                    panel.orderOut(None);
+                    selector.setAlphaValue(0.0);
+                }
+            }))
+        };
+        motion.to(if open { 1.0 } else { 0.0 }, done);
     }
 
     pub fn close(&self) {

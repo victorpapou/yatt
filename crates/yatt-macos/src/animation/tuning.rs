@@ -1,7 +1,7 @@
 //! Layer 2: the presets, by role. Measured from the Radian reference
 //! recording (240 fps); change a number here and every use follows.
 
-use super::law::Spring;
+use super::law::{Directional, Spring};
 
 /// The sidebar (inspector) sliding open and shut: critical, no bounce,
 /// settled in about 0.3 s.
@@ -15,3 +15,10 @@ pub const HEADER_BUTTON: Spring = Spring::new(1.0, 420.0, 35.0);
 pub const FADE: Spring = Spring::new(1.0, 900.0, 60.0);
 /// Settings: pages and the title morph.
 pub const SETTINGS: Spring = Spring::new(1.0, 300.0, 34.6);
+/// A dropdown growing out of its anchor (a touch of give, about 0.25 s) and
+/// shrinking back into it (critical, about 0.2 s).
+pub const MENU: Directional = Directional {
+    up: Spring::new(1.0, 632.0, 40.2),
+    down: Spring::new(1.0, 987.0, 62.8),
+    split: 0.5,
+};
