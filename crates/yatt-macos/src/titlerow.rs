@@ -159,18 +159,43 @@ impl TitleRow {
         tomato.setImage(None);
         tomato.setTitle(ns_string!("🍅"));
         tomato.setFont(Some(&NSFont::systemFontOfSize(15.0)));
-        tomato.setFrame(NSRect::new(NSPoint::new(6.0, 4.0), NSSize::new(28.0, 28.0)));
+        // As drawn: Apple Color Emoji 15 pt in a 20 pt slot 10 pt in.
+        tomato.setFrame(NSRect::new(NSPoint::new(10.0, 4.0), NSSize::new(20.0, 28.0)));
         pill.addSubview(&tomato);
+        // The lengths in the same glass dropdown as the grouping one, opening
+        // under the pill from its leading edge (the pill is at the left).
+        let rows: Vec<(String, Box<dyn Fn()>)> = durations
+            .menu()
+            .itemArray()
+            .iter()
+            .filter(|it| !it.isSeparatorItem() && !it.hasSubmenu())
+            .map(|it| {
+                let title = it.title().to_string();
+                let f: Box<dyn Fn()> = Box::new(move || unsafe {
+                    if let (Some(t), Some(a)) = (it.target(), it.action()) {
+                        let _: () = objc2::msg_send![&*t, performSelector: a, withObject: &*it];
+                    }
+                });
+                (title, f)
+            })
+            .collect();
+        let lengths = crate::glassmenu::GlassMenu::aligned(mtm, rows, true);
         let chevron = {
             let (durations, pill) = (durations.clone(), pill.clone());
             symbol_button(mtm, "chevron.down", "Длительность помидора", retained, move || {
-                durations
-                    .menu()
-                    .popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, 40.0), Some(&pill));
+                let items: Vec<_> = durations.menu().itemArray().iter().filter(|it| !it.isSeparatorItem() && !it.hasSubmenu()).collect();
+                let on = items.iter().position(|it| it.state() == objc2_app_kit::NSControlStateValueOn).unwrap_or(usize::MAX);
+                lengths.set_checked(on);
+                let anchor: &NSView = &pill;
+                lengths.toggle(anchor);
             })
         };
+        // As drawn: SF Pro Semibold 8 pt, white at 30% (plus-lighter), in a
+        // 12 pt slot 36 pt from the pill's leading edge.
+        let cfg = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(8.0, unsafe { objc2_app_kit::NSFontWeightSemibold });
+        chevron.setSymbolConfiguration(Some(&cfg));
         chevron.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.3)));
-        chevron.setFrame(NSRect::new(NSPoint::new(34.0, 4.0), NSSize::new(20.0, 28.0)));
+        chevron.setFrame(NSRect::new(NSPoint::new(36.0, 4.0), NSSize::new(12.0, 28.0)));
         pill.addSubview(&chevron);
         view.addSubview(&pill);
 

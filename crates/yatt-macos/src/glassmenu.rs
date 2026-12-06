@@ -123,14 +123,29 @@ pub struct GlassMenu {
     checks: Vec<Retained<NSImageView>>,
     selector: Retained<ConcentricView>,
     motion: RefCell<Option<crate::animation::value::Animated>>,
+    leading: bool,
     _keep: Vec<Retained<objc2::runtime::AnyObject>>,
 }
 
 impl GlassMenu {
     /// `rows`: each row's title and what choosing it does.
     pub fn new(mtm: MainThreadMarker, rows: Vec<(String, Box<dyn Fn()>)>) -> Rc<Self> {
+        Self::aligned(mtm, rows, false)
+    }
+
+    /// `leading`: its left edge on the trigger's left edge (bottom start),
+    /// for a trigger at the window's leading side; else bottom end.
+    pub fn aligned(mtm: MainThreadMarker, rows: Vec<(String, Box<dyn Fn()>)>, leading: bool) -> Rc<Self> {
         let h = PAD * 2.0 + ROW_H * rows.len() as f64;
-        let root = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, h)));
+        // As wide as its longest title needs (label inset 10, check room 40).
+        let font = NSFont::systemFontOfSize(13.0);
+        let widest = rows.iter().map(|(t, _)| {
+            let l = NSTextField::labelWithString(&NSString::from_str(t), mtm);
+            l.setFont(Some(&font));
+            l.fittingSize().width.ceil()
+        }).fold(0.0, f64::max);
+        let w = WIDTH.max(widest + 50.0 + PAD * 2.0);
+        let root = FlippedView::new(mtm, NSRect::new(NSPoint::ZERO, NSSize::new(w, h)));
         // The selector: one rounded fill, gliding between rows.
         let selector = ConcentricView::new(mtm);
         selector.setWantsLayer(true);
@@ -146,7 +161,7 @@ impl GlassMenu {
         let mut checks = Vec::new();
         let this_cell: Rc<RefCell<Option<std::rc::Weak<GlassMenu>>>> = Rc::new(RefCell::new(None));
         for (i, (title, action)) in rows.into_iter().enumerate() {
-            let frame = NSRect::new(NSPoint::new(PAD, PAD + ROW_H * i as f64), NSSize::new(WIDTH - PAD * 2.0, ROW_H));
+            let frame = NSRect::new(NSPoint::new(PAD, PAD + ROW_H * i as f64), NSSize::new(w - PAD * 2.0, ROW_H));
             let row = HoverView::new(mtm);
             row.setFrame(frame);
             {
@@ -203,7 +218,7 @@ impl GlassMenu {
         }
         // The menu's own panel: no arrow, the system's glass rounded 18.
         let panel: Retained<KeyPanel> = unsafe {
-            msg_send![KeyPanel::alloc(mtm), initWithContentRect: NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH + MARGIN * 2.0, h + MARGIN * 2.0)),
+            msg_send![KeyPanel::alloc(mtm), initWithContentRect: NSRect::new(NSPoint::ZERO, NSSize::new(w + MARGIN * 2.0, h + MARGIN * 2.0)),
                 styleMask: objc2_app_kit::NSWindowStyleMask::Borderless | objc2_app_kit::NSWindowStyleMask::NonactivatingPanel,
                 backing: objc2_app_kit::NSBackingStoreType::Buffered, defer: false]
         };
@@ -228,14 +243,14 @@ impl GlassMenu {
                 let _: () = msg_send![&*glass, set_useReducedShadowRadius: true];
             }
         }
-        glass.setFrame(NSRect::new(NSPoint::new(MARGIN, MARGIN), NSSize::new(WIDTH, h)));
+        glass.setFrame(NSRect::new(NSPoint::new(MARGIN, MARGIN), NSSize::new(w, h)));
         glass.setContentView(Some(&root));
         let holder = NSView::new(mtm);
-        holder.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH + MARGIN * 2.0, h + MARGIN * 2.0)));
+        holder.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(w + MARGIN * 2.0, h + MARGIN * 2.0)));
         holder.addSubview(&glass);
         panel.setContentView(Some(&holder));
         let glass_holder: Retained<NSView> = Retained::into_super(glass.clone());
-        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), pivot: Rc::new(std::cell::Cell::new(NSPoint::new(0.0, 0.0))), monitor: RefCell::new(None), checks, selector: selector.clone(), motion: RefCell::new(None), _keep: keep });
+        let this = Rc::new(GlassMenu { panel, holder: glass_holder, open: std::cell::Cell::new(false), open_flag: Rc::new(std::cell::Cell::new(false)), anchor_rect: RefCell::new(NSRect::ZERO), pivot: Rc::new(std::cell::Cell::new(NSPoint::new(0.0, 0.0))), monitor: RefCell::new(None), checks, selector: selector.clone(), motion: RefCell::new(None), leading, _keep: keep });
         this.motion();
         this.panel.orderOut(None);
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
@@ -249,7 +264,7 @@ impl GlassMenu {
         }
         // Dev aid: the selector shown on a row without the pointer.
         if let Some(row) = std::env::var("YATT_SELTEST").ok().and_then(|v| v.parse::<usize>().ok()) {
-            self.selector.setFrame(NSRect::new(NSPoint::new(PAD, PAD + ROW_H * row as f64), NSSize::new(WIDTH - PAD * 2.0, ROW_H)));
+            self.selector.setFrame(NSRect::new(NSPoint::new(PAD, PAD + ROW_H * row as f64), NSSize::new(self.holder.bounds().size.width - PAD * 2.0, ROW_H)));
             self.selector.setAlphaValue(1.0);
             self.selector.setNeedsDisplay(true);
         }
@@ -331,7 +346,8 @@ impl GlassMenu {
         // Placed only when it is not on screen (mid-way out it stays put).
         if !self.panel.isVisible() {
             let size = self.panel.frame().size;
-            let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
+            let x = if self.leading { r.origin.x - MARGIN } else { r.origin.x + r.size.width - size.width + MARGIN };
+            let origin = NSPoint::new(x, r.origin.y - GAP - size.height + MARGIN);
             self.panel.setFrameOrigin(origin);
         }
         let c = NSPoint::new(r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0);
@@ -343,7 +359,7 @@ impl GlassMenu {
         let top = if self.holder.isFlipped() { 0.0 } else { b.height };
         let _ = p;
         // Its right edge is the trigger's right edge (bottom end): it zooms to that edge.
-        self.pivot.set(NSPoint::new(b.width, top));
+        self.pivot.set(NSPoint::new(if self.leading { 0.0 } else { b.width }, top));
         self.open_flag.set(true);
         self.set_open(true);
         // A click elsewhere or Esc shuts it.
