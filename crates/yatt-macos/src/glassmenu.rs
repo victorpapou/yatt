@@ -64,32 +64,7 @@ define_class!(
             concentric_config()
         }
 
-        #[unsafe(method(viewDidChangeEffectiveCornerRadii))]
-        fn did_change_radii(&self) {
-            self.setNeedsDisplay(true);
-        }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let b = self.bounds();
-            // Concentric with the panel: its 18 less the 6 pt inset, on every corner.
-            let r = RADIUS - PAD;
-            let (tl, tr, bl, br) = (r, r, r, r);
-            let half = b.size.width.min(b.size.height) / 2.0;
-            let (tl, tr, bl, br) = (tl.min(half), tr.min(half), bl.min(half), br.min(half));
-            let (x0, y0) = (b.origin.x, b.origin.y);
-            let (x1, y1) = (x0 + b.size.width, y0 + b.size.height);
-            // Flipped: y0 is the top.
-            let p = NSBezierPath::bezierPath();
-            p.moveToPoint(NSPoint::new(x0 + tl, y0));
-            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x1, y0), NSPoint::new(x1, y0 + tr), tr);
-            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x1, y1), NSPoint::new(x1 - br, y1), br);
-            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x0, y1), NSPoint::new(x0, y1 - bl), bl);
-            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(x0, y0), NSPoint::new(x0 + tl, y0), tl);
-            p.closePath();
-            NSColor::colorWithWhite_alpha(1.0, 0.12).setFill();
-            p.fill();
-        }
     }
 );
 
@@ -133,6 +108,7 @@ const WIDTH: f64 = 200.0;
 
 pub struct GlassMenu {
     panel: Retained<KeyPanel>,
+    holder: Retained<NSView>,
     monitor: RefCell<Option<Retained<AnyObject>>>,
     checks: Vec<Retained<NSImageView>>,
     selector: Retained<ConcentricView>,
@@ -147,6 +123,12 @@ impl GlassMenu {
         // The selector: one rounded fill, gliding between rows.
         let selector = ConcentricView::new(mtm);
         selector.setWantsLayer(true);
+        // Continuous corners, concentric with the panel: its 18 less the
+        // 6 pt inset.
+        if let Some(l) = selector.layer() {
+            l.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.12).CGColor()));
+            crate::style::round(&l, RADIUS - PAD);
+        }
         selector.setAlphaValue(0.0);
         root.addSubview(&selector);
         let mut keep: Vec<Retained<objc2::runtime::AnyObject>> = Vec::new();
@@ -224,13 +206,20 @@ impl GlassMenu {
         panel.setHidesOnDeactivate(true);
         let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
         glass.setCornerRadius(RADIUS);
+        unsafe {
+            let ok: bool = msg_send![&*glass, respondsToSelector: objc2::sel!(set_useReducedShadowRadius:)];
+            if ok {
+                let _: () = msg_send![&*glass, set_useReducedShadowRadius: true];
+            }
+        }
         glass.setFrame(NSRect::new(NSPoint::new(MARGIN, MARGIN), NSSize::new(WIDTH, h)));
         glass.setContentView(Some(&root));
         let holder = NSView::new(mtm);
         holder.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH + MARGIN * 2.0, h + MARGIN * 2.0)));
         holder.addSubview(&glass);
         panel.setContentView(Some(&holder));
-        let this = Rc::new(GlassMenu { panel, monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
+        let glass_holder: Retained<NSView> = Retained::into_super(glass.clone());
+        let this = Rc::new(GlassMenu { panel, holder: glass_holder, monitor: RefCell::new(None), checks, selector: selector.clone(), _keep: keep });
         *this_cell.borrow_mut() = Some(Rc::downgrade(&this));
         this
     }
@@ -246,6 +235,37 @@ impl GlassMenu {
             self.selector.setAlphaValue(1.0);
             self.selector.setNeedsDisplay(true);
         }
+    }
+
+    /// As a popover comes: it grows out of its anchor's corner (the top
+    /// right) on a spring and fades in.
+    fn pop_in(&self) {
+        use objc2_quartz_core::{CABasicAnimation, CASpringAnimation, CAMediaTimingFunction, CAMediaTiming};
+        let v = &self.holder;
+        v.setWantsLayer(true);
+        let Some(l) = v.layer() else { return };
+        let f = v.frame();
+        // Grow from the top right corner (the view is not flipped: top is max y).
+        l.setAnchorPoint(objc2_core_foundation::CGPoint::new(1.0, 1.0));
+        l.setPosition(objc2_core_foundation::CGPoint::new(f.origin.x + f.size.width, f.origin.y + f.size.height));
+        let spring = CASpringAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("transform.scale")));
+        unsafe {
+            spring.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(0.6)));
+            spring.setToValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+        }
+        spring.setMass(1.0);
+        spring.setStiffness(420.0);
+        spring.setDamping(30.0);
+        spring.setDuration(spring.settlingDuration());
+        l.addAnimation_forKey(&spring, Some(objc2_foundation::ns_string!("pop")));
+        let fade = CABasicAnimation::animationWithKeyPath(Some(objc2_foundation::ns_string!("opacity")));
+        unsafe {
+            fade.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(0.0)));
+            fade.setToValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+        }
+        fade.setDuration(0.12);
+        fade.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
+        l.addAnimation_forKey(&fade, Some(objc2_foundation::ns_string!("fade")));
     }
 
     pub fn close(&self) {
@@ -268,14 +288,9 @@ impl GlassMenu {
         let size = self.panel.frame().size;
         let origin = NSPoint::new(r.origin.x + r.size.width - size.width + MARGIN, r.origin.y - GAP - size.height + MARGIN);
         self.panel.setFrameOrigin(origin);
-        self.panel.setAlphaValue(0.0);
+        self.panel.setAlphaValue(1.0);
         self.panel.makeKeyAndOrderFront(None);
-        let panel = self.panel.clone();
-        NSAnimationContext::runAnimationGroup(&block2::RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
-            unsafe { ctx.as_ref() }.setDuration(0.15);
-            let anim: Retained<objc2_app_kit::NSWindow> = unsafe { Retained::cast_unchecked(objc2_app_kit::NSAnimatablePropertyContainer::animator(&**panel)) };
-            anim.setAlphaValue(1.0);
-        }));
+        self.pop_in();
         // A click elsewhere or Esc shuts it.
         let weak = Rc::downgrade(self);
         let block = block2::RcBlock::new(move |event: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
