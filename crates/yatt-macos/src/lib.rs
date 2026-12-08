@@ -305,11 +305,14 @@ define_class!(
             true
         }
 
-        // The overlay is hit-test transparent: the glass never takes a click,
-        // GPUI's own content view keeps receiving the pointer.
+        // The overlay is a pass-through container: it forwards the hit to its
+        // subviews (the glass capsules) and never takes a click itself, so
+        // presses on a button's glass surface reach it and clicks elsewhere in
+        // the content keep reaching GPUI.
         #[unsafe(method_id(hitTest:))]
-        fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
-            None
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            hit.filter(|v| !std::ptr::eq::<NSView>(&**v, &**self))
         }
     }
 );
