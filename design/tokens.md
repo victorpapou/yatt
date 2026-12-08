@@ -20,8 +20,9 @@ than four minimum columns, the columns area scrolls horizontally instead of
 shrinking further. The default window is therefore **1440 × 879** — the Sketch
 frame — after the user asked to make the default smaller than the earlier
 1600 × 879 proposal; growing the window stretches the columns equally. The
-placeholder row is the **first** row of a column, as positioned in the sketch.
-Round buttons use a native AppKit material (no solid approximation). SF Symbols
+placeholder row is the **first** row of a column, as positioned in the sketch,
+and **only in the first column** (user decision of 2026-12-08, overriding the
+sketch). Round buttons use a native AppKit material (no solid approximation). SF Symbols
 render from the system font, and the window chrome is native.
 
 ---
