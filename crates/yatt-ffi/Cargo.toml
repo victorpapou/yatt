@@ -1,0 +1,14 @@
+[package]
+name = "yatt-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "UniFFI boundary between the Swift facade and yatt-core"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+yatt-core = { path = "../yatt-core" }
+uniffi = "0.33"

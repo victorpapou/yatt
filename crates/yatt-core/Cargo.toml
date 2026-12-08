@@ -1,0 +1,13 @@
+[package]
+name = "yatt-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Yatt core: column documents, commands, storage. No UI."
+publish = false
+
+[dependencies]
+gpui-kit-block-editor = { path = "../../vendor/gpui-kit-block-editor" }
+anyhow = "1"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

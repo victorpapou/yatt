@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/yatt-app", "crates/yatt-macos"]
+members = ["crates/yatt-app", "crates/yatt-core", "crates/yatt-ffi", "crates/yatt-macos"]
 
 [workspace.package]
 edition = "2024"
