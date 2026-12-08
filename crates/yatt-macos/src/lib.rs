@@ -171,12 +171,12 @@ fn add_capsule(mtm: MainThreadMarker, overlay: &FlippedView, spec: &GlassSpec) {
         NSPoint::new(spec.left, spec.top),
         NSSize::new(spec.width, spec.height),
     ));
-    glass.setAutoresizingMask(match spec.anchor {
-        Anchor::Left => {
-            NSAutoresizingMaskOptions::ViewMaxXMargin | NSAutoresizingMaskOptions::ViewMinYMargin
-        }
-        Anchor::Right => NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
-    });
+    glass.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewMinXMargin
+            | NSAutoresizingMaskOptions::ViewMaxXMargin
+            | NSAutoresizingMaskOptions::ViewMinYMargin
+            | NSAutoresizingMaskOptions::ViewMaxYMargin,
+    );
     overlay.addSubview(&glass);
 }
 
