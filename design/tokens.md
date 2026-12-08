@@ -17,12 +17,12 @@ is drawn with native window chrome; only the content below is custom-drawn.
 has four columns — «Бэклог», «В работе», «На ревью», «Готово» — and the columns
 are equal-width, flexible, with a 300 pt minimum. When the window is narrower
 than four minimum columns, the columns area scrolls horizontally instead of
-shrinking further. The default window is therefore 1600 × 879 so that four
-300 pt columns plus the 400 pt detail pane fit exactly; growing the window
-stretches the columns equally. The placeholder row is the **first** row of a
-column, as positioned in the sketch. Round buttons use a native AppKit material
-(no solid approximation). SF Symbols render from the system font, and the window
-chrome is native.
+shrinking further. The default window is therefore **1440 × 879** — the Sketch
+frame — after the user asked to make the default smaller than the earlier
+1600 × 879 proposal; growing the window stretches the columns equally. The
+placeholder row is the **first** row of a column, as positioned in the sketch.
+Round buttons use a native AppKit material (no solid approximation). SF Symbols
+render from the system font, and the window chrome is native.
 
 ---
 
@@ -39,7 +39,7 @@ All colors are RGBA. `#rrggbbaa` = the value in Sketch.
 | `divider` | `#ffffff0d` (5 % white), 0.67 px | column dividers, line under column headers |
 | `divider_strong` | `#ffffff1a` (10 % white), 1 px | line right of «Подзадачи» |
 | `text_primary` | `#fffffff5` (96 % white) | task text, subtask text, checkbox check |
-| `text_title` | `#ededed` | «Мои задачи», detail-pane task title |
+| `text_title` | `#ffffff` | «Мои задачи», detail-pane task title |
 | `text_secondary` | `#ffffff40` (25 % white) | column titles, «Подзадачи» label, column icons |
 | `text_placeholder` | `#4d4d4d` | «Type new task…» |
 | `handle` | `#4d4d4d` | drag handle dots |
@@ -78,9 +78,9 @@ Family: **SF Pro** (system font, `/Library/Fonts/SF-Pro.ttf`).
 | Token | Size / line height | Weight | Color | Used for |
 |---|---|---|---|---|
 | `app_title` | 34 / 41 | Bold | `text_title` | «Мои задачи» |
-| `task` | 15 / 20 | Regular | `text_primary` | task text in columns |
-| `column_title` | 15 / 20 | Regular | `text_secondary` | «Бэклог», «В работе», «На ревью», «Готово» |
-| `placeholder` | 15 / 20 | Regular | `text_placeholder` | «Type new task…» |
+| `task` | 14 / 20 | Regular | `text_primary` | task text in columns |
+| `column_title` | 14 / 20 | Regular | `text_secondary` | «Бэклог», «В работе», «На ревью», «Готово» |
+| `placeholder` | 14 / 20 | Regular | `text_placeholder` | «Type new task…» |
 | `detail_title` | 22 / 28 | Regular | `text_title` | selected-task title |
 | `detail_section` | 15 / 22 | Regular | `text_secondary` | «Подзадачи» |
 | `detail_task` | 15 / 22 | Regular | `text_primary` | subtask rows |
@@ -90,6 +90,12 @@ Letter spacing: **0** (Sketch `kerning = null`).
 SF Symbol glyphs are part of the same system font. They are rendered as text at
 the exact sizes below, not as bundled SVG outlines (SF Symbols must not be
 redistributed). See `design/icons/README.md`.
+
+**Correction (2026-12-08, after pixel comparison with `design/screens/board@2x.png`):**
+the 2× export measures body text at ~14 pt (glyph height/cap + advance widths),
+not 15 pt as initially transcribed from the Sketch dumps. The app renders task,
+column-title and placeholder text at **14 / 20** to reproduce the mock; the
+app-title (34 / 41, bold) and the glass-button glyphs (13) are unchanged.
 
 | Glyph | Code point | Size | Color / opacity | Used for |
 |---|---|---|---|---|
@@ -109,9 +115,11 @@ redistributed). See `design/icons/README.md`.
 
 ## 3. Window and top bars
 
-The default window is **1600 × 879 pt**: four 300 pt columns and the 400 pt
-detail pane. The sketch frame is 1440 × 879, i.e. the earlier three-column
-version; every vertical metric below is unchanged.
+The default window is **1440 × 879 pt** — the Sketch frame itself, after the
+user asked to make the default smaller than the earlier 1600 × 879 proposal, so
+the window fits the 1512 pt laptop screen. Four 300 pt columns and the 400 pt
+detail pane do not fit at that width; the columns area scrolls horizontally
+below the four-column width. Every vertical metric below is unchanged.
 
 | Element | Geometry |
 |---|---|
@@ -119,9 +127,9 @@ version; every vertical metric below is unchanged.
 | titlebar height | 52 |
 | main area width | 1200 (window width − 400) |
 | detail pane width | 400 |
-| traffic lights | native, centered at y = 26; design positions x = 25, 48, 71; diameter 14 |
-| search button | 36 × 36, x = main_width − 88 = 1112, y = 8, capsule (r = 18) |
-| avatar | 36 × 36, x = main_width − 44 = 1156, y = 8, circle, opacity 0.9 |
+| traffic lights | native, centered at y = 26; design positions x = 18, 41, 64 (button frames, diameter 14) |
+| search button | 36 × 36, x = main_width − 88 = 952, y = 8, capsule (r = 18) |
+| avatar | 36 × 36, x = main_width − 44 = 996, y = 8, circle, opacity 0.9 |
 | app header | y = 52, height 44 |
 | «Мои задачи» | x = 24, y = 52, 197 × 44 |
 | play button | 36 × 36, x = 237, y = 58, capsule |
@@ -150,15 +158,15 @@ gap 6.
 | column x at default | 0, 300, 600, 900 |
 | columns overflow | below 1200 total, columns stay 300 and the columns area scrolls horizontally |
 | column header | height 52; padding 16 vertical, 24 horizontal |
-| header icon | 16 × 16 box at x = 24, y = 18; glyph centered, 15 pt |
-| header title | x = 48, y = 16; 15 / 20, `text_secondary` |
+| header icon | 16 × 16 box at x = 24, y = 18; glyph centered, 14 pt |
+| header title | x = 48, y = 16; 14 / 20, `text_secondary` |
 | header divider | 1 px `divider` at y = 147/148, full 1200 width |
 | column divider | 0.67 px `divider` at x = 299, 599, 899, 1199, from y = 148 down |
 | scroll viewport | y = 148, height 731; left padding 12 |
 | list | x = 12, width = column − 24; padding 12 vertical, 4 horizontal; gap 4 between rows |
 | task row | x = 4, width = column − 32; padding 6 vertical, 8 horizontal |
 | checkbox | 16 × 16, x = 24 from column edge, radius 4 |
-| task text | x = 48 from column edge, width = column − 76, 15 / 20 |
+| task text | x = 48 from column edge, width = column − 76, 14 / 20 |
 | row heights | 32 (1 line), 52 (2 lines), 72 (3 lines) |
 | nesting indent | 24 per level; checkbox at 24 + 24·depth, text at 48 + 24·depth |
 | tree connector | 1 px `tree_line`, 4 px rounded corner; vertical line x = 20 for the first child level, elbow turns right at the child row; 24 px indent step |
@@ -228,7 +236,7 @@ other than the «Подзадачи» line.
 | titlebar | 52 |
 | app header | 44 |
 | column header | 52 |
-| column width | equal share, min 300; 300 at default 1600 window |
+| column width | equal share, min 300; 300 at default 1440 window |
 | detail pane width | 400 |
 | content left padding (detail) | 24 |
 | content top padding (detail) | 12 |

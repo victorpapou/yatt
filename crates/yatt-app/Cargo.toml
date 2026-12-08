@@ -1,0 +1,20 @@
+[package]
+name = "yatt-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Yatt — local-first task board for macOS"
+publish = false
+
+[[bin]]
+name = "yatt"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.10.0"
+gpui-kit-block-editor = { path = "../../vendor/gpui-kit-block-editor" }
+yatt-macos = { path = "../yatt-macos" }
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+gpui-kit = { version = "0.10.0", features = ["test-support"] }
