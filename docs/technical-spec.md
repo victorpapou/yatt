@@ -132,6 +132,20 @@ User decisions after the phase-0 report:
   `ColumnId` from FFI; Swift keeps no own column/task model — only snapshot
   caches from `Core`.
 
+## Отклонения от tokens.md (по board@2x.png)
+
+Правило: `design/` (включая `design/tokens.md`) не редактируется. Если `tokens.md` расходится с PNG-экспортом из `design/screens/`, главным считается PNG, а расхождение фиксируется здесь:
+
+- `text_title`: `#ededed` → `#ffffff` — измерено по `design/screens/board@2x.png` (чистый белый в заголовке «Мои задачи» и заголовке правой панели).
+- `task`, `column_title`, `placeholder` (и размер иконок в шапках колонок): `15 / 20` (`15 pt`) → `14 / 20` (`14 pt`) — измерено по высоте глифов и точкам переноса строк на `design/screens/board@2x.png`.
+- `traffic lights` (x-координаты): `25, 48, 71` → `18, 41, 64` (фреймы диаметром 14 pt, центрированные на `y = 26`) — измерено по `design/screens/board@2x.png`.
+
+### Решения владельца (перекрывают `tokens.md` и макет)
+
+- **Размер окна:** по умолчанию `1280 × 800`, минимальный `800 × 600` (в `tokens.md` было `1600 × 879` / фрейм Sketch `1440 × 879`). При ширине основной области меньше суммы минимумов колонок (`4 × 300 = 1200 pt`) область колонок скроллится горизонтально.
+- **Плейсхолдер:** «Type new task…» показывается первой строкой только в колонке «Бэклог» (в макете и исходном `tokens.md` — в каждой колонке).
+- **Emoji:** разрешены, только если они есть в макете (поправка к прежнему полному запрету); в кнопке pomodoro используется `🍅` как на `design/screens/board@2x.png`.
+
 ## How to record
 
 - Any user decision → add a dated section here, in the user's own words as far as
