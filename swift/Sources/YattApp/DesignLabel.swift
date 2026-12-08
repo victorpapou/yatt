@@ -37,8 +37,8 @@ func designLabel(
 }
 
 /// Design glyphs are private-use code points rendered as text with the
-/// system font, exactly as `design/tokens.md` §2 specifies. No emoji, no
-/// bundled art; SF Symbols only where the mock uses that symbol.
+/// system font, exactly as `design/tokens.md` §2 specifies. Emoji are allowed
+/// only when present in the Sketch mock (pomodoro `🍅`).
 enum Glyph {
     static let tray = "\u{100223}"
     static let hammer = "\u{100644}"
@@ -49,8 +49,6 @@ enum Glyph {
     static let checkmark = "\u{100185}"
     static let xmark = "\u{100184}"
     static let paneToggle = "\u{102817}"
-    // DESIGN-TODO: макет использует emoji 🍅, но emoji запрещены — слот
-    // помидора в pomodoro-капсуле остаётся пустым до решения по иконке.
 }
 
 /// A design glyph as a text label: system font, exact size, exact color.

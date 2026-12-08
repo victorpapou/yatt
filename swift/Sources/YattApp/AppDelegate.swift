@@ -1,5 +1,6 @@
 import AppKit
 import YattFFIBindings
+import YattUI
 
 /// App delegate: opens the Rust core and hosts the phase-1 board window.
 /// The board itself is still static; `Core` is opened so the data directory
@@ -24,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         core = try! Core.open(dataDir: dataDir, listener: listener)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            contentRect: NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.windowHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -32,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Yatt"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.minSize = NSSize(width: 800, height: 600)
+        window.minSize = NSSize(width: Layout.windowMinWidth, height: Layout.windowMinHeight)
         window.center()
         window.contentView = BoardView()
         window.makeKeyAndOrderFront(nil)

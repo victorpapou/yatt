@@ -75,8 +75,8 @@ public enum Palette {
 
 /// Geometry from `design/tokens.md` §3–§6.
 public enum Layout {
-    public static let windowWidth: CGFloat = 1440
-    public static let windowHeight: CGFloat = 879
+    public static let windowWidth: CGFloat = 1280
+    public static let windowHeight: CGFloat = 800
     /// DESIGN-TODO: the sketch does not specify a minimum window size.
     public static let windowMinWidth: CGFloat = 800
     public static let windowMinHeight: CGFloat = 600
@@ -196,7 +196,7 @@ public enum SymbolName {
     public static let chevronDown = "chevron.down"
     public static let xmark = "xmark"
     public static let sidebar = "sidebar.left"
-    /// The pomodoro glyph is the Apple Color Emoji, not an SF Symbol.
+    /// The pomodoro glyph in the Sketch mock is the Apple Color Emoji.
     public static let tomato = "🍅"
 }
 

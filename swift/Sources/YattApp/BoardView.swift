@@ -16,12 +16,17 @@ final class BoardView: NSView {
         color: Palette.textTitle
     )
     private var headerButtons: [GlassButton] = []
+    private var searchButton: GlassButton!
+    private var avatarView: NSImageView!
     private var observers: [NSObjectProtocol] = []
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Palette.contentBG.nsColor.cgColor
+
+        appTitle.maximumNumberOfLines = 1
+        appTitle.lineBreakMode = .byClipping
 
         // App header (y = 52…96): title + play + pomodoro capsules.
         let play = GlassButton(
@@ -35,15 +40,20 @@ final class BoardView: NSView {
                 ),
             ]
         )
-        // DESIGN-TODO: макет использует emoji 🍅 — запрещено, слот пустой.
         let pomodoro = GlassButton(
             frame: .zero,
             glyphs: [
                 .init(
+                    content: .text(SymbolName.tomato),
+                    size: Typography.pomodoroSize,
+                    color: Palette.textPrimary,
+                    frame: CGRect(x: 10, y: 5.5, width: 20, height: 25)
+                ),
+                .init(
                     content: .text(Glyph.chevronDown),
                     size: Typography.chevronSize,
                     color: Palette.glyphPrimary30,
-                    frame: CGRect(x: 32, y: 9, width: 12, height: 10)
+                    frame: CGRect(x: 36, y: 13, width: 12, height: 10)
                 ),
             ]
         )
@@ -64,15 +74,17 @@ final class BoardView: NSView {
                 ),
             ]
         )
-        let avatar = NSView()
+        let avatar = NSImageView(frame: .zero)
+        avatar.image = Self.loadAvatarImage()
+        avatar.imageScaling = .scaleProportionallyUpOrDown
         avatar.wantsLayer = true
         avatar.layer?.cornerRadius = Layout.titlebarItemSize / 2
-        avatar.layer?.backgroundColor = NSColor(srgbRed: 0.3, green: 0.3, blue: 0.35, alpha: 0.9).cgColor
-        avatarFrames = [(search, avatar)]
-        for item in avatarFrames {
-            addSubview(item.0)
-            addSubview(item.1)
-        }
+        avatar.layer?.masksToBounds = true
+        avatar.alphaValue = 0.9
+        self.searchButton = search
+        self.avatarView = avatar
+        addSubview(search)
+        addSubview(avatar)
 
         // Columns area: one horizontal scroll for all four columns.
         columnsScroll.hasVerticalScroller = false
@@ -91,7 +103,18 @@ final class BoardView: NSView {
 
     override var isFlipped: Bool { true }
 
-    private var avatarFrames: [(GlassButton, NSView)] = []
+    private static func loadAvatarImage() -> NSImage? {
+        if let url = Bundle.main.url(forResource: "avatar@2x", withExtension: "png") {
+            return NSImage(contentsOf: url)
+        }
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // YattApp
+            .deletingLastPathComponent() // Sources
+            .deletingLastPathComponent() // swift
+            .deletingLastPathComponent() // repo root
+        let url = repoRoot.appendingPathComponent("design/images/avatar@2x.png")
+        return NSImage(contentsOf: url)
+    }
 
     override func layout() {
         super.layout()
@@ -101,10 +124,12 @@ final class BoardView: NSView {
         let columnsHeight = size.height - columnsTop
 
         // Header.
+        let maxTitleWidth = Layout.headerPlayLeft - Layout.titleLeft - 8
+        let titleWidth = min(maxTitleWidth, max(Layout.titleWidth, ceil(appTitle.fittingSize.width)))
         appTitle.frame = CGRect(
             x: Layout.titleLeft,
             y: Layout.titlebarHeight,
-            width: Layout.titleWidth,
+            width: titleWidth,
             height: Layout.headerHeight
         )
         if headerButtons.count == 2 {
@@ -123,14 +148,18 @@ final class BoardView: NSView {
         }
 
         // Titlebar-right items, right-aligned inside the main area.
-        for (index, item) in avatarFrames.enumerated() {
-            let x = mainWidth - (index == 0 ? 88 : 44)
-            if index == 0 {
-                item.0.frame = CGRect(x: x, y: Layout.titlebarItemTop, width: Layout.titlebarItemSize, height: Layout.titlebarItemSize)
-            } else {
-                item.1.frame = CGRect(x: x, y: Layout.titlebarItemTop, width: Layout.titlebarItemSize, height: Layout.titlebarItemSize)
-            }
-        }
+        searchButton.frame = CGRect(
+            x: mainWidth - 88,
+            y: Layout.titlebarItemTop,
+            width: Layout.titlebarItemSize,
+            height: Layout.titlebarItemSize
+        )
+        avatarView.frame = CGRect(
+            x: mainWidth - 44,
+            y: Layout.titlebarItemTop,
+            width: Layout.titlebarItemSize,
+            height: Layout.titlebarItemSize
+        )
 
         // Columns scroll.
         columnsScroll.frame = CGRect(x: 0, y: columnsTop, width: mainWidth, height: columnsHeight)

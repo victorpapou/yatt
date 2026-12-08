@@ -1,5 +1,6 @@
 import AppKit
 import YattFFIBindings
+import YattUI
 
 // `--snapshot [path.png]` renders the board offscreen and exits (default:
 // `snapshots/board.png`). Used for design comparison when screen-recording
@@ -23,13 +24,15 @@ if CommandLine.arguments.contains("--snapshot") {
         withIntermediateDirectories: true
     )
     let view = BoardView()
-    view.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+    view.frame = NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.windowHeight)
     let window = NSWindow(
         contentRect: view.frame,
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
         backing: .buffered,
         defer: false
     )
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
     window.contentView = view
     window.orderBack(nil)
     view.layoutSubtreeIfNeeded()

@@ -47,12 +47,14 @@ final class TaskRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isFlipped: Bool { true }
+
     override func layout() {
         super.layout()
         guard let field = subviews.last as? NSTextField else { return }
-        field.frame.size.width = max(
-            0,
-            bounds.width - field.frame.origin.x - Layout.rowPadX
+        field.frame.size = NSSize(
+            width: max(0, bounds.width - field.frame.origin.x - Layout.rowPadX),
+            height: max(Typography.taskLineHeight, bounds.height - Layout.rowPadY * 2)
         )
     }
 }
@@ -68,12 +70,12 @@ final class CheckboxView: NSView {
 
         if state == .checked {
             let glyph = glyphLabel(Glyph.checkmark, size: Typography.checkmarkSize, color: Palette.textPrimary)
-            // 12 pt glyph centered in the 14 pt inner box at (1,1).
+            let fit = glyph.fittingSize
             glyph.frame = CGRect(
-                x: (Layout.checkboxSize - Typography.checkmarkSize) / 2,
-                y: (Layout.checkboxSize - Typography.checkmarkSize) / 2,
-                width: Typography.checkmarkSize,
-                height: Typography.checkmarkSize
+                x: (Layout.checkboxSize - fit.width) / 2,
+                y: (Layout.checkboxSize - fit.height) / 2,
+                width: fit.width,
+                height: fit.height
             )
             addSubview(glyph)
         }

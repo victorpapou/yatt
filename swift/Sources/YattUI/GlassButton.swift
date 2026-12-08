@@ -107,12 +107,26 @@ public final class GlassButton: NSView {
         guard let content else { return }
         let height = content.bounds.height
         for (glyph, view) in rendered {
-            view.frame = CGRect(
-                x: glyph.frame.origin.x,
-                y: height - glyph.frame.origin.y - glyph.frame.height,
-                width: glyph.frame.width,
-                height: glyph.frame.height
-            )
+            let centerY = height - glyph.frame.midY
+            let centerX = glyph.frame.midX
+            if let field = view as? NSTextField {
+                let fit = field.fittingSize
+                let w = max(glyph.frame.width, fit.width)
+                let h = max(glyph.frame.height, fit.height)
+                view.frame = CGRect(
+                    x: centerX - w / 2,
+                    y: centerY - h / 2,
+                    width: w,
+                    height: h
+                )
+            } else {
+                view.frame = CGRect(
+                    x: glyph.frame.origin.x,
+                    y: height - glyph.frame.origin.y - glyph.frame.height,
+                    width: glyph.frame.width,
+                    height: glyph.frame.height
+                )
+            }
         }
     }
 

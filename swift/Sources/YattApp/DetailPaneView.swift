@@ -64,10 +64,8 @@ final class DetailPaneView: NSView {
         addSubview(section)
         paneSection = section
 
-        // «Подзадачи» divider: 1 px divider_strong, pane-local x = 24 + 87.
-        let strong = NSView()
-        strong.wantsLayer = true
-        strong.layer?.backgroundColor = Palette.dividerStrong.nsColor.cgColor
+        // «Подзадачи» divider: 1 px dashed divider_strong, pane-local x = 24 + 87.
+        let strong = DashedDividerView(color: Palette.dividerStrong)
         addSubview(strong)
         paneDivider = strong
 
@@ -93,7 +91,7 @@ final class DetailPaneView: NSView {
     private var paneButtons: [GlassButton] = []
     private var paneTitle: NSTextField?
     private var paneSection: NSTextField?
-    private var paneDivider: NSView?
+    private var paneDivider: DashedDividerView?
 
     override func layout() {
         super.layout()
@@ -153,4 +151,30 @@ private final class PaneSubtaskRow: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+}
+
+/// 1 px horizontal dashed divider for the detail pane «Подзадачи» header.
+private final class DashedDividerView: NSView {
+    private let color: RGBA
+
+    init(color: RGBA) {
+        self.color = color
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let path = NSBezierPath()
+        let y = bounds.midY
+        path.move(to: NSPoint(x: 0, y: y))
+        path.line(to: NSPoint(x: bounds.width, y: y))
+        path.lineWidth = bounds.height
+        path.setLineDash([4, 4], count: 2, phase: 0)
+        color.nsColor.setStroke()
+        path.stroke()
+    }
 }

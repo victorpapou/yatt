@@ -13,7 +13,7 @@ enum Fixture {
     }
 
     static let longText = "Lorem ipsum dolor something something long text"
-    static let parentText = "Donec id lobortis arcu, seddfasdfasdfasdfasdfsfasdfasdf"
+    static let parentText = "Donec id lobortis arcu, seddfasdfsadfasdfasdfsdfasfsfasdfasdf"
     static let childText = "Second item that is being hisdfasdfsdfasdf"
 
     static func rows(for column: ColumnID) -> [Row] {
@@ -50,14 +50,13 @@ final class ColumnView: NSView {
     private let header = NSView()
     private let scrollView = NSScrollView()
     private let listView = ColumnListView()
-    private let iconField = NSTextField(frame: .zero)
+    private let iconField = glyphLabel("", size: 15, color: Palette.textSecondary)
     private let titleField = designLabel("", size: 1, lineHeight: 1, color: Palette.textSecondary)
 
     init(column: ColumnID) {
         self.column = column
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Palette.contentBG.nsColor.cgColor
 
         header.wantsLayer = true
         addSubview(header)
@@ -118,7 +117,15 @@ final class ColumnView: NSView {
         )
 
         let iconSize = Layout.columnIconBox
-        iconField.frame = CGRect(x: Layout.columnHeaderPadX, y: 18, width: iconSize, height: iconSize)
+        let iconFit = iconField.fittingSize
+        let iconW = max(iconSize, iconFit.width)
+        let iconH = max(iconSize, iconFit.height)
+        iconField.frame = CGRect(
+            x: Layout.columnHeaderPadX + (iconSize - iconW) / 2,
+            y: 18 + (iconSize - iconH) / 2,
+            width: iconW,
+            height: iconH
+        )
         titleField.frame = CGRect(
             x: Layout.columnHeaderPadX + iconSize + Layout.columnIconGap,
             y: 16,
@@ -137,6 +144,7 @@ final class ColumnView: NSView {
 final class ColumnListView: NSView {
     var column: ColumnID = .backlog
     private var builtWidth: CGFloat = -1
+    private var laidOutRows: [(frame: CGRect, depth: Int)] = []
 
     override var isFlipped: Bool { true }
 
@@ -144,6 +152,7 @@ final class ColumnListView: NSView {
         guard abs(width - builtWidth) > 0.5 else { return }
         builtWidth = width
         subviews.forEach { $0.removeFromSuperview() }
+        laidOutRows.removeAll()
 
         var y: CGFloat = Layout.listPadY
         var rows: [(text: String, depth: Int, state: TaskRowView.State)] = []
@@ -172,19 +181,52 @@ final class ColumnListView: NSView {
             let rowHeight = CGFloat(max(1, lines)) * Typography.taskLineHeight
                 + Layout.rowPadY * 2
 
-            let row = TaskRowView(text: entry.text, depth: entry.depth, state: entry.state)
-            row.frame = CGRect(
+            let rowFrame = CGRect(
                 x: Layout.listInnerPadX,
                 y: y,
                 width: rowWidth,
                 height: rowHeight
             )
+            let row = TaskRowView(text: entry.text, depth: entry.depth, state: entry.state)
+            row.frame = rowFrame
             addSubview(row)
+            laidOutRows.append((rowFrame, entry.depth))
             y += rowHeight + Layout.rowGap
         }
 
         let contentHeight = max(y - Layout.rowGap + Layout.listPadY, viewportHeight)
         frame.size.height = contentHeight
         needsLayout = true
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.setStrokeColor(Palette.treeLine.nsColor.cgColor)
+        ctx.setLineWidth(1)
+        ctx.setLineCap(.round)
+
+        for (index, entry) in laidOutRows.enumerated() where entry.depth > 0 {
+            guard let parent = laidOutRows[..<index].last(where: { $0.depth == entry.depth - 1 }) else {
+                continue
+            }
+            let parentCenterX = parent.frame.minX + 8 + CGFloat(parent.depth) * Layout.nestingStep + Layout.checkboxSize / 2
+            let startY = parent.frame.minY + Layout.rowPadY + Layout.checkboxSize + 4
+            let endY = entry.frame.minY + Layout.rowPadY + Layout.checkboxSize / 2
+            let endX = parentCenterX + 8
+            guard endY > startY else { continue }
+
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: parentCenterX, y: startY))
+            path.addArc(
+                tangent1End: CGPoint(x: parentCenterX, y: endY),
+                tangent2End: CGPoint(x: endX, y: endY),
+                radius: 4
+            )
+            path.addLine(to: CGPoint(x: endX, y: endY))
+            ctx.addPath(path)
+            ctx.strokePath()
+        }
     }
 }

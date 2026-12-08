@@ -150,7 +150,7 @@ public extension BoardModel {
             isDone: true
         )
         let parent = Task(
-            text: "Donec id lobortis arcu, seddfasdfasdfasdfasdfsfasdfasdf",
+            text: "Donec id lobortis arcu, seddfasdfsadfasdfasdfsdfasfsfasdfasdf",
             children: [child]
         )
         let longText = "Lorem ipsum dolor something something long text"
