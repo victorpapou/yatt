@@ -28,14 +28,23 @@ public final class GlassButton: NSView {
         }
     }
 
+    /// Surface material: Liquid Glass, or a flat fill for the header
+    /// capsules (user decision — the mock's `#333` look, no glass).
+    public enum Style {
+        case glass
+        case flat(RGBA)
+    }
+
     private var glyphs: [Glyph] = []
     private var action: (() -> Void)?
+    private var style: Style = .glass
     private var surface: NSView?
     private var content: NSView?
     private var rendered: [(glyph: Glyph, view: NSView)] = []
 
-    public init(frame: CGRect, glyphs: [Glyph], action: (() -> Void)? = nil) {
+    public init(frame: CGRect, glyphs: [Glyph], style: Style = .glass, action: (() -> Void)? = nil) {
         self.glyphs = glyphs
+        self.style = style
         self.action = action
         super.init(frame: frame)
         wantsLayer = true
@@ -57,7 +66,7 @@ public final class GlassButton: NSView {
 
     private func buildSurface() {
         let radius = bounds.height / 2
-        let surface = Self.makeSurface(radius: radius)
+        let surface = Self.makeSurface(radius: radius, style: style)
         surface.frame = bounds
         surface.autoresizingMask = [.width, .height]
         addSubview(surface)
@@ -159,7 +168,15 @@ public final class GlassButton: NSView {
         return "\(content)|\(glyph.size)|\(glyph.color.red),\(glyph.color.green),\(glyph.color.blue),\(glyph.color.alpha)|\(glyph.frame)"
     }
 
-    private static func makeSurface(radius: CGFloat) -> NSView {
+    private static func makeSurface(radius: CGFloat, style: Style) -> NSView {
+        if case .flat(let fill) = style {
+            let view = NSView(frame: .zero)
+            view.wantsLayer = true
+            view.layer?.backgroundColor = fill.nsColor.cgColor
+            view.layer?.cornerRadius = radius
+            view.layer?.masksToBounds = true
+            return view
+        }
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             glass.style = .regular

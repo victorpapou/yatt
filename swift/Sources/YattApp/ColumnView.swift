@@ -46,6 +46,8 @@ enum Fixture {
 /// scroll view. The horizontal scroll lives one level up in `BoardView`.
 final class ColumnView: NSView {
     let column: ColumnID
+    /// Tap on any task row — opens the inspector (phase-1 fixture wiring).
+    var onTaskTap: (() -> Void)?
 
     private let header = NSView()
     private let scrollView = NSScrollView()
@@ -67,7 +69,7 @@ final class ColumnView: NSView {
             iconField.attributedStringValue = NSAttributedString(
                 string: glyph,
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 15),
+                    .font: NSFont.systemFont(ofSize: Typography.columnTitleSize),
                     .foregroundColor: Palette.textSecondary.nsColor,
                 ]
             )
@@ -98,6 +100,7 @@ final class ColumnView: NSView {
         scrollView.documentView = listView
         addSubview(scrollView)
 
+        listView.owner = self
         listView.column = column
     }
 
@@ -133,15 +136,17 @@ final class ColumnView: NSView {
             height: Typography.columnTitleLineHeight
         )
 
-        let listWidth = max(0, bounds.width - Layout.listPadX * 2)
+        // The scroll view's documentView ignores frame.origin — horizontal
+        // padding must live inside the rows, not on the document view.
         let viewportHeight = scrollView.contentView.bounds.height
-        listView.frame = CGRect(x: Layout.listPadX, y: 0, width: listWidth, height: viewportHeight)
-        listView.rebuild(width: listWidth, viewportHeight: viewportHeight)
+        listView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: viewportHeight)
+        listView.rebuild(width: bounds.width, viewportHeight: viewportHeight)
     }
 }
 
 /// Flipped document view holding the rows of one column.
 final class ColumnListView: NSView {
+    weak var owner: ColumnView?
     var column: ColumnID = .backlog
     private var builtWidth: CGFloat = -1
     private var laidOutRows: [(frame: CGRect, depth: Int)] = []
@@ -168,7 +173,10 @@ final class ColumnListView: NSView {
         #endif
 
         for entry in rows {
-            let rowWidth = max(0, width - Layout.listInnerPadX * 2)
+            // Rows carry the list padding themselves: the document view's
+            // frame.origin is ignored by NSScrollView, so x = 0 above.
+            let rowX = Layout.listPadX + Layout.listInnerPadX
+            let rowWidth = max(0, width - rowX * 2)
             let textWidth = max(
                 0,
                 rowWidth - (32 + CGFloat(entry.depth) * Layout.nestingStep) - Layout.rowPadX
@@ -182,12 +190,13 @@ final class ColumnListView: NSView {
                 + Layout.rowPadY * 2
 
             let rowFrame = CGRect(
-                x: Layout.listInnerPadX,
+                x: rowX,
                 y: y,
                 width: rowWidth,
                 height: rowHeight
             )
             let row = TaskRowView(text: entry.text, depth: entry.depth, state: entry.state)
+            row.onTap = { [weak self] in self?.owner?.onTaskTap?() }
             row.frame = rowFrame
             addSubview(row)
             laidOutRows.append((rowFrame, entry.depth))
@@ -200,6 +209,8 @@ final class ColumnListView: NSView {
         needsDisplay = true
     }
 
+    // CUSTOM-VIEW: subtask tree connector (tokens §4). AppKit has no control
+    // for the 4 pt rounded elbow between a parent row and its child.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }

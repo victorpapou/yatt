@@ -1,47 +1,22 @@
 import AppKit
 import YattUI
 
-/// Right detail pane, 400 pt, always visible, never inside the horizontal
-/// columns scroll. Static fixture content for phase 1.
+/// Inspector content below the pane's own titlebar strip: selected-task title,
+/// the «Подзадачи» header with its dashed rule, and the subtask rows.
+///
+/// Auto Layout + `NSStackView` throughout so the pane can be dragged between
+/// its 320 and 560 pt bounds and the title re-wraps. The only custom drawing
+/// is the dashed rule under «Подзадачи» (AppKit has no dashed separator).
 final class DetailPaneView: NSView {
+    private let contentStack = NSStackView()
+
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Palette.windowBG.nsColor.cgColor
 
-        // Left border: 0.67 px pane_border.
-        let border = NSView()
-        border.wantsLayer = true
-        border.layer?.backgroundColor = Palette.paneBorder.nsColor.cgColor
-        addSubview(border)
-        borderFrames.append(border)
-
-        // Pane-local buttons: toggle at x = 8, close at x = 356, y = 8, 36 × 36.
-        let toggle = GlassButton(
-            frame: .zero,
-            glyphs: [
-                .init(
-                    content: .text(Glyph.paneToggle),
-                    size: Typography.buttonIconSize,
-                    color: Palette.glyphPrimary60,
-                    frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
-                ),
-            ]
-        )
-        let close = GlassButton(
-            frame: .zero,
-            glyphs: [
-                .init(
-                    content: .text(Glyph.xmark),
-                    size: Typography.buttonIconSize,
-                    color: Palette.glyphPrimary60,
-                    frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
-                ),
-            ]
-        )
-        addSubview(toggle)
-        addSubview(close)
-        paneButtons = [toggle, close]
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 16
 
         #if DEBUG
         let title = designLabel(
@@ -50,81 +25,86 @@ final class DetailPaneView: NSView {
             lineHeight: Typography.detailTitleLineHeight,
             color: Palette.textTitle
         )
-        title.frame = CGRect(x: Layout.paneContentX, y: 64, width: Layout.paneTitleWidth, height: 0)
-        addSubview(title)
-        paneTitle = title
+        title.translatesAutoresizingMaskIntoConstraints = false
+        title.maximumNumberOfLines = 3
+        title.lineBreakMode = .byWordWrapping
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(.defaultLow, for: .vertical)
 
-        let section = designLabel(
+        let sectionLabel = designLabel(
             Strings.subtasks,
             size: Typography.detailSectionSize,
             lineHeight: Typography.detailSectionLineHeight,
             color: Palette.textSecondary
         )
-        section.frame = CGRect(x: Layout.paneContentX, y: 168, width: 200, height: Typography.detailSectionLineHeight)
-        addSubview(section)
-        paneSection = section
+        sectionLabel.translatesAutoresizingMaskIntoConstraints = false
+        // «Подзадачи» occupies the left 87 pt of the row; the dashed rule
+        // starts at pane-local x = 24 + 87 (mock §4).
+        sectionLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        // «Подзадачи» divider: 1 px dashed divider_strong, pane-local x = 24 + 87.
-        let strong = DashedDividerView(color: Palette.dividerStrong)
-        addSubview(strong)
-        paneDivider = strong
+        let dashed = DashedDividerView(color: Palette.dividerStrong)
+        dashed.translatesAutoresizingMaskIntoConstraints = false
+        dashed.heightAnchor.constraint(equalToConstant: Layout.divider).isActive = true
+        dashed.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        for (index, row) in Fixture.detailSubtasks.enumerated() {
-            let sub = PaneSubtaskRow(text: row.text, checked: row.checked)
-            sub.frame = CGRect(
-                x: Layout.paneContentX + 3,
-                y: 222 + CGFloat(index) * Layout.paneSubtaskRowHeight,
-                width: 360,
-                height: Layout.paneSubtaskRowHeight
-            )
-            addSubview(sub)
+        let sectionRow = NSStackView(views: [sectionLabel, dashed])
+        sectionRow.orientation = .horizontal
+        sectionRow.alignment = .centerY
+        sectionRow.spacing = 0
+        sectionRow.translatesAutoresizingMaskIntoConstraints = false
+        sectionRow.heightAnchor.constraint(
+            equalToConstant: Layout.paneSectionHeight
+        ).isActive = true
+        sectionLabel.widthAnchor.constraint(
+            equalToConstant: Layout.paneSectionDividerX
+        ).isActive = true
+
+        let subtasks = NSStackView()
+        subtasks.orientation = .vertical
+        subtasks.alignment = .leading
+        subtasks.spacing = 0
+        subtasks.translatesAutoresizingMaskIntoConstraints = false
+        for row in Fixture.detailSubtasks {
+            let view = PaneSubtaskRow(text: row.text, checked: row.checked)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            subtasks.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: subtasks.widthAnchor).isActive = true
         }
+
+        contentStack.addArrangedSubview(title)
+        contentStack.addArrangedSubview(sectionRow)
+        contentStack.addArrangedSubview(subtasks)
+        // The pane content is exactly the title block width (mock §5); pinning
+        // each block to the stack avoids `.width` alignment stretching the
+        // title past the block and right-aligning the short subtask row.
+        title.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        sectionRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        subtasks.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        contentStack.setCustomSpacing(4, after: title)
+        contentStack.setCustomSpacing(Layout.paneSubtaskListTop, after: sectionRow)
+        title.heightAnchor.constraint(
+            equalToConstant: Layout.paneTitleHeight
+        ).isActive = true
         #endif
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentStack)
+
+        let bottom = contentStack.bottomAnchor.constraint(
+            lessThanOrEqualTo: bottomAnchor,
+            constant: -Layout.paneContentTop
+        )
+        bottom.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bottom,
+        ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-
-    private var borderFrames: [NSView] = []
-    private var paneButtons: [GlassButton] = []
-    private var paneTitle: NSTextField?
-    private var paneSection: NSTextField?
-    private var paneDivider: DashedDividerView?
-
-    override func layout() {
-        super.layout()
-        for border in borderFrames {
-            border.frame = CGRect(x: 0, y: 0, width: Layout.hairline, height: bounds.height)
-        }
-        // Toggle at pane-local x = 8; close right-aligned at x = 356.
-        if paneButtons.count == 2 {
-            paneButtons[0].frame = CGRect(x: Layout.paneToggleLeft, y: Layout.titlebarItemTop, width: Layout.titlebarItemSize, height: Layout.titlebarItemSize)
-            paneButtons[1].frame = CGRect(
-                x: bounds.width - Layout.titlebarItemSize - Layout.paneCloseRight,
-                y: Layout.titlebarItemTop,
-                width: Layout.titlebarItemSize,
-                height: Layout.titlebarItemSize
-            )
-        }
-        if let title = paneTitle {
-            title.frame.size.height = wrappedTextHeight(
-                title.stringValue,
-                width: Layout.paneTitleWidth,
-                size: Typography.detailTitleSize,
-                lineHeight: Typography.detailTitleLineHeight
-            )
-        }
-        if let divider = paneDivider {
-            divider.frame = CGRect(
-                x: Layout.paneContentX + Layout.paneSectionDividerX,
-                y: 177,
-                width: Layout.paneSectionDividerWidth,
-                height: Layout.divider
-            )
-        }
-    }
 }
 
 /// One subtask row inside the detail pane: 16 pt checkbox + 15/22 text.
@@ -133,11 +113,8 @@ private final class PaneSubtaskRow: NSView {
         super.init(frame: .zero)
         wantsLayer = true
 
-        let box = CheckboxView(
-            frame: CGRect(x: 0, y: 3, width: Layout.checkboxSize, height: Layout.checkboxSize),
-            state: checked ? .checked : .unchecked
-        )
-        addSubview(box)
+        let box = CheckboxView(frame: .zero, state: checked ? .checked : .unchecked)
+        box.translatesAutoresizingMaskIntoConstraints = false
 
         let field = designLabel(
             text,
@@ -145,8 +122,22 @@ private final class PaneSubtaskRow: NSView {
             lineHeight: Typography.detailTaskLineHeight,
             color: Palette.textPrimary
         )
-        field.frame = CGRect(x: 24, y: 0, width: 336, height: Typography.detailTaskLineHeight)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        addSubview(box)
         addSubview(field)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: Layout.paneSubtaskRowHeight),
+            box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.paneSubtaskIndent),
+            box.centerYAnchor.constraint(equalTo: centerYAnchor),
+            box.widthAnchor.constraint(equalToConstant: Layout.checkboxSize),
+            box.heightAnchor.constraint(equalToConstant: Layout.checkboxSize),
+            field.leadingAnchor.constraint(equalTo: box.trailingAnchor, constant: Layout.rowTextGap),
+            field.trailingAnchor.constraint(equalTo: trailingAnchor),
+            field.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
 
     @available(*, unavailable)
@@ -166,6 +157,7 @@ private final class DashedDividerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    // CUSTOM-VIEW: dashed separator — no AppKit control for this line.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let path = NSBezierPath()

@@ -2,6 +2,7 @@ import AppKit
 import YattUI
 
 /// `NSTextField` configured with the exact line height from `design/tokens.md`.
+@MainActor
 func designLabel(
     _ text: String,
     size: CGFloat,
@@ -52,6 +53,7 @@ enum Glyph {
 }
 
 /// A design glyph as a text label: system font, exact size, exact color.
+@MainActor
 func glyphLabel(_ glyph: String, size: CGFloat, color: RGBA) -> NSTextField {
     let field = NSTextField(labelWithString: glyph)
     field.font = .systemFont(ofSize: size)

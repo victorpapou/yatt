@@ -2,16 +2,22 @@ import AppKit
 import YattFFIBindings
 import YattUI
 
-/// App delegate: opens the Rust core and hosts the phase-1 board window.
-/// The board itself is still static; `Core` is opened so the data directory
-/// and listener path are exercised end to end.
+/// App delegate: opens the Rust core and hosts the board window. All window
+/// structure lives in `MainWindowFactory`; this type only owns the data side
+/// (core lifetime, flush debounce) and the app menu.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var window: NSWindow?
+    private var scene: MainWindowFactory.Scene?
     private(set) var core: Core?
     private let listener = CoreListenerBridge()
     private var flushTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The mock is a dark window; the board paints its own colors, but the
+        // native inspector glass, glass buttons and menus must be dark too.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        installMainMenu()
+
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -24,32 +30,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         core = try! Core.open(dataDir: dataDir, listener: listener)
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.windowHeight),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Yatt"
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.minSize = NSSize(width: Layout.windowMinWidth, height: Layout.windowMinHeight)
-        window.center()
-        window.contentView = BoardView()
-        window.makeKeyAndOrderFront(nil)
-        self.window = window
+        let scene = MainWindowFactory.make()
+        scene.board.onTaskTap = { [weak scene] in scene?.showInspector() }
+        self.scene = scene
+        scene.show()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         flushTimer?.invalidate()
         try? core?.flush()
+        scene?.persistPaneState()
     }
 
     /// Debounced persistence: one write 300 ms after the last change.
     private func scheduleFlush() {
         flushTimer?.invalidate()
         flushTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
-            try? self?.core?.flush()
+            MainActor.assumeIsolated {
+                try? self?.core?.flush()
+            }
         }
+    }
+
+    // MARK: - Menu
+
+    /// Minimal native menu: the app menu (Quit) and View → «Панель задачи»
+    /// (⌘⌥I), which `NSSplitViewController` handles through the responder chain.
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(
+            withTitle: "О Yatt",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: "Завершить Yatt",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        appItem.submenu = appMenu
+
+        let viewItem = NSMenuItem()
+        mainMenu.addItem(viewItem)
+        let viewMenu = NSMenu(title: "Вид")
+        let inspector = NSMenuItem(
+            title: "Панель задачи",
+            action: #selector(NSSplitViewController.toggleInspector(_:)),
+            keyEquivalent: "i"
+        )
+        inspector.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(inspector)
+        viewItem.submenu = viewMenu
+
+        NSApp.mainMenu = mainMenu
     }
 }

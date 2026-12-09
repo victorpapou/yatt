@@ -2,9 +2,9 @@ import AppKit
 import YattFFIBindings
 import YattUI
 
-// `--snapshot [path.png]` renders the board offscreen and exits (default:
-// `snapshots/board.png`). Used for design comparison when screen-recording
-// permission is unavailable.
+// `--snapshot [path.png]` renders the board window shell offscreen and exits
+// (default: `snapshots/board.png`). Used for design comparison when
+// screen-recording permission is unavailable.
 if CommandLine.arguments.contains("--snapshot") {
     // Default: <repo>/snapshots/board.png, resolved from this file's path
     // (swift/Sources/YattApp/main.swift → repo root is four levels up).
@@ -23,26 +23,29 @@ if CommandLine.arguments.contains("--snapshot") {
         atPath: (path as NSString).deletingLastPathComponent,
         withIntermediateDirectories: true
     )
-    let view = BoardView()
-    view.frame = NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.windowHeight)
-    let window = NSWindow(
-        contentRect: view.frame,
-        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-        backing: .buffered,
-        defer: false
+
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    // Match the dark mock for native materials (inspector glass, buttons).
+    application.appearance = NSAppearance(named: .darkAqua)
+
+    // Render the real shell (split view, inspector overlay, safe areas), not
+    // a detached board: the snapshot must show what the window shows.
+    let scene = MainWindowFactory.make(
+        paneWidth: Layout.paneWidth,
+        collapsed: false,
+        autosave: false
     )
-    window.titlebarAppearsTransparent = true
-    window.titleVisibility = .hidden
-    window.contentView = view
-    window.orderBack(nil)
-    view.layoutSubtreeIfNeeded()
+    scene.window.orderBack(nil)
+    scene.window.contentView?.layoutSubtreeIfNeeded()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
 
-    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+    guard let content = scene.window.contentView,
+          let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
         FileHandle.standardError.write("snapshot: no bitmap rep\n".data(using: .utf8)!)
         exit(1)
     }
-    view.cacheDisplay(in: view.bounds, to: rep)
+    content.cacheDisplay(in: content.bounds, to: rep)
     if let png = rep.representation(using: .png, properties: [:]) {
         try? png.write(to: URL(fileURLWithPath: path))
         print("wrote \(path)")

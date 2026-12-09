@@ -66,6 +66,9 @@ public enum Palette {
     public static let dragCardBG = RGBA(hex: 0x1E1E1E)
     public static let dragCardBorder = RGBA(hex: 0xFFFFFF, alpha: 0.10)
     public static let dropPreviewBG = RGBA(hex: 0xFFFFFF, alpha: 0.02)
+    /// Measured fill of the round header buttons in `board@2x.png` (§1 note:
+    /// «#333333 over #1e1e1e»). Flat fill — user decision: no glass here.
+    public static let capsuleFill = RGBA(hex: 0x333333)
 
     /// `text_primary` at 60 %: the glyphs inside the glass capsules.
     public static let glyphPrimary60 = RGBA(hex: 0xFFFFFF, alpha: 0.96 * 0.60)
@@ -75,6 +78,7 @@ public enum Palette {
 
 /// Geometry from `design/tokens.md` §3–§6.
 public enum Layout {
+    /// Owner decision (AGENTS.md §1): default 1280 × 800, minimum 800 × 600.
     public static let windowWidth: CGFloat = 1280
     public static let windowHeight: CGFloat = 800
     /// DESIGN-TODO: the sketch does not specify a minimum window size.
@@ -88,6 +92,9 @@ public enum Layout {
     public static let columnMinWidth: CGFloat = 300
     public static let columnCount: Int = 4
     public static let paneWidth: CGFloat = 400
+    /// Owner requirement (phase 1.5): the pane drags between 320 and 560 pt.
+    public static let paneMinWidth: CGFloat = 320
+    public static let paneMaxWidth: CGFloat = 560
     public static let paneBottomBarHeight: CGFloat = 52
 
     public static let trafficLightLeft: CGFloat = 18
@@ -135,6 +142,9 @@ public enum Layout {
     /// Detail pane, pane-local (the pane starts at window x = width − 400).
     public static let paneContentX: CGFloat = 24
     public static let paneContentTop: CGFloat = 12
+    /// Gap between the pane titlebar buttons (8…44) and the detail content
+    /// (64): derived from the mock, independent of the native titlebar height.
+    public static let paneTitlebarClearance: CGFloat = 20
     public static let paneTitleWidth: CGFloat = 352
     public static let paneTitleHeight: CGFloat = 84
     public static let paneSectionHeight: CGFloat = 54
@@ -151,6 +161,8 @@ public enum Typography {
     public static let appTitleLineHeight: CGFloat = 41
     public static let appTitleWeight: NSFont.Weight = .bold
 
+    /// Measured on `board@2x.png`; documented as a deviation in
+    /// `docs/technical-spec.md` (the Sketch table says 15).
     public static let taskSize: CGFloat = 14
     public static let taskLineHeight: CGFloat = 20
 
