@@ -3,6 +3,37 @@
 Living technical-spec folder. Everything the user says that becomes a decision
 or a constraint goes here, with the date and the source (user turn).
 
+## 2026-12-09 — Phase 1.5: native split view + system inspector
+
+Owner requirements for the window shell:
+
+- Window structure is an `NSSplitViewController`. Item 1 is the main content
+  (header, titlebar row, all four columns in one horizontal scroll); item 2 is
+  `NSSplitViewItem(inspectorWithViewController:)`.
+- The main item is an `NSBackgroundExtensionView` with
+  `automaticallyAdjustsSafeAreaInsets`; the board background runs under the
+  titlebar and under the pane, while the columns stop at the safe-area trailing
+  edge. The columns may be narrower than 300 pt each; the area scrolls.
+- Pane width 320…560, initial 400; draggable, collapses with the pane button,
+  `⌘⌥I`, and the View menu. Width and collapsed state survive relaunch.
+- AppKit owns the pane glass, safe area, corner clipping and animation. No
+  custom glass/underlay under the pane.
+- Header inset comes from the window safe area, not a literal 52 pt titlebar.
+  Consequence: the mock's titlebar strip is 20 pt shorter and the header sits
+  higher. Fullscreen has no titlebar (safe top 0), so the header meets the
+  screen edge; the mock has no fullscreen state (`DESIGN-TODO`).
+- Traffic lights and title stay native; no manual traffic-light positioning.
+- The app forces `.darkAqua`: the native inspector glass, glass buttons and
+  menus must match the dark mock even when macOS is in light mode.
+- The overlay inspector ignores `preferredThicknessFraction` and
+  `setPosition(ofDividerAt:)` for its launch width. The app seeds
+  `NSSplitView Subview Frames yatt.main.split` from `yatt.main.inspectorWidth`
+  (and `yatt.main.inspectorCollapsed`) before the split view is created, which
+  is the only AppKit-honored launch width; the item keeps its real 320…560
+  minimum/maximum for dragging.
+- Pane glass is the system material and is lighter than the mock's opaque
+  `#121212` (`DESIGN-TODO`; owner decision: native inspector).
+
 ## 2026-12-08 — Direction: whole app is an AppKit facade; GPUI only holds state
 
 User decision (re-stated, was said twice):
