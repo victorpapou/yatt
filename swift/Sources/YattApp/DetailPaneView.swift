@@ -18,75 +18,8 @@ final class DetailPaneView: NSView {
         contentStack.alignment = .leading
         contentStack.spacing = 16
 
-        #if DEBUG
-        let title = designLabel(
-            Fixture.detailTitle,
-            size: Typography.detailTitleSize,
-            lineHeight: Typography.detailTitleLineHeight,
-            color: Palette.textTitle
-        )
-        title.translatesAutoresizingMaskIntoConstraints = false
-        title.maximumNumberOfLines = 3
-        title.lineBreakMode = .byWordWrapping
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        title.setContentHuggingPriority(.defaultLow, for: .vertical)
-
-        let sectionLabel = designLabel(
-            Strings.subtasks,
-            size: Typography.detailSectionSize,
-            lineHeight: Typography.detailSectionLineHeight,
-            color: Palette.textSecondary
-        )
-        sectionLabel.translatesAutoresizingMaskIntoConstraints = false
-        // «Подзадачи» occupies the left 87 pt of the row; the dashed rule
-        // starts at pane-local x = 24 + 87 (mock §4).
-        sectionLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        let dashed = DashedDividerView(color: Palette.dividerStrong)
-        dashed.translatesAutoresizingMaskIntoConstraints = false
-        dashed.heightAnchor.constraint(equalToConstant: Layout.divider).isActive = true
-        dashed.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let sectionRow = NSStackView(views: [sectionLabel, dashed])
-        sectionRow.orientation = .horizontal
-        sectionRow.alignment = .centerY
-        sectionRow.spacing = 0
-        sectionRow.translatesAutoresizingMaskIntoConstraints = false
-        sectionRow.heightAnchor.constraint(
-            equalToConstant: Layout.paneSectionHeight
-        ).isActive = true
-        sectionLabel.widthAnchor.constraint(
-            equalToConstant: Layout.paneSectionDividerX
-        ).isActive = true
-
-        let subtasks = NSStackView()
-        subtasks.orientation = .vertical
-        subtasks.alignment = .leading
-        subtasks.spacing = 0
-        subtasks.translatesAutoresizingMaskIntoConstraints = false
-        for row in Fixture.detailSubtasks {
-            let view = PaneSubtaskRow(text: row.text, checked: row.checked)
-            view.translatesAutoresizingMaskIntoConstraints = false
-            subtasks.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo: subtasks.widthAnchor).isActive = true
-        }
-
-        contentStack.addArrangedSubview(title)
-        contentStack.addArrangedSubview(sectionRow)
-        contentStack.addArrangedSubview(subtasks)
-        // The pane content is exactly the title block width (mock §5); pinning
-        // each block to the stack avoids `.width` alignment stretching the
-        // title past the block and right-aligning the short subtask row.
-        title.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        sectionRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        subtasks.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        contentStack.setCustomSpacing(4, after: title)
-        contentStack.setCustomSpacing(Layout.paneSubtaskListTop, after: sectionRow)
-        title.heightAnchor.constraint(
-            equalToConstant: Layout.paneTitleHeight
-        ).isActive = true
-        #endif
-
+        // Phase 4 fills the pane from the selected task snapshot. The pane
+        // shell (glass, titlebar buttons, safe area) is already native.
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentStack)
 

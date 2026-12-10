@@ -1,62 +1,33 @@
 import AppKit
+import YattFFIBindings
 import YattUI
 
-/// Static fixture rows for the phase-1 screenshot comparison. Removed in
-/// phase 2 when real `Document` snapshots arrive. Texts come from
-/// `design/screens/board@2x.png` via `docs/sketch/sketch-dump.json`.
-#if DEBUG
-enum Fixture {
-    struct Row {
-        var text: String
-        var depth: Int = 0
-        var checked: Bool = false
-    }
-
-    static let longText = "Lorem ipsum dolor something something long text"
-    static let parentText = "Donec id lobortis arcu, seddfasdfsadfasdfasdfsdfasfsfasdfasdf"
-    static let childText = "Second item that is being hisdfasdfsdfasdf"
-
-    static func rows(for column: ColumnID) -> [Row] {
-        switch column {
-        case .backlog:
-            return []
-        case .inProgress:
-            return [
-                Row(text: longText),
-                Row(text: longText),
-                Row(text: parentText),
-                Row(text: childText, depth: 1, checked: true),
-            ]
-        case .review:
-            return [
-                Row(text: longText),
-                Row(text: longText),
-            ]
-        case .done:
-            return []
-        }
-    }
-
-    static var detailTitle: String { parentText }
-    static var detailSubtasks: [Row] { [Row(text: childText, checked: true)] }
-}
-#endif
-
-/// One board column: 52 pt header (icon + title) over its own vertical
-/// scroll view. The horizontal scroll lives one level up in `BoardView`.
+/// One board column: the 52 pt header (icon + title) over a vertical scroll
+/// view whose document is a single `NSTextView`. One paragraph = one task.
+///
+/// The text is built only from `Core.snapshot(column)`. Swift never edits the
+/// document itself: the translator either lets AppKit change one task's title
+/// locally (and schedules a debounced `Rename`) or rejects the edit and sends
+/// structural commands to Rust.
 final class ColumnView: NSView {
-    let column: ColumnID
-    /// Tap on any task row — opens the inspector (phase-1 fixture wiring).
-    var onTaskTap: (() -> Void)?
+    let column: ColumnId
 
+    /// Tap on a task row — opens the inspector (phase-4 wiring).
+    var onTaskTap: (() -> Void)? {
+        didSet { editor.onTaskTap = onTaskTap }
+    }
+
+    private let store: BoardStore
     private let header = NSView()
     private let scrollView = NSScrollView()
-    private let listView = ColumnListView()
+    let editor: ColumnTextView
     private let iconField = glyphLabel("", size: 15, color: Palette.textSecondary)
     private let titleField = designLabel("", size: 1, lineHeight: 1, color: Palette.textSecondary)
 
-    init(column: ColumnID) {
+    init(column: ColumnId, store: BoardStore) {
         self.column = column
+        self.store = store
+        self.editor = ColumnTextView(column: column, store: store)
         super.init(frame: .zero)
         wantsLayer = true
 
@@ -97,17 +68,25 @@ final class ColumnView: NSView {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
-        scrollView.documentView = listView
+        scrollView.documentView = editor
         addSubview(scrollView)
 
-        listView.owner = self
-        listView.column = column
+        editor.onTaskTap = { [weak self] in self?.onTaskTap?() }
+        editor.apply(rows: store.snapshot(column))
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+
+    func apply(snapshot: [TaskRow]) {
+        editor.apply(rows: snapshot)
+    }
+
+    func flushPendingEdits() {
+        editor.flushPendingRename()
+    }
 
     override func layout() {
         super.layout()
@@ -136,108 +115,896 @@ final class ColumnView: NSView {
             height: Typography.columnTitleLineHeight
         )
 
-        // The scroll view's documentView ignores frame.origin — horizontal
-        // padding must live inside the rows, not on the document view.
-        let viewportHeight = scrollView.contentView.bounds.height
-        listView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: viewportHeight)
-        listView.rebuild(width: bounds.width, viewportHeight: viewportHeight)
+        let viewport = scrollView.contentView.bounds.size
+        editor.updateSize(width: viewport.width, viewportHeight: viewport.height)
     }
 }
 
-/// Flipped document view holding the rows of one column.
-final class ColumnListView: NSView {
-    weak var owner: ColumnView?
-    var column: ColumnID = .backlog
-    private var builtWidth: CGFloat = -1
-    private var laidOutRows: [(frame: CGRect, depth: Int)] = []
+/// Attributes that carry task identity through the text system. The paragraph
+/// attributes are in UTF-16 ranges; identity is the Rust `SectionId`.
+extension NSAttributedString.Key {
+    static let yattSectionId = NSAttributedString.Key("yatt.sectionId")
+    static let yattDepth = NSAttributedString.Key("yatt.depth")
+}
 
-    override var isFlipped: Bool { true }
+/// The column text editor. A native `NSTextView` backed by TextKit 2; the
+/// only custom drawing is the per-paragraph checkbox and subtask tree line,
+/// which AppKit has no control for (they are part of a text line, not a view).
+final class ColumnTextView: NSTextView, NSTextViewDelegate {
+    let column: ColumnId
+    private let store: BoardStore
+    private let translator: EditTranslator
 
-    func rebuild(width: CGFloat, viewportHeight: CGFloat) {
-        guard abs(width - builtWidth) > 0.5 else { return }
-        builtWidth = width
-        subviews.forEach { $0.removeFromSuperview() }
-        laidOutRows.removeAll()
+    /// Last snapshot shown in this column, in paragraph order.
+    private var rows: [TaskRow] = []
+    /// UTF-16 offset of every paragraph start, including the virtual Backlog
+    /// placeholder line when it is present.
+    private var paragraphStarts: [Int] = [0]
 
-        var y: CGFloat = Layout.listPadY
-        var rows: [(text: String, depth: Int, state: TaskRowView.State)] = []
+    private var isApplyingSnapshot = false
+    private var pendingRename: (id: String, title: String)?
+    private var renameTimer: Timer?
+    private var lastLocalSectionID: String?
 
-        #if DEBUG
-        // Placeholder row first, only in the first column (user decision).
-        if column == .backlog {
-            rows.append((Strings.placeholder, 0, .placeholder))
+    /// Tap on a task row — opens the inspector.
+    var onTaskTap: (() -> Void)?
+
+    // Leading edges inside the text container. The container inset supplies
+    // the list/row padding; these are relative to the container origin:
+    // checkbox x = 8 + 24·depth, task text x = 32 + 24·depth.
+    private let checkboxLead: CGFloat = 8
+    private let textLead: CGFloat = 32
+    private let rowSpacing: CGFloat = 16
+
+    init(column: ColumnId, store: BoardStore) {
+        self.column = column
+        self.store = store
+        self.translator = EditTranslator(column: column)
+
+        // TextKit 2 stack. `NSTextView(frame:textContainer:)` adopts the
+        // container's `NSTextLayoutManager`, so the view stays TextKit 2.
+        let contentStorage = NSTextContentStorage()
+        let layoutManager = NSTextLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        contentStorage.addTextLayoutManager(layoutManager)
+        layoutManager.textContainer = container
+
+        super.init(frame: .zero, textContainer: container)
+
+        configure()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: - Configuration
+
+    private func configure() {
+        delegate = self
+        isEditable = true
+        isSelectable = true
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = false
+        usesFindBar = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticTextCompletionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        drawsBackground = false
+        insertionPointColor = Palette.textPrimary.nsColor
+        font = .systemFont(ofSize: Typography.taskSize)
+        textColor = Palette.textPrimary.nsColor
+        textContainerInset = NSSize(width: 16, height: 18)
+        textContainer?.lineFragmentPadding = 0
+        textContainer?.widthTracksTextView = true
+        textContainer?.heightTracksTextView = false
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        autoresizingMask = [.width]
+        typingAttributes = attributes(forDepth: 0)
+    }
+
+    // MARK: - Snapshot -> text
+
+    /// Replace the editor content with the column's authoritative snapshot.
+    /// The focused paragraph keeps its live text while a `Rename` is pending,
+    /// so an echo from another command cannot erase typing in progress.
+    func apply(rows newRows: [TaskRow], caret: Int? = nil) {
+        guard !isApplyingSnapshot else { return }
+
+        var effective = newRows
+        if let pending = pendingRename,
+           let index = newRows.firstIndex(where: { $0.id == pending.id }),
+           let live = paragraphTitle(at: index),
+           live != pending.title
+        {
+            effective[index].title = live
         }
-        for row in Fixture.rows(for: column) {
-            rows.append((row.text, row.depth, row.checked ? .checked : .unchecked))
+
+        let focus = currentFocus()
+        let text = render(effective)
+        let attributed = attributedText(effective)
+        // Attributes carry the checkbox state, so compare the whole attributed
+        // string: a `Toggle` keeps the text but must repaint the box.
+        let unchanged = textStorage?.isEqual(to: attributed) ?? false
+
+        isApplyingSnapshot = true
+        if !unchanged {
+            textStorage?.setAttributedString(attributed)
         }
-        #endif
+        rows = effective
+        paragraphStarts = computeParagraphStarts(text)
+        refreshHeight()
+        // The echo of our own `Rename` has landed: nothing left to send.
+        if let pending = pendingRename,
+           let row = effective.first(where: { $0.id == pending.id }),
+           row.title == pending.title
+        {
+            pendingRename = nil
+            renameTimer?.invalidate()
+            renameTimer = nil
+        }
+        isApplyingSnapshot = false
 
-        for entry in rows {
-            // Rows carry the list padding themselves: the document view's
-            // frame.origin is ignored by NSScrollView, so x = 0 above.
-            let rowX = Layout.listPadX + Layout.listInnerPadX
-            let rowWidth = max(0, width - rowX * 2)
-            let textWidth = max(
-                0,
-                rowWidth - (32 + CGFloat(entry.depth) * Layout.nestingStep) - Layout.rowPadX
-            )
-            let lines = Int(
-                (wrappedTextHeight(entry.text, width: textWidth, size: Typography.taskSize, lineHeight: Typography.taskLineHeight)
-                    / Typography.taskLineHeight)
-                    .rounded()
-            )
-            let rowHeight = CGFloat(max(1, lines)) * Typography.taskLineHeight
-                + Layout.rowPadY * 2
-
-            let rowFrame = CGRect(
-                x: rowX,
-                y: y,
-                width: rowWidth,
-                height: rowHeight
-            )
-            let row = TaskRowView(text: entry.text, depth: entry.depth, state: entry.state)
-            row.onTap = { [weak self] in self?.owner?.onTaskTap?() }
-            row.frame = rowFrame
-            addSubview(row)
-            laidOutRows.append((rowFrame, entry.depth))
-            y += rowHeight + Layout.rowGap
+        if let caret {
+            setCaret(caret)
+        } else if let focus,
+                  let index = rows.firstIndex(where: { $0.id == focus.id })
+        {
+            let titleLength = (rows[index].title as NSString).length
+            setCaret(paragraphStarts[index] + min(focus.offset, titleLength))
+        } else {
+            clampSelection()
         }
 
-        let contentHeight = max(y - Layout.rowGap + Layout.listPadY, viewportHeight)
-        frame.size.height = contentHeight
-        needsLayout = true
         needsDisplay = true
     }
 
-    // CUSTOM-VIEW: subtask tree connector (tokens §4). AppKit has no control
-    // for the 4 pt rounded elbow between a parent row and its child.
+    func flushPendingRename() {
+        guard !isApplyingSnapshot, !hasMarkedText() else { return }
+        renameTimer?.invalidate()
+        renameTimer = nil
+        guard let pending = pendingRename else { return }
+        pendingRename = nil
+
+        if let current = store.snapshot(column).first(where: { $0.id == pending.id }),
+           current.title == pending.title
+        {
+            return
+        }
+        do {
+            try store.dispatch([.rename(id: pending.id, title: pending.title)])
+        } catch {
+            store.reloadAll()
+        }
+    }
+
+    /// Commit the pending `Rename` from the next run-loop turn. Used when a
+    /// local edit starts in another task: the current edit must reach AppKit
+    /// first, so the text storage is not replaced mid-change.
+    private func flushPendingRenameSoon() {
+        guard !isApplyingSnapshot, !hasMarkedText() else { return }
+        renameTimer?.invalidate()
+        renameTimer = nil
+        guard let pending = pendingRename else { return }
+        pendingRename = nil
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let current = self.store.snapshot(self.column)
+                .first(where: { $0.id == pending.id }),
+               current.title == pending.title
+            {
+                return
+            }
+            do {
+                try self.store.dispatch([.rename(id: pending.id, title: pending.title)])
+            } catch {
+                self.store.reloadAll()
+            }
+        }
+    }
+
+    private func render(_ rows: [TaskRow]) -> String {
+        let joined = rows.map(\.title).joined(separator: "\n")
+        guard column == .backlog else { return joined }
+        // The virtual «Type new task…» line is always the last paragraph.
+        return rows.isEmpty ? "" : joined + "\n"
+    }
+
+    private func attributedText(_ rows: [TaskRow]) -> NSAttributedString {
+        let text = render(rows)
+        let result = NSMutableAttributedString(string: text, attributes: attributes(forDepth: 0))
+        let length = (text as NSString).length
+        var start = 0
+
+        for row in rows {
+            let titleLength = (row.title as NSString).length
+            var attributes = attributes(forDepth: Int(row.depth))
+            attributes[.yattSectionId] = row.id
+            attributes[.yattDepth] = Int(row.depth)
+
+            if titleLength > 0 {
+                result.addAttributes(
+                    attributes,
+                    range: NSRange(location: start, length: titleLength)
+                )
+            } else if start < length {
+                // Empty task: the paragraph's only character is its newline.
+                result.addAttributes(
+                    attributes,
+                    range: NSRange(location: start, length: 1)
+                )
+            }
+            start += titleLength + 1
+        }
+        return result
+    }
+
+    private func attributes(forDepth depth: Int) -> [NSAttributedString.Key: Any] {
+        let indent = CGFloat(depth) * Layout.nestingStep
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = Typography.taskLineHeight
+        paragraph.maximumLineHeight = Typography.taskLineHeight
+        paragraph.lineSpacing = 0
+        paragraph.paragraphSpacing = rowSpacing
+        paragraph.paragraphSpacingBefore = 0
+        paragraph.headIndent = textLead + indent
+        paragraph.firstLineHeadIndent = textLead + indent
+        paragraph.tailIndent = -Layout.rowPadX
+        paragraph.lineBreakMode = .byWordWrapping
+
+        return [
+            .font: NSFont.systemFont(ofSize: Typography.taskSize),
+            .foregroundColor: Palette.textPrimary.nsColor,
+            .paragraphStyle: paragraph,
+        ]
+    }
+
+    // MARK: - Layout
+
+    func updateSize(width: CGFloat, viewportHeight: CGFloat) {
+        let width = max(width, 1)
+        if abs(frame.width - width) > 0.5 {
+            frame.size.width = width
+        }
+        textContainer?.containerSize = NSSize(
+            width: max(0, width - textContainerInset.width * 2),
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        refreshHeight(viewportHeight: viewportHeight)
+    }
+
+    private func refreshHeight(viewportHeight: CGFloat? = nil) {
+        guard let layoutManager = textLayoutManager else { return }
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+        let used = layoutManager.usageBoundsForTextContainer.height
+        let proposed = max(viewportHeight ?? enclosingScrollView?.contentView.bounds.height ?? 0,
+                           ceil(used + textContainerInset.height * 2))
+        if abs(frame.height - proposed) > 0.5 {
+            frame.size.height = proposed
+        }
+    }
+
+    private func computeParagraphStarts(_ text: String) -> [Int] {
+        let ns = text as NSString
+        var starts = [0]
+        var search = 0
+        while search < ns.length {
+            let found = ns.range(
+                of: "\n",
+                options: [],
+                range: NSRange(location: search, length: ns.length - search)
+            )
+            if found.location == NSNotFound { break }
+            starts.append(found.location + 1)
+            search = found.location + 1
+        }
+        return starts
+    }
+
+    private func paragraphIndex(atOffset offset: Int) -> Int {
+        guard !paragraphStarts.isEmpty else { return 0 }
+        var low = 0
+        var high = paragraphStarts.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if paragraphStarts[mid] <= offset {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return low
+    }
+
+    private func paragraphIndex(at point: NSPoint) -> Int? {
+        let containerPoint = NSPoint(
+            x: point.x - textContainerOrigin.x,
+            y: point.y - textContainerOrigin.y
+        )
+        guard let layoutManager = textLayoutManager,
+              let fragment = layoutManager.textLayoutFragment(for: containerPoint)
+        else { return nil }
+        return paragraphIndex(for: fragment.rangeInElement.location)
+    }
+
+    /// Paragraph index containing a text location (used by the layout fragment).
+    func paragraphIndex(for location: NSTextLocation) -> Int? {
+        guard let manager = textLayoutManager?.textContentManager else { return nil }
+        let offset = manager.offset(from: manager.documentRange.location, to: location)
+        return paragraphIndex(atOffset: offset)
+    }
+
+    private func paragraphTitle(at index: Int) -> String? {
+        guard index >= 0, index < paragraphStarts.count else { return nil }
+        let ns = string as NSString
+        let start = paragraphStarts[index]
+        let end = index + 1 < paragraphStarts.count
+            ? paragraphStarts[index + 1] - 1
+            : ns.length
+        guard end >= start else { return "" }
+        return ns.substring(with: NSRange(location: start, length: end - start))
+    }
+
+    /// The rows as they are in the text view right now: snapshot metadata plus
+    /// the live paragraph titles. Structural changes always come back from a
+    /// snapshot; only titles can differ locally.
+    private func liveRows() -> [TaskRow] {
+        let count = paragraphStarts.count
+        if count == rows.count {
+            return rows.enumerated().map { index, row in
+                var row = row
+                row.title = paragraphTitle(at: index) ?? row.title
+                return row
+            }
+        }
+        if column == .backlog, count == rows.count + 1 {
+            return rows.enumerated().map { index, row in
+                var row = row
+                row.title = paragraphTitle(at: index) ?? row.title
+                return row
+            }
+        }
+        // Stale structure (a rebuild is about to arrive): use the snapshot.
+        return rows
+    }
+
+    // MARK: - Edit translation
+
+    func textView(
+        _ textView: NSTextView,
+        shouldChangeTextIn affectedCharRange: NSRange,
+        replacementString: String?
+    ) -> Bool {
+        guard !isApplyingSnapshot else { return false }
+
+        let replacement = replacementString ?? ""
+        if hasMarkedText() {
+            // Let the input method compose in the paragraph; the committed
+            // text arrives through `textDidChange`.
+            return true
+        }
+
+        let edit = Edit(range: affectedCharRange, replacement: replacement)
+        let caret = affectedCharRange.location + replacement.utf16.count
+        switch translator.translate(rows: liveRows(), edit: edit, caret: caret) {
+        case let .allowLocal(rename):
+            if pendingRename?.id != rename {
+                flushPendingRenameSoon()
+            }
+            lastLocalSectionID = rename
+            return true
+
+        case let .dispatch(commands, caretAfter, expectedText):
+            let pending = pendingRename
+            pendingRename = nil
+            renameTimer?.invalidate()
+            renameTimer = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.perform(
+                    commands: commands,
+                    caretAfter: caretAfter,
+                    expectedText: expectedText,
+                    pendingRename: pending
+                )
+            }
+            return false
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard !isApplyingSnapshot else { return }
+        paragraphStarts = computeParagraphStarts(string)
+        refreshHeight()
+        guard !hasMarkedText() else { return }
+
+        guard let id = lastLocalSectionID,
+              rows.contains(where: { $0.id == id }),
+              let index = paragraphIndex(forSection: id),
+              let title = paragraphTitle(at: index)
+        else { return }
+        scheduleRename(id: id, title: title)
+    }
+
+    func textDidEndEditing(_ notification: Notification) {
+        flushPendingRename()
+    }
+
+    private func scheduleRename(id: String, title: String) {
+        pendingRename = (id, title)
+        renameTimer?.invalidate()
+        renameTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flushPendingRename()
+            }
+        }
+    }
+
+    /// Runs a structural decision (possibly with the pending local `Rename`
+    /// folded into the same batch so it is one undo step).
+    private func perform(
+        commands: [Command],
+        caretAfter: Int,
+        expectedText: String,
+        pendingRename pending: (id: String, title: String)?
+    ) {
+        var all = commands
+        if let pending,
+           !all.contains(where: { command in
+               if case let .rename(id, _) = command { return id == pending.id }
+               return false
+           })
+        {
+            all.insert(.rename(id: pending.id, title: pending.title), at: 0)
+        }
+
+        do {
+            try store.dispatch(all)
+        } catch {
+            NSSound.beep()
+            store.reloadAll()
+            return
+        }
+
+        #if DEBUG
+        // `Toggle` is the one command whose text prediction the translator
+        // cannot make: with `auto_move_done` on, Rust moves a toggled
+        // top-level task out of this column, so the snapshot text legitimately
+        // differs from the translator's unchanged text. Every other command
+        // is checked.
+        if !all.contains(where: { if case .toggle = $0 { return true }; return false }),
+           string != expectedText
+        {
+            NSLog(
+                "EditTranslator expectedText mismatch in %@: expected %@, got %@",
+                String(describing: column),
+                expectedText.debugDescription,
+                string.debugDescription
+            )
+        }
+        #endif
+
+        setCaret(caretAfter)
+    }
+
+    // MARK: - Structural keys
+
+    override func keyDown(with event: NSEvent) {
+        if hasMarkedText() {
+            super.keyDown(with: event)
+            return
+        }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = Int(event.keyCode)
+        let character = event.charactersIgnoringModifiers?.lowercased()
+
+        if flags.contains(.command), character == "z" {
+            performUndo(redo: flags.contains(.shift))
+            return
+        }
+        if flags.contains(.command), key == 36 || key == 76 {
+            performToggleDone()
+            return
+        }
+        if key == 48 {
+            performIndent(outdent: flags.contains(.shift))
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    private func performIndent(outdent: Bool) {
+        flushPendingRename()
+        let selection = selectedRange()
+        let decision = translator.indent(
+            rows: liveRows(),
+            selection: selection,
+            outdent: outdent
+        )
+        run(decision)
+    }
+
+    private func performToggleDone() {
+        flushPendingRename()
+        let decision = translator.toggleDone(rows: liveRows(), selection: selectedRange())
+        run(decision)
+    }
+
+    private func run(_ decision: Decision) {
+        guard case let .dispatch(commands, caretAfter, expectedText) = decision else { return }
+        perform(
+            commands: commands,
+            caretAfter: caretAfter,
+            expectedText: expectedText,
+            pendingRename: nil
+        )
+    }
+
+    private func performUndo(redo: Bool) {
+        flushPendingRename()
+        let before = store.snapshot(column)
+        do {
+            try store.dispatch([redo ? .redo : .undo])
+        } catch {
+            NSSound.beep()
+            store.reloadAll()
+            return
+        }
+        let after = store.snapshot(column)
+        if let changed = changedRow(before: before, after: after) {
+            focusRow(changed)
+        } else {
+            clampSelection()
+        }
+    }
+
+    private func changedRow(before: [TaskRow], after: [TaskRow]) -> String? {
+        let common = min(before.count, after.count)
+        for index in 0..<common where before[index] != after[index] {
+            return after[index].id
+        }
+        if after.count > before.count, common < after.count {
+            return after[common].id
+        }
+        if before.count > after.count {
+            return common < after.count ? after[common].id : after.last?.id
+        }
+        return nil
+    }
+
+    private func focusRow(_ id: String) {
+        guard let index = rows.firstIndex(where: { $0.id == id }),
+              index < paragraphStarts.count
+        else { return }
+        setCaret(paragraphStarts[index])
+    }
+
+    // MARK: - Selection / caret
+
+    private func currentFocus() -> (id: String, offset: Int)? {
+        guard window?.firstResponder === self else { return nil }
+        let selection = selectedRange()
+        let index = paragraphIndex(atOffset: selection.location)
+        guard index < rows.count, index < paragraphStarts.count else { return nil }
+        return (rows[index].id, max(0, selection.location - paragraphStarts[index]))
+    }
+
+    private func setCaret(_ offset: Int) {
+        let length = (string as NSString).length
+        let clamped = min(max(offset, 0), length)
+        setSelectedRange(NSRange(location: clamped, length: 0))
+        if window?.firstResponder === self {
+            scrollRangeToVisible(selectedRange())
+        }
+    }
+
+    private func clampSelection() {
+        let length = (string as NSString).length
+        let selection = selectedRange()
+        if selection.location > length || selection.location + selection.length > length {
+            setSelectedRange(
+                NSRange(location: min(selection.location, length), length: 0)
+            )
+        }
+    }
+
+    // MARK: - Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let row = checkboxRow(at: point) {
+            flushPendingRename()
+            do {
+                try store.dispatch([.toggle(id: row.id)])
+            } catch {
+                NSSound.beep()
+                store.reloadAll()
+            }
+            return
+        }
+
+        let hitTask = paragraphIndex(at: point).map { $0 < rows.count } ?? false
+        super.mouseDown(with: event)
+        if hitTask, event.clickCount == 1 {
+            onTaskTap?()
+        }
+    }
+
+    private func checkboxRow(at point: NSPoint) -> TaskRow? {
+        guard let layoutManager = textLayoutManager else { return nil }
+        let containerPoint = NSPoint(
+            x: point.x - textContainerOrigin.x,
+            y: point.y - textContainerOrigin.y
+        )
+        guard let fragment = layoutManager.textLayoutFragment(for: containerPoint),
+              let index = paragraphIndex(for: fragment.rangeInElement.location),
+              index < rows.count
+        else { return nil }
+
+        let depth = CGFloat(rows[index].depth)
+        let rect = CGRect(
+            x: textContainerOrigin.x + checkboxLead + depth * Layout.nestingStep,
+            y: textContainerOrigin.y + fragment.layoutFragmentFrame.minY
+                + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+            width: Layout.checkboxSize,
+            height: Layout.checkboxSize
+        )
+        return rect.contains(point) ? rows[index] : nil
+    }
+
+    // MARK: - Decoration
+
+    /// Draw the checkbox and the subtask tree line for one paragraph.
+    /// `origin` is the paragraph's fragment origin in view coordinates.
+    func drawTaskDecoration(paragraph index: Int, origin: CGPoint, in context: CGContext) {
+        // A non-Backlog empty column has a single empty paragraph but no row.
+        guard index < rows.count || column == .backlog else { return }
+
+        let isPlaceholder = index >= rows.count
+        let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[index].depth)
+        let state: CheckboxState = isPlaceholder
+            ? .placeholder
+            : (rows[index].done ? .checked : .unchecked)
+
+        let rect = CGRect(
+            x: origin.x + checkboxLead + depth * Layout.nestingStep,
+            y: origin.y + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+            width: Layout.checkboxSize,
+            height: Layout.checkboxSize
+        )
+        drawCheckbox(rect, state: state, in: context)
+        if depth > 0 {
+            drawTreeLine(depth: depth, paragraph: index, origin: origin, in: context)
+        }
+    }
+
+    /// The connector runs from one nesting step below the parent checkbox to
+    /// the child's line centre, then turns right and stops before the child
+    /// checkbox (`design/tokens.md` §6: vertical at the parent checkbox x,
+    /// 4 pt rounded corner, 24 pt step).
+    private func drawTreeLine(
+        depth: CGFloat,
+        paragraph index: Int,
+        origin: CGPoint,
+        in context: CGContext
+    ) {
+        let centerY = origin.y + Typography.taskLineHeight / 2
+        let parentX = origin.x + checkboxLead + (depth - 1) * Layout.nestingStep
+            + Layout.checkboxSize / 2
+        let endX = origin.x + checkboxLead + depth * Layout.nestingStep - 8
+        let startY = parentFirstLineTop(of: index)
+            .map { $0 + (Typography.taskLineHeight - Layout.checkboxSize) / 2
+                + Layout.nestingStep }
+            ?? (centerY - Typography.taskLineHeight - rowSpacing)
+        let radius: CGFloat = 4
+        guard centerY - startY > radius else { return }
+
+        context.saveGState()
+        context.setStrokeColor(Palette.treeLine.nsColor.cgColor)
+        context.setLineWidth(1)
+        context.setLineCap(.round)
+        context.move(to: CGPoint(x: parentX, y: startY))
+        context.addLine(to: CGPoint(x: parentX, y: centerY - radius))
+        context.addArc(
+            tangent1End: CGPoint(x: parentX, y: centerY),
+            tangent2End: CGPoint(x: endX, y: centerY),
+            radius: radius
+        )
+        context.addLine(to: CGPoint(x: endX, y: centerY))
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    /// Top of the first text line of the nearest preceding task one level up.
+    private func parentFirstLineTop(of index: Int) -> CGFloat? {
+        guard index < rows.count else { return nil }
+        let depth = Int(rows[index].depth)
+        guard depth > 0 else { return nil }
+
+        var parent = index - 1
+        while parent >= 0, Int(rows[parent].depth) >= depth {
+            parent -= 1
+        }
+        guard parent >= 0,
+              parent < paragraphStarts.count,
+              let content = textLayoutManager?.textContentManager,
+              let location = content.location(
+                  content.documentRange.location,
+                  offsetBy: paragraphStarts[parent]
+              ),
+              let fragment = textLayoutManager?.textLayoutFragment(for: location)
+        else { return nil }
+        return textContainerOrigin.y + fragment.layoutFragmentFrame.minY
+    }
+
+
+    private func drawCheckbox(
+        _ rect: CGRect,
+        state: CheckboxState,
+        in context: CGContext
+    ) {
+        let radius = Layout.checkboxRadius
+        let borderRect = rect.insetBy(dx: 0.5, dy: 0.5)
+        let path = CGPath(
+            roundedRect: rect,
+            cornerWidth: radius,
+            cornerHeight: radius,
+            transform: nil
+        )
+        let border = CGPath(
+            roundedRect: borderRect,
+            cornerWidth: radius,
+            cornerHeight: radius,
+            transform: nil
+        )
+
+        context.saveGState()
+        switch state {
+        case .unchecked:
+            context.setFillColor(Palette.checkboxOffBG.nsColor.cgColor)
+            context.addPath(path)
+            context.fillPath()
+            context.setStrokeColor(Palette.checkboxOffBorder.nsColor.cgColor)
+        case .checked:
+            context.setFillColor(Palette.checkboxOn.nsColor.cgColor)
+            context.addPath(path)
+            context.fillPath()
+            context.setFillColor(Palette.checkboxOnHighlight.nsColor.cgColor)
+            context.addPath(path)
+            context.fillPath()
+            context.setStrokeColor(Palette.checkboxOn.nsColor.cgColor)
+        case .placeholder:
+            context.setStrokeColor(Palette.checkboxInactiveBorder.nsColor.cgColor)
+        }
+        context.setLineWidth(1)
+        context.addPath(border)
+        context.strokePath()
+        context.restoreGState()
+
+        if state == .checked {
+            drawCheckmark(in: rect, context: context)
+        }
+    }
+
+    private func drawCheckmark(in rect: CGRect, context: CGContext) {
+        let glyph = NSAttributedString(
+            string: Glyph.checkmark,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: Typography.checkmarkSize),
+                .foregroundColor: Palette.textPrimary.nsColor,
+            ]
+        )
+        let size = glyph.size()
+        let point = CGPoint(
+            x: rect.midX - size.width / 2,
+            y: rect.midY - size.height / 2
+        )
+        let graphics = NSGraphicsContext(cgContext: context, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        glyph.draw(at: point)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    // CUSTOM-VIEW: AppKit has no control for a per-task checkbox and subtask
+    // tree line inside a text line, and `NSTextView` has no placeholder
+    // string. Both are painted over the text container: decorations for the
+    // visible paragraphs, then the Backlog placeholder label.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.setStrokeColor(Palette.treeLine.nsColor.cgColor)
-        ctx.setLineWidth(1)
-        ctx.setLineCap(.round)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        drawDecorations(in: dirtyRect, context: context)
+        drawPlaceholder(context: context)
+    }
 
-        for (index, entry) in laidOutRows.enumerated() where entry.depth > 0 {
-            guard let parent = laidOutRows[..<index].last(where: { $0.depth == entry.depth - 1 }) else {
-                continue
+    private func drawDecorations(in dirtyRect: NSRect, context: CGContext) {
+        guard let layoutManager = textLayoutManager,
+              let content = layoutManager.textContentManager
+        else { return }
+
+        layoutManager.ensureLayout(for: content.documentRange)
+        let origin = textContainerOrigin
+        let relativeRect = dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let probe = CGPoint(x: 0, y: max(0, relativeRect.minY) + 1)
+        let start = layoutManager.textLayoutFragment(for: probe)?.rangeInElement.location
+            ?? content.documentRange.location
+
+        _ = layoutManager.enumerateTextLayoutFragments(from: start) { [weak self] fragment in
+            guard let self else { return false }
+            let frame = fragment.layoutFragmentFrame
+            if frame.minY >= relativeRect.maxY { return false }
+            if frame.maxY >= relativeRect.minY,
+               let index = self.paragraphIndex(for: fragment.rangeInElement.location),
+               index < self.rows.count
+            {
+                self.drawTaskDecoration(
+                    paragraph: index,
+                    origin: CGPoint(x: origin.x, y: origin.y + frame.minY),
+                    in: context
+                )
             }
-            let parentCenterX = parent.frame.minX + 8 + CGFloat(parent.depth) * Layout.nestingStep + Layout.checkboxSize / 2
-            let startY = parent.frame.minY + Layout.rowPadY + Layout.checkboxSize + 4
-            let endY = entry.frame.minY + Layout.rowPadY + Layout.checkboxSize / 2
-            let endX = parentCenterX + 8
-            guard endY > startY else { continue }
-
-            let path = CGMutablePath()
-            path.move(to: CGPoint(x: parentCenterX, y: startY))
-            path.addArc(
-                tangent1End: CGPoint(x: parentCenterX, y: endY),
-                tangent2End: CGPoint(x: endX, y: endY),
-                radius: 4
-            )
-            path.addLine(to: CGPoint(x: endX, y: endY))
-            ctx.addPath(path)
-            ctx.strokePath()
+            return true
         }
+    }
+
+    private func drawPlaceholder(context: CGContext) {
+        guard column == .backlog else { return }
+
+        let origin = textContainerOrigin
+        let viewTop = origin.y + placeholderLineTop()
+        let rect = CGRect(
+            x: origin.x + checkboxLead,
+            y: viewTop + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+            width: Layout.checkboxSize,
+            height: Layout.checkboxSize
+        )
+        drawCheckbox(rect, state: .placeholder, in: context)
+
+        let font = NSFont.systemFont(ofSize: Typography.placeholderSize)
+        let lineHeight = Typography.placeholderLineHeight
+        let baseline = viewTop
+            + (lineHeight - (font.ascender - font.descender)) / 2
+            + font.ascender
+        let label = NSAttributedString(
+            string: Strings.placeholder,
+            attributes: [
+                .font: font,
+                .foregroundColor: Palette.textPlaceholder.nsColor,
+            ]
+        )
+        label.draw(at: CGPoint(x: origin.x + textLead, y: baseline - font.ascender))
+    }
+
+    /// Top of the virtual Backlog line in text-container coordinates.
+    ///
+    /// The trailing empty paragraph has no glyphs, so TextKit 2 creates no
+    /// layout fragment for it; the last real paragraph's fragment swallows its
+    /// line box. With no tasks at all there is no layout, and the line starts
+    /// at zero.
+    private func placeholderLineTop() -> CGFloat {
+        guard let layoutManager = textLayoutManager,
+              let content = layoutManager.textContentManager
+        else { return 0 }
+
+        layoutManager.ensureLayout(for: content.documentRange)
+        var lastFrame: CGRect?
+        _ = layoutManager.enumerateTextLayoutFragments(from: nil) { fragment in
+            lastFrame = fragment.layoutFragmentFrame
+            return true
+        }
+        guard let lastFrame else { return 0 }
+        return lastFrame.maxY - Typography.taskLineHeight
+    }
+
+    private func paragraphIndex(forSection id: String) -> Int? {
+        rows.firstIndex(where: { $0.id == id })
     }
 }

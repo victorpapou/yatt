@@ -1,4 +1,5 @@
 import AppKit
+import YattFFIBindings
 import YattUI
 
 /// The main split item's content: the window titlebar strip (search + avatar),
@@ -14,8 +15,9 @@ import YattUI
 /// - the trailing edge follows the safe area, so the columns stop at the
 ///   inspector while the background runs underneath it.
 final class BoardView: NSView {
+    private let store: BoardStore
     private let columnsScroll = NSScrollView()
-    private let columnsContainer = ColumnsContainerView()
+    private let columnsContainer: ColumnsContainerView
 
     private let appTitle = designLabel(
         Strings.appTitle,
@@ -81,13 +83,24 @@ final class BoardView: NSView {
     var onPomodoro: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+        fatalError("use init(store:)")
+    }
+
+    init(store: BoardStore) {
+        self.store = store
+        self.columnsContainer = ColumnsContainerView(store: store)
+        super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Palette.contentBG.nsColor.cgColor
 
         configureTitlebarRow()
         configureHeaderRow()
         configureColumns()
+
+        store.onChange = { [weak self] _ in
+            self?.applySnapshots()
+        }
+        applySnapshots()
 
         searchButton.setAction { [weak self] in self?.onSearch?() }
         avatarView.addGestureRecognizer(
@@ -101,6 +114,16 @@ final class BoardView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+
+    /// Rebuild every column from the current store snapshots.
+    func applySnapshots() {
+        columnsContainer.applySnapshots()
+    }
+
+    /// Commit any text still waiting for the 300 ms `Rename` debounce.
+    func flushPendingEdits() {
+        columnsContainer.flushPendingEdits()
+    }
 
     // MARK: - Build
 
@@ -228,6 +251,7 @@ final class BoardView: NSView {
 /// Flipped container inside the horizontal scroll view: lays out the four
 /// columns and draws the header underline + column dividers.
 private final class ColumnsContainerView: NSView {
+    private let store: BoardStore
     private var columnViews: [ColumnView] = []
     /// Tap on any task row in any column.
     var onTaskTap: (() -> Void)? {
@@ -236,17 +260,31 @@ private final class ColumnsContainerView: NSView {
 
     override var isFlipped: Bool { true }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        for column in ColumnID.allCases {
-            let view = ColumnView(column: column)
+    init(store: BoardStore) {
+        self.store = store
+        super.init(frame: .zero)
+        for column in ColumnId.all {
+            let view = ColumnView(column: column, store: store)
             columnViews.append(view)
             addSubview(view)
         }
+        applySnapshots()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func applySnapshots() {
+        for view in columnViews {
+            view.apply(snapshot: store.snapshot(view.column))
+        }
+    }
+
+    func flushPendingEdits() {
+        for view in columnViews {
+            view.flushPendingEdits()
+        }
+    }
 
     func layoutColumns(width: CGFloat, height: CGFloat) {
         for (index, view) in columnViews.enumerated() {

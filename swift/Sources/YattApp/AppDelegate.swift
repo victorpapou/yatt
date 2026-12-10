@@ -9,6 +9,7 @@ import YattUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var scene: MainWindowFactory.Scene?
     private(set) var core: Core?
+    private(set) var store: BoardStore?
     private let listener = CoreListenerBridge()
     private var flushTimer: Timer?
 
@@ -24,13 +25,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )[0]
         let dataDir = support.appendingPathComponent("Yatt", isDirectory: true).path
 
-        listener.onColumnsChanged = { [weak self] in
+        let core = try! Core.open(dataDir: dataDir, listener: listener)
+        let store = BoardStore(core: core)
+        listener.onColumnsChanged = { [weak self, weak store] columns in
+            store?.reload(columns: columns)
             self?.scheduleFlush()
         }
 
-        core = try! Core.open(dataDir: dataDir, listener: listener)
+        self.core = core
+        self.store = store
 
-        let scene = MainWindowFactory.make()
+        let scene = MainWindowFactory.make(store: store)
         scene.board.onTaskTap = { [weak scene] in scene?.showInspector() }
         self.scene = scene
         scene.show()
@@ -38,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         flushTimer?.invalidate()
+        scene?.board.flushPendingEdits()
         try? core?.flush()
         scene?.persistPaneState()
     }

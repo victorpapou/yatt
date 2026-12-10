@@ -29,13 +29,31 @@ if CommandLine.arguments.contains("--snapshot") {
     // Match the dark mock for native materials (inspector glass, buttons).
     application.appearance = NSAppearance(named: .darkAqua)
 
+    // A throwaway core seeded through the real commands, so the snapshot
+    // exercises the same snapshot -> text path as the app.
+    let temp = FileManager.default.temporaryDirectory
+        .appendingPathComponent("YattSnapshot-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+    let listener = CoreListenerBridge()
+    let core = try! Core.open(dataDir: temp.path, listener: listener)
+    #if DEBUG
+    SnapshotBoard.seed(core: core)
+    #endif
+    let store = BoardStore(core: core)
+
     // Render the real shell (split view, inspector overlay, safe areas), not
     // a detached board: the snapshot must show what the window shows.
     let scene = MainWindowFactory.make(
+        store: store,
         paneWidth: Layout.paneWidth,
         collapsed: false,
         autosave: false
     )
+    // Match the Sketch window's inner size (3012×1890 image minus its 32.5 pt
+    // border): four 300 pt columns plus the 400 pt inspector, i.e. the width
+    // at which the board can be compared with the mock pixel for pixel. The
+    // app's own default stays 1280 × 800.
+    scene.window.setContentSize(NSSize(width: 1440, height: 879))
     scene.window.orderBack(nil)
     scene.window.contentView?.layoutSubtreeIfNeeded()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))

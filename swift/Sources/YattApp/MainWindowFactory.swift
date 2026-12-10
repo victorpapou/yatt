@@ -157,6 +157,7 @@ final class MainWindowFactory {
     }
 
     static func make(
+        store: BoardStore,
         paneWidth requestedWidth: CGFloat? = nil,
         collapsed requestedCollapsed: Bool? = nil,
         autosave: Bool = true
@@ -204,7 +205,7 @@ final class MainWindowFactory {
         split.splitView.autosaveName = autosave ? splitAutosaveName : nil
 
         // ---- Item 1: header + columns -----------------------------------
-        let board = BoardView()
+        let board = BoardView(store: store)
         let mainVC = NSViewController()
         if #available(macOS 26.0, *) {
             let extensionView = NSBackgroundExtensionView()
