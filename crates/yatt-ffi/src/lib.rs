@@ -9,6 +9,8 @@
 //! (the main thread). `Core` itself stays `Send + Sync` because it holds no
 //! document state — every method borrows the thread-local board.
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::sync::Arc;
 

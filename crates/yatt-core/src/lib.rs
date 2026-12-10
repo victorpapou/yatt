@@ -5,6 +5,8 @@
 //! Everything here must be called from the thread that opened the `Board`;
 //! `Board` itself is not `Send`/`Sync` because `Document` is not.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -208,47 +210,22 @@ enum Op {
     Move(MoveRecord),
 }
 
-/// Temporarily swaps temporary validation copies into `Board::docs` and puts
-/// the real documents (plus a pending op) back when dropped. This guarantees
-/// the board never keeps validation copies, even when the batch fails early or
-/// a sub-command panics.
-struct DocsSwap {
-    docs: *mut [Document; 4],
-    pending: *mut Option<Op>,
-    saved_docs: Option<[Document; 4]>,
-    saved_pending: Option<Op>,
+/// The four column documents plus the one-shot move record they may produce.
+/// Command execution takes `&mut Docs` and `&mut Option<Op>` explicitly, so a
+/// batch can validate against private copies without ever swapping the real
+/// documents out of the board.
+#[derive(Default)]
+struct Docs {
+    columns: [Document; 4],
 }
 
-impl DocsSwap {
-    /// Replace `*docs` with `copies` and stash the originals. The caller must
-    /// keep `docs`/`pending` pointing at the same `Board` fields until the
-    /// guard is dropped.
-    fn install(docs: *mut [Document; 4], pending: *mut Option<Op>, copies: [Document; 4]) -> Self {
-        // SAFETY: both pointers come from `addr_of_mut!` on live `Board`
-        // fields and stay valid until the guard is dropped within the same
-        // call.
-        let saved_docs = unsafe { Some(std::mem::replace(&mut *docs, copies)) };
-        let saved_pending = unsafe { (&mut *pending).take() };
-        Self {
-            docs,
-            pending,
-            saved_docs,
-            saved_pending,
-        }
+impl Docs {
+    fn get(&self, column: ColumnId) -> &Document {
+        &self.columns[column.index()]
     }
-}
 
-impl Drop for DocsSwap {
-    fn drop(&mut self) {
-        let Some(saved_docs) = self.saved_docs.take() else {
-            return;
-        };
-        // SAFETY: see `install`. No other reference to the board is alive at
-        // drop time (the explicit `drop` or unwinding happens between calls).
-        unsafe {
-            *self.docs = saved_docs;
-            *self.pending = self.saved_pending.take();
-        }
+    fn get_mut(&mut self, column: ColumnId) -> &mut Document {
+        &mut self.columns[column.index()]
     }
 }
 
@@ -271,7 +248,7 @@ fn is_batch_command(command: &Command) -> bool {
 pub struct Board {
     root: PathBuf,
     dir: PathBuf,
-    docs: [Document; 4],
+    docs: Docs,
     dirty: [bool; 4],
     settings: Settings,
     undo_ops: Vec<Op>,
@@ -303,14 +280,14 @@ impl Board {
             }
             docs.push(document);
         }
-        let docs: [Document; 4] = docs
+        let columns: [Document; 4] = docs
             .try_into()
             .map_err(|_| CoreError::Storage("column count".into()))?;
 
         Ok(Self {
+            docs: Docs { columns },
             root: data_dir.to_path_buf(),
             dir: columns_dir,
-            docs,
             dirty: [false; 4],
             settings: load_settings(&data_dir.join("settings.json")),
             undo_ops: Vec::new(),
@@ -329,13 +306,13 @@ impl Board {
 
     /// All tasks of a column in display order.
     pub fn snapshot(&self, column: ColumnId) -> Vec<TaskRow> {
-        task_rows(&self.docs[column.index()])
+        task_rows(self.docs.get(column))
     }
 
     /// Direct child tasks of `id`, in order. Searches every column.
     pub fn children(&self, id: &str) -> Vec<TaskRow> {
         let mut rows = Vec::new();
-        for document in &self.docs {
+        for document in &self.docs.columns {
             for row in task_rows(document) {
                 if row.parent.as_deref() == Some(id) {
                     rows.push(row);
@@ -350,105 +327,75 @@ impl Board {
     pub fn dispatch(&mut self, command: Command) -> Result<u64, CoreError> {
         let command_id = self.next_id();
         let mut open = Vec::new();
-        let _columns = match &command {
+        match &command {
             Command::Batch { commands } => {
                 self.dispatch_batch(commands, command_id)?;
-                Vec::new()
             }
             Command::Undo => {
                 self.undo(command_id)?;
-                Vec::new()
             }
             Command::Redo => {
                 self.redo(command_id)?;
-                Vec::new()
             }
             Command::Move { ids, to, after } => {
                 if ids.is_empty() {
                     return Ok(command_id);
                 }
-                let (from, _) = self.locate(&ids[0])?;
+                let (from, _) = Self::locate(&self.docs, &ids[0])?;
                 for id in &ids[1..] {
-                    let (column, _) = self.locate(id)?;
+                    let (column, _) = Self::locate(&self.docs, id)?;
                     if column != from {
                         return Err(CoreError::InvalidMove);
                     }
                 }
                 let moved_columns = if from == *to {
-                    self.move_within(from, ids, after.as_deref())?;
+                    Self::move_within(&mut self.docs, from, ids, after.as_deref())?;
                     vec![from]
                 } else {
-                    self.move_across(from, *to, ids, after.as_deref())?
+                    Self::move_across(
+                        &mut self.docs,
+                        &mut self.pending_op,
+                        from,
+                        *to,
+                        ids,
+                        after.as_deref(),
+                    )?
                 };
                 // `move_within` produced a doc-level change; `move_across`
                 // produced a manual record. Rebuild the op for the log.
-                match self.pending_op.take() {
-                    Some(op) => self.after_mutation(command_id, &moved_columns, op),
-                    None => self.after_mutation(
-                        command_id,
-                        &moved_columns,
-                        Op::Doc { columns: moved_columns.clone() },
-                    ),
-                }
-                Vec::new()
+                let op = self
+                    .pending_op
+                    .take()
+                    .unwrap_or_else(|| Op::Doc { columns: moved_columns.clone() });
+                self.after_mutation(command_id, &moved_columns, op);
             }
             Command::SetAutoMoveDone { enabled } => {
                 if self.settings.auto_move_done != *enabled {
                     self.settings.auto_move_done = *enabled;
                     self.save_settings()?;
                 }
-                Vec::new()
             }
-            Command::Create { column, after, parent, title } => {
-                let columns = self
-                    .run(&Command::Create {
-                        column: *column,
-                        after: after.clone(),
-                        parent: parent.clone(),
-                        title: title.clone(),
-                    }, &mut open)?;
-                self.close_groups(&mut open, &columns);
-                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
-                columns
+            Command::Create { .. }
+            | Command::Rename { .. }
+            | Command::Toggle { .. }
+            | Command::Delete { .. }
+            | Command::Indent { .. }
+            | Command::Outdent { .. } => {
+                let columns = Self::run(
+                    &mut self.docs,
+                    &mut self.pending_op,
+                    self.settings,
+                    &command,
+                    &mut open,
+                )?;
+                Self::close_groups(&mut self.docs, &mut open, &columns);
+                let op = self
+                    .pending_op
+                    .take()
+                    .unwrap_or_else(|| Op::Doc { columns: columns.clone() });
+                self.after_mutation(command_id, &columns, op);
             }
-            Command::Rename { id, title } => {
-                let columns = self
-                    .run(&Command::Rename {
-                        id: id.clone(),
-                        title: title.clone(),
-                    }, &mut open)?;
-                self.close_groups(&mut open, &columns);
-                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
-                columns
-            }
-            Command::Toggle { id } => {
-                let columns = self.run(&Command::Toggle { id: id.clone() }, &mut open)?;
-                self.close_groups(&mut open, &columns);
-                match self.pending_op.take() {
-                    Some(op) => self.after_mutation(command_id, &columns, op),
-                    None => self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() }),
-                }
-                columns
-            }
-            Command::Delete { ids } => {
-                let columns = self.run(&Command::Delete { ids: ids.clone() }, &mut open)?;
-                self.close_groups(&mut open, &columns);
-                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
-                columns
-            }
-            Command::Indent { id } => {
-                let columns = self.run(&Command::Indent { id: id.clone() }, &mut open)?;
-                self.close_groups(&mut open, &columns);
-                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
-                columns
-            }
-            Command::Outdent { id } => {
-                let columns = self.run(&Command::Outdent { id: id.clone() }, &mut open)?;
-                self.close_groups(&mut open, &columns);
-                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
-                columns
-            }
-        };
+        }
         Ok(command_id)
     }
 
@@ -468,34 +415,40 @@ impl Board {
         if commands.iter().any(|command| !is_batch_command(command)) {
             return Err(CoreError::InvalidCommand);
         }
-        // Transactional pass: run the whole batch against temporary copies of
-        // the column documents. Only when every sub-command succeeds do we run
-        // it for real, inside one history group; when any sub-command fails we
-        // return the error and leave the real documents and their undo/redo
-        // history completely untouched.
-        let snapshots: [Vec<u8>; 4] = ColumnId::ALL
-            .map(|column| self.docs[column.index()].encode_state());
-        let mut copies: [Document; 4] = Default::default();
-        for (index, bytes) in snapshots.iter().enumerate() {
-            copies[index].apply_update(bytes).map_err(|error| CoreError::Storage(error.to_string()))?;
+        // Validation pass: run the whole batch against private copies of the
+        // column documents. Only when every sub-command succeeds do we run it
+        // for real, inside one history group; the real documents and their
+        // undo/redo history are never swapped or touched by a failed batch.
+        let mut copies = Docs::default();
+        for column in ColumnId::ALL {
+            let bytes = self.docs.get(column).encode_state();
+            copies
+                .get_mut(column)
+                .apply_update(&bytes)
+                .map_err(|error| CoreError::Storage(error.to_string()))?;
         }
-        // `DocsSwap` restores the real documents and any pending op on every
-        // exit path, including an early error or a panic inside `run_batch`.
-        let docs_ptr = std::ptr::addr_of_mut!(self.docs);
-        let pending_ptr = std::ptr::addr_of_mut!(self.pending_op);
-        let guard = DocsSwap::install(docs_ptr, pending_ptr, copies);
-        let validation = self.run_batch(commands, &mut Vec::new());
-        drop(guard);
-        // The real documents were never touched by a failed batch.
-        validation?;
+        let mut validation_pending = None;
+        Self::run_batch(
+            &mut copies,
+            &mut validation_pending,
+            self.settings,
+            commands,
+            &mut Vec::new(),
+        )?;
 
         // Commit pass: one history group over all sub-commands of the batch.
         let mut open = Vec::new();
-        let columns = self.run_batch(commands, &mut open)?;
+        let columns = Self::run_batch(
+            &mut self.docs,
+            &mut self.pending_op,
+            self.settings,
+            commands,
+            &mut open,
+        )?;
         let mut columns = columns;
         columns.sort_by_key(|c| c.index());
         columns.dedup();
-        self.close_groups(&mut open, &columns);
+        Self::close_groups(&mut self.docs, &mut open, &columns);
         // The batch records one doc-level undo entry over every touched column;
         // any per-command move marker is irrelevant here.
         self.pending_op = None;
@@ -503,16 +456,18 @@ impl Board {
         Ok(command_id)
     }
 
-    /// Run every sub-command of a batch against the current documents,
-    /// accumulating the touched columns.
+    /// Run every sub-command of a batch against `docs`, accumulating the
+    /// touched columns.
     fn run_batch(
-        &mut self,
+        docs: &mut Docs,
+        pending: &mut Option<Op>,
+        settings: Settings,
         commands: &[Command],
         open: &mut Vec<ColumnId>,
     ) -> Result<Vec<ColumnId>, CoreError> {
         let mut columns: Vec<ColumnId> = Vec::new();
         for command in commands {
-            columns.extend(self.run(command, open)?);
+            columns.extend(Self::run(docs, pending, settings, command, open)?);
         }
         Ok(columns)
     }
@@ -520,11 +475,11 @@ impl Board {
     /// Close the history group opened for a column through `open`, if any.
     /// Called once per standalone command (via `dispatch`) or once per batch
     /// (after all of its sub-commands have run).
-    fn close_groups(&mut self, open: &mut Vec<ColumnId>, columns: &[ColumnId]) {
+    fn close_groups(docs: &mut Docs, open: &mut Vec<ColumnId>, columns: &[ColumnId]) {
         for column in columns {
             if open.contains(column) {
-                self.docs[column.index()].end_history_group();
-                open.retain(|c| *c != *column);
+                docs.get_mut(*column).end_history_group();
+                open.retain(|c| c != column);
             }
         }
     }
@@ -533,7 +488,9 @@ impl Board {
     /// of each affected document through `open`. The caller closes groups via
     /// `close_groups`. Returns the columns the command touched.
     fn run(
-        &mut self,
+        docs: &mut Docs,
+        pending: &mut Option<Op>,
+        settings: Settings,
         command: &Command,
         open: &mut Vec<ColumnId>,
     ) -> Result<Vec<ColumnId>, CoreError> {
@@ -542,7 +499,7 @@ impl Board {
                 let column = *column;
                 let touched = vec![column];
                 {
-                    let doc = &mut self.docs[column.index()];
+                    let doc = docs.get_mut(column);
                     doc.stop_capturing();
                     let needs_group = !open.contains(&column);
                     if needs_group {
@@ -555,20 +512,25 @@ impl Board {
                     };
                     check_sibling(doc, &list, after.as_deref())?;
                     let spec = task_spec(title);
-                    let before = after
-                        .as_ref()
-                        .map(|id| next_sibling(doc, id))
-                        .transpose()?
-                        .flatten();
+                    let before = match after {
+                        Some(id) => next_sibling(doc, id)?,
+                        // No anchor with a parent means "first subtask of
+                        // `parent`"; without a parent it appends at the end.
+                        None if parent.is_some() => doc
+                            .children(Some(&list))
+                            .first()
+                            .map(|section| section.id.clone()),
+                        None => None,
+                    };
                     doc.insert_block(Some(&list), before.as_deref(), &spec).map_err(invalid)?;
                 }
                 Ok(touched)
             }
             Command::Rename { id, title } => {
-                let (column, _) = self.locate(id)?;
+                let (column, _) = Self::locate(docs, id)?;
                 let touched = vec![column];
                 {
-                    let doc = &mut self.docs[column.index()];
+                    let doc = docs.get_mut(column);
                     doc.stop_capturing();
                     let needs_group = !open.contains(&column);
                     if needs_group {
@@ -580,23 +542,23 @@ impl Board {
                 Ok(touched)
             }
             Command::Toggle { id } => {
-                let (column, section) = self.locate(id)?;
+                let (column, section) = Self::locate(docs, id)?;
                 let mut touched = vec![column];
                 let done = match section.kind {
                     SectionKind::ListItem { checked } => checked.unwrap_or(false),
                     _ => return Err(CoreError::InvalidMove),
                 };
                 if !done
-                    && self.settings.auto_move_done
+                    && settings.auto_move_done
                     && column != ColumnId::Done
-                    && !has_task_ancestor(&self.docs[column.index()], &section)
+                    && !has_task_ancestor(docs.get(column), &section)
                 {
-                    self.toggle_move_to_done(column, id)?;
+                    Self::toggle_move_to_done(docs, pending, column, id)?;
                     touched.push(ColumnId::Done);
                     return Ok(touched);
                 }
                 {
-                    let doc = &mut self.docs[column.index()];
+                    let doc = docs.get_mut(column);
                     doc.stop_capturing();
                     let needs_group = !open.contains(&column);
                     if needs_group {
@@ -619,14 +581,14 @@ impl Board {
                 }
                 let mut by_column: HashMap<ColumnId, Vec<String>> = HashMap::new();
                 for id in ids {
-                    let (column, _) = self.locate(id)?;
+                    let (column, _) = Self::locate(docs, id)?;
                     by_column.entry(column).or_default().push(id.clone());
                 }
                 let mut columns = Vec::new();
                 for (column_key, column_ids) in &by_column {
                     let column = *column_key;
                     {
-                        let doc = &mut self.docs[column.index()];
+                        let doc = docs.get_mut(column);
                         let needs_group = !open.contains(&column);
                         if needs_group {
                             open.push(column);
@@ -648,10 +610,10 @@ impl Board {
                 Ok(columns)
             }
             Command::Indent { id } => {
-                let (column, _) = self.locate(id)?;
+                let (column, _) = Self::locate(docs, id)?;
                 let touched = vec![column];
                 {
-                    let doc = &mut self.docs[column.index()];
+                    let doc = docs.get_mut(column);
                     doc.stop_capturing();
                     let needs_group = !open.contains(&column);
                     if needs_group {
@@ -664,10 +626,10 @@ impl Board {
                 Ok(touched)
             }
             Command::Outdent { id } => {
-                let (column, _) = self.locate(id)?;
+                let (column, _) = Self::locate(docs, id)?;
                 let touched = vec![column];
                 {
-                    let doc = &mut self.docs[column.index()];
+                    let doc = docs.get_mut(column);
                     doc.stop_capturing();
                     let needs_group = !open.contains(&column);
                     if needs_group {
@@ -698,7 +660,7 @@ impl Board {
             if !self.dirty[column.index()] {
                 continue;
             }
-            let bytes = self.docs[column.index()].encode_state();
+            let bytes = self.docs.get(column).encode_state();
             let path = self.dir.join(format!("{}.ydoc", column.file_name()));
             let tmp = path.with_extension("ydoc.tmp");
             fs::write(&tmp, &bytes).map_err(storage)?;
@@ -722,8 +684,7 @@ impl Board {
     /// event emission and undo-log bookkeeping.
     fn after_mutation(&mut self, command_id: u64, columns: &[ColumnId], op: Op) {
         for column in columns {
-            let doc = &mut self.docs[column.index()];
-            ensure_task_ids(doc);
+            ensure_task_ids(self.docs.get_mut(*column));
             self.dirty[column.index()] = true;
         }
         self.version += 1;
@@ -739,9 +700,9 @@ impl Board {
         self.redo_ops.clear();
     }
 
-    fn locate(&self, id: &str) -> Result<(ColumnId, Section), CoreError> {
+    fn locate(docs: &Docs, id: &str) -> Result<(ColumnId, Section), CoreError> {
         for column in ColumnId::ALL {
-            if let Some(section) = find_section(&self.docs[column.index()], id) {
+            if let Some(section) = find_section(docs.get(column), id) {
                 return Ok((column, section));
             }
         }
@@ -758,8 +719,8 @@ impl Board {
         };
         match &mut op {
             Op::Doc { columns } => {
-                for column in columns.iter().rev() {
-                    self.docs[column.index()].undo();
+                for column in columns.iter().rev().copied() {
+                    self.docs.get_mut(column).undo();
                     self.dirty[column.index()] = true;
                 }
             }
@@ -785,8 +746,8 @@ impl Board {
         };
         match &mut op {
             Op::Doc { columns } => {
-                for column in columns.iter() {
-                    self.docs[column.index()].redo();
+                for column in columns.iter().copied() {
+                    self.docs.get_mut(column).redo();
                     self.dirty[column.index()] = true;
                 }
             }
@@ -805,12 +766,12 @@ impl Board {
     /// Reorder inside one column through the document's own `move_sections`,
     /// so the crate's undo manager handles it.
     fn move_within(
-        &mut self,
+        docs: &mut Docs,
         column: ColumnId,
         ids: &[String],
         after: Option<&str>,
     ) -> Result<(), CoreError> {
-        let doc = &mut self.docs[column.index()];
+        let doc = docs.get_mut(column);
         doc.stop_capturing();
         let list = ensure_root_list(doc)?;
         let before = after
@@ -825,7 +786,8 @@ impl Board {
 
     /// Move tasks between two column documents as one manual undo record.
     fn move_across(
-        &mut self,
+        docs: &mut Docs,
+        pending: &mut Option<Op>,
         from: ColumnId,
         to: ColumnId,
         ids: &[String],
@@ -833,7 +795,7 @@ impl Board {
     ) -> Result<Vec<ColumnId>, CoreError> {
         // Read phase: specs and restore anchors, before anything is removed.
         let (items, anchor_dst) = {
-            let src = &self.docs[from.index()];
+            let src = docs.get(from);
             let mut items = Vec::with_capacity(ids.len());
             for id in ids {
                 let section = find_section(src, id).ok_or(CoreError::NotFound)?;
@@ -845,7 +807,7 @@ impl Board {
                     anchor_src: next_sibling(src, id)?,
                 });
             }
-            let dst = &self.docs[to.index()];
+            let dst = docs.get(to);
             let anchor_dst = match after {
                 Some(id) => {
                     let list = root_list_id(dst).ok_or(CoreError::InvalidMove)?;
@@ -856,7 +818,7 @@ impl Board {
             };
             (items, anchor_dst)
         };
-        self.commit_move(from, to, items, anchor_dst)?;
+        Self::commit_move(docs, pending, from, to, items, anchor_dst)?;
         Ok(vec![from, to])
     }
 
@@ -864,17 +826,22 @@ impl Board {
     /// check the box and move the subtree to the top of Done in one step.
     /// The checked flag is baked into the inserted spec; undo restores the
     /// original (unchecked) spec, so one `⌘Z` reverts both.
-    fn toggle_move_to_done(&mut self, from: ColumnId, id: &str) -> Result<(), CoreError> {
+    fn toggle_move_to_done(
+        docs: &mut Docs,
+        pending: &mut Option<Op>,
+        from: ColumnId,
+        id: &str,
+    ) -> Result<(), CoreError> {
         let to = ColumnId::Done;
         let (item, anchor_dst) = {
-            let src = &self.docs[from.index()];
+            let src = docs.get(from);
             let section = find_section(src, id).ok_or(CoreError::NotFound)?;
             let restore = spec_of(src, &section)?;
             let mut insert = restore.clone();
             insert.kind = SectionKind::ListItem {
                 checked: Some(true),
             };
-            let dst = &self.docs[to.index()];
+            let dst = docs.get(to);
             // Insert before the first existing task = top of the column.
             let anchor_dst = root_list_id(dst)
                 .and_then(|list| dst.children(Some(&list)).first().map(|c| c.id.clone()));
@@ -888,19 +855,20 @@ impl Board {
                 anchor_dst,
             )
         };
-        self.commit_move(from, to, vec![item], anchor_dst)
+        Self::commit_move(docs, pending, from, to, vec![item], anchor_dst)
     }
 
     /// Shared tail of `move_across`/`toggle_move_to_done`: remove from the
     /// source, insert into the target, record one manual undo op.
     fn commit_move(
-        &mut self,
+        docs: &mut Docs,
+        pending: &mut Option<Op>,
         from: ColumnId,
         to: ColumnId,
         items: Vec<MoveItem>,
         anchor_dst: Option<String>,
     ) -> Result<(), CoreError> {
-        let (src, dst) = two_docs(&mut self.docs, from, to);
+        let (src, dst) = two_docs(&mut docs.columns, from, to);
         src.begin_history_group();
         for item in &items {
             src.remove_section(&item.id).map_err(invalid)?;
@@ -931,7 +899,7 @@ impl Board {
             restored_ids: None,
             in_target: true,
         };
-        self.pending_op = Some(Op::Move(record));
+        *pending = Some(Op::Move(record));
         Ok(())
     }
 
@@ -939,7 +907,7 @@ impl Board {
         debug_assert!(record.in_target);
         // Remove the copies from the target, restore the specs in the source.
         {
-            let dst = &mut self.docs[record.to.index()];
+            let dst = self.docs.get_mut(record.to);
             dst.begin_history_group();
             for id in &record.live_ids {
                 dst.remove_section(id).map_err(invalid)?;
@@ -947,7 +915,7 @@ impl Board {
             dst.end_history_group();
             dst.stop_capturing();
         }
-        let src = &mut self.docs[record.from.index()];
+        let src = self.docs.get_mut(record.from);
         src.begin_history_group();
         let mut restored = Vec::with_capacity(record.specs.len());
         let list = ensure_root_list(src)?;
@@ -973,7 +941,7 @@ impl Board {
         debug_assert!(!record.in_target);
         let ids = record.restored_ids.take().ok_or(CoreError::InvalidMove)?;
         {
-            let src = &mut self.docs[record.from.index()];
+            let src = self.docs.get_mut(record.from);
             src.begin_history_group();
             for id in &ids {
                 src.remove_section(id).map_err(invalid)?;
@@ -981,7 +949,7 @@ impl Board {
             src.end_history_group();
             src.stop_capturing();
         }
-        let dst = &mut self.docs[record.to.index()];
+        let dst = self.docs.get_mut(record.to);
         dst.begin_history_group();
         let list = ensure_root_list(dst)?;
         let mut live = Vec::with_capacity(record.redo_specs.len());
@@ -1809,16 +1777,24 @@ mod tests {
             .map(|row| row.id.clone())
             .collect();
         // B has subtasks that are *not* part of the selection: deleting B must
-        // promote them to B's parent level instead of dropping them.
+        // promote them to B's parent level instead of dropping them. The
+        // second one is anchored to the first because a parentless `Create`
+        // now inserts at the top of the subtask list.
+        let mut previous_subtask = None;
         for title in ["b1", "b2"] {
             board
                 .dispatch(Command::Create {
                     column: ColumnId::Backlog,
-                    after: None,
+                    after: previous_subtask.clone(),
                     parent: Some(ids[1].clone()),
                     title: title.into(),
                 })
                 .unwrap();
+            previous_subtask = board
+                .snapshot(ColumnId::Backlog)
+                .into_iter()
+                .rfind(|row| row.parent.as_deref() == Some(ids[1].as_str()))
+                .map(|row| row.id);
         }
         assert_eq!(board.snapshot(ColumnId::Backlog).len(), 5);
 
@@ -1887,6 +1863,39 @@ mod tests {
         assert_eq!(rows[1].depth, 1);
         assert_eq!(rows[2].depth, 1);
         assert_eq!(rows[2].parent.as_deref(), rows[1].parent.as_deref());
+    }
+
+    #[test]
+    fn create_without_anchor_is_first_subtask() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        let parent_id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(parent_id.clone()),
+                title: "existing".into(),
+            })
+            .unwrap();
+        let existing_id = board.snapshot(ColumnId::Backlog)[1].id.clone();
+
+        // No sibling anchor + a parent means "make it the first subtask".
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(parent_id),
+                title: "first".into(),
+            })
+            .unwrap();
+
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].title, "first");
+        assert_eq!(rows[1].depth, 1);
+        assert_eq!(rows[2].title, "existing");
+        assert_eq!(rows[2].id, existing_id);
     }
 
     #[test]
