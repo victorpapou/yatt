@@ -40,9 +40,13 @@ pub struct TaskRow {
 
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum Command {
+    Batch {
+        commands: Vec<Command>,
+    },
     Create {
         column: ColumnId,
         after: Option<String>,
+        parent: Option<String>,
         title: String,
     },
     Rename {
@@ -82,6 +86,7 @@ pub struct Settings {
 pub enum CoreError {
     NotFound,
     InvalidMove,
+    InvalidCommand,
     Storage(String),
 }
 
@@ -90,6 +95,7 @@ impl std::fmt::Display for CoreError {
         match self {
             CoreError::NotFound => write!(f, "task not found"),
             CoreError::InvalidMove => write!(f, "invalid move"),
+            CoreError::InvalidCommand => write!(f, "invalid command"),
             CoreError::Storage(message) => write!(f, "storage: {message}"),
         }
     }
@@ -233,13 +239,18 @@ fn task_row(row: CoreTaskRow) -> TaskRow {
 
 fn to_core_command(cmd: Command) -> CoreCommand {
     match cmd {
+        Command::Batch { commands } => CoreCommand::Batch {
+            commands: commands.into_iter().map(to_core_command).collect(),
+        },
         Command::Create {
             column,
             after,
+            parent,
             title,
         } => CoreCommand::Create {
             column: to_core_column(column),
             after,
+            parent,
             title,
         },
         Command::Rename { id, title } => CoreCommand::Rename { id, title },
@@ -262,6 +273,7 @@ fn map_error(error: yatt_core::CoreError) -> CoreError {
     match error {
         yatt_core::CoreError::NotFound => CoreError::NotFound,
         yatt_core::CoreError::InvalidMove => CoreError::InvalidMove,
+        yatt_core::CoreError::InvalidCommand => CoreError::InvalidCommand,
         yatt_core::CoreError::Storage(message) => CoreError::Storage(message),
     }
 }
@@ -273,8 +285,11 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// One `columns_changed` notification as delivered through the listener.
+    type ListenerCall = (Vec<ColumnId>, u64, Option<u64>);
+
     struct RecordingListener {
-        calls: Mutex<Vec<(Vec<ColumnId>, u64, Option<u64>)>>,
+        calls: Mutex<Vec<ListenerCall>>,
     }
 
     impl CoreListener for RecordingListener {
@@ -301,6 +316,7 @@ mod tests {
             .dispatch(Command::Create {
                 column: ColumnId::Backlog,
                 after: None,
+                parent: None,
                 title: "smoke".into(),
             })
             .unwrap();

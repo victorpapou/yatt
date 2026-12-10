@@ -5,7 +5,7 @@
 //! Everything here must be called from the thread that opened the `Board`;
 //! `Board` itself is not `Send`/`Sync` because `Document` is not.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -89,10 +89,22 @@ pub struct TaskRow {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// One user action, possibly several text edits. Executed as a single
+    /// undo step; if any sub-command fails the batch stops with the error and
+    /// has no effect on the undo stack (the failed sub-command leaves the
+    /// document as it was before it failed).
+    Batch {
+        commands: Vec<Command>,
+    },
     Create {
         column: ColumnId,
-        /// Insert after this task; `None` appends at the end.
+        /// Insert after this task; `None` appends at the end. For a subtask
+        /// (`parent` set) this is the sibling anchor inside the parent task's
+        /// list.
         after: Option<String>,
+        /// Parent task whose children receive the new task. `None` = top-level
+        /// task of the column.
+        parent: Option<String>,
         title: String,
     },
     Rename {
@@ -127,6 +139,9 @@ pub enum Command {
 pub enum CoreError {
     NotFound,
     InvalidMove,
+    /// A command was not allowed in the given position (e.g. `Undo`, `Redo`,
+    /// `SetAutoMoveDone` or a nested `Batch` inside a `Batch`).
+    InvalidCommand,
     Storage(String),
 }
 
@@ -135,6 +150,7 @@ impl fmt::Display for CoreError {
         match self {
             CoreError::NotFound => write!(f, "task not found"),
             CoreError::InvalidMove => write!(f, "invalid move"),
+            CoreError::InvalidCommand => write!(f, "invalid command"),
             CoreError::Storage(message) => write!(f, "storage: {message}"),
         }
     }
@@ -190,6 +206,65 @@ enum Op {
     /// One or more column documents changed by a single command.
     Doc { columns: Vec<ColumnId> },
     Move(MoveRecord),
+}
+
+/// Temporarily swaps temporary validation copies into `Board::docs` and puts
+/// the real documents (plus a pending op) back when dropped. This guarantees
+/// the board never keeps validation copies, even when the batch fails early or
+/// a sub-command panics.
+struct DocsSwap {
+    docs: *mut [Document; 4],
+    pending: *mut Option<Op>,
+    saved_docs: Option<[Document; 4]>,
+    saved_pending: Option<Op>,
+}
+
+impl DocsSwap {
+    /// Replace `*docs` with `copies` and stash the originals. The caller must
+    /// keep `docs`/`pending` pointing at the same `Board` fields until the
+    /// guard is dropped.
+    fn install(docs: *mut [Document; 4], pending: *mut Option<Op>, copies: [Document; 4]) -> Self {
+        // SAFETY: both pointers come from `addr_of_mut!` on live `Board`
+        // fields and stay valid until the guard is dropped within the same
+        // call.
+        let saved_docs = unsafe { Some(std::mem::replace(&mut *docs, copies)) };
+        let saved_pending = unsafe { (&mut *pending).take() };
+        Self {
+            docs,
+            pending,
+            saved_docs,
+            saved_pending,
+        }
+    }
+}
+
+impl Drop for DocsSwap {
+    fn drop(&mut self) {
+        let Some(saved_docs) = self.saved_docs.take() else {
+            return;
+        };
+        // SAFETY: see `install`. No other reference to the board is alive at
+        // drop time (the explicit `drop` or unwinding happens between calls).
+        unsafe {
+            *self.docs = saved_docs;
+            *self.pending = self.saved_pending.take();
+        }
+    }
+}
+
+/// Commands a `Batch` may contain: only ones that mutate documents. `Undo`,
+/// `Redo`, `SetAutoMoveDone` and a nested `Batch` are rejected.
+fn is_batch_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Create { .. }
+            | Command::Rename { .. }
+            | Command::Toggle { .. }
+            | Command::Delete { .. }
+            | Command::Indent { .. }
+            | Command::Outdent { .. }
+            | Command::Move { .. }
+    )
 }
 
 /// The whole board state. One per thread; see the module docs.
@@ -274,116 +349,19 @@ impl Board {
     /// Mutations mark the touched columns dirty; `flush` persists them.
     pub fn dispatch(&mut self, command: Command) -> Result<u64, CoreError> {
         let command_id = self.next_id();
-        match command {
-            Command::Create {
-                column,
-                after,
-                title,
-            } => {
-                let doc = &mut self.docs[column.index()];
-                doc.stop_capturing();
-                let list = ensure_root_list(doc)?;
-                check_sibling(doc, &list, after.as_deref())?;
-                let spec = task_spec(&title);
-                let id = doc
-                    .insert_block(Some(&list), after.as_deref(), &spec)
-                    .map_err(invalid)?;
-                self.after_mutation(command_id, &[column], Op::Doc {
-                    columns: vec![column],
-                });
-                let _ = id;
+        let mut open = Vec::new();
+        let _columns = match &command {
+            Command::Batch { commands } => {
+                self.dispatch_batch(commands, command_id)?;
+                Vec::new()
             }
-            Command::Rename { id, title } => {
-                let (column, _) = self.locate(&id)?;
-                let doc = &mut self.docs[column.index()];
-                doc.stop_capturing();
-                rename(doc, &id, &title)?;
-                self.after_mutation(command_id, &[column], Op::Doc {
-                    columns: vec![column],
-                });
+            Command::Undo => {
+                self.undo(command_id)?;
+                Vec::new()
             }
-            Command::Toggle { id } => {
-                let (column, section) = self.locate(&id)?;
-                let done = match section.kind {
-                    SectionKind::ListItem { checked } => checked.unwrap_or(false),
-                    _ => return Err(CoreError::InvalidMove),
-                };
-                if !done
-                    && self.settings.auto_move_done
-                    && column != ColumnId::Done
-                    && !has_task_ancestor(&self.docs[column.index()], &section)
-                {
-                    // Check + move to the top of Done as one undo step: the
-                    // checked flag travels inside the moved spec, so no
-                    // separate `set_kind` entry is needed.
-                    self.toggle_move_to_done(column, &id)?;
-                    let columns = [column, ColumnId::Done];
-                    match self.pending_op.take() {
-                        Some(op) => self.after_mutation(command_id, &columns, op),
-                        None => {
-                            return Err(CoreError::Storage(
-                                "toggle move produced no op".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    let doc = &mut self.docs[column.index()];
-                    doc.stop_capturing();
-                    doc.set_kind(
-                        &id,
-                        SectionKind::ListItem {
-                            checked: Some(!done),
-                        },
-                    )
-                    .map_err(invalid)?;
-                    self.after_mutation(command_id, &[column], Op::Doc {
-                        columns: vec![column],
-                    });
-                }
-            }
-            Command::Delete { ids } => {
-                if ids.is_empty() {
-                    return Ok(command_id);
-                }
-                // Group ids by column so each document removes its own subtree.
-                let mut by_column: HashMap<ColumnId, Vec<String>> = HashMap::new();
-                for id in &ids {
-                    let (column, _) = self.locate(id)?;
-                    by_column.entry(column).or_default().push(id.clone());
-                }
-                let mut columns = Vec::new();
-                for (column, column_ids) in &by_column {
-                    let doc = &mut self.docs[column.index()];
-                    doc.begin_history_group();
-                    for id in column_ids {
-                        doc.remove_section(id).map_err(invalid)?;
-                    }
-                    doc.end_history_group();
-                    doc.stop_capturing();
-                    columns.push(*column);
-                }
-                columns.sort_by_key(|c| c.index());
-                self.after_mutation(command_id, &columns, Op::Doc {
-                    columns: columns.clone(),
-                });
-            }
-            Command::Indent { id } => {
-                let (column, _) = self.locate(&id)?;
-                let doc = &mut self.docs[column.index()];
-                doc.stop_capturing();
-                doc.indent_section(&id).map_err(invalid)?;
-                self.after_mutation(command_id, &[column], Op::Doc {
-                    columns: vec![column],
-                });
-            }
-            Command::Outdent { id } => {
-                let (column, _) = self.locate(&id)?;
-                let doc = &mut self.docs[column.index()];
-                doc.stop_capturing();
-                doc.outdent_section(&id).map_err(invalid)?;
-                self.after_mutation(command_id, &[column], Op::Doc {
-                    columns: vec![column],
-                });
+            Command::Redo => {
+                self.redo(command_id)?;
+                Vec::new()
             }
             Command::Move { ids, to, after } => {
                 if ids.is_empty() {
@@ -396,32 +374,313 @@ impl Board {
                         return Err(CoreError::InvalidMove);
                     }
                 }
-                let columns = if from == to {
-                    self.move_within(from, &ids, after.as_deref())?;
+                let moved_columns = if from == *to {
+                    self.move_within(from, ids, after.as_deref())?;
                     vec![from]
                 } else {
-                    self.move_across(from, to, &ids, after.as_deref())?;
-                    vec![from, to]
+                    self.move_across(from, *to, ids, after.as_deref())?
                 };
                 // `move_within` produced a doc-level change; `move_across`
                 // produced a manual record. Rebuild the op for the log.
                 match self.pending_op.take() {
-                    Some(op) => self.after_mutation(command_id, &columns, op),
-                    None => self.after_mutation(command_id, &columns, Op::Doc {
-                        columns: columns.clone(),
-                    }),
+                    Some(op) => self.after_mutation(command_id, &moved_columns, op),
+                    None => self.after_mutation(
+                        command_id,
+                        &moved_columns,
+                        Op::Doc { columns: moved_columns.clone() },
+                    ),
                 }
+                Vec::new()
             }
             Command::SetAutoMoveDone { enabled } => {
-                if self.settings.auto_move_done != enabled {
-                    self.settings.auto_move_done = enabled;
+                if self.settings.auto_move_done != *enabled {
+                    self.settings.auto_move_done = *enabled;
                     self.save_settings()?;
                 }
+                Vec::new()
             }
-            Command::Undo => self.undo(command_id)?,
-            Command::Redo => self.redo(command_id)?,
-        }
+            Command::Create { column, after, parent, title } => {
+                let columns = self
+                    .run(&Command::Create {
+                        column: *column,
+                        after: after.clone(),
+                        parent: parent.clone(),
+                        title: title.clone(),
+                    }, &mut open)?;
+                self.close_groups(&mut open, &columns);
+                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+                columns
+            }
+            Command::Rename { id, title } => {
+                let columns = self
+                    .run(&Command::Rename {
+                        id: id.clone(),
+                        title: title.clone(),
+                    }, &mut open)?;
+                self.close_groups(&mut open, &columns);
+                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+                columns
+            }
+            Command::Toggle { id } => {
+                let columns = self.run(&Command::Toggle { id: id.clone() }, &mut open)?;
+                self.close_groups(&mut open, &columns);
+                match self.pending_op.take() {
+                    Some(op) => self.after_mutation(command_id, &columns, op),
+                    None => self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() }),
+                }
+                columns
+            }
+            Command::Delete { ids } => {
+                let columns = self.run(&Command::Delete { ids: ids.clone() }, &mut open)?;
+                self.close_groups(&mut open, &columns);
+                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+                columns
+            }
+            Command::Indent { id } => {
+                let columns = self.run(&Command::Indent { id: id.clone() }, &mut open)?;
+                self.close_groups(&mut open, &columns);
+                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+                columns
+            }
+            Command::Outdent { id } => {
+                let columns = self.run(&Command::Outdent { id: id.clone() }, &mut open)?;
+                self.close_groups(&mut open, &columns);
+                self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+                columns
+            }
+        };
         Ok(command_id)
+    }
+
+    /// `Command::Batch` over a slice of commands: one undo step over all of
+    /// them. Sub-commands open one history group per affected document through
+    /// the shared `open` set; the outermost close ends the batch's group.
+    fn dispatch_batch(
+        &mut self,
+        commands: &[Command],
+        command_id: u64,
+    ) -> Result<u64, CoreError> {
+        if commands.is_empty() {
+            return Ok(command_id);
+        }
+        // Only mutating commands may appear inside a batch. Undo/Redo/settings
+        // and nested batches are rejected before anything is touched.
+        if commands.iter().any(|command| !is_batch_command(command)) {
+            return Err(CoreError::InvalidCommand);
+        }
+        // Transactional pass: run the whole batch against temporary copies of
+        // the column documents. Only when every sub-command succeeds do we run
+        // it for real, inside one history group; when any sub-command fails we
+        // return the error and leave the real documents and their undo/redo
+        // history completely untouched.
+        let snapshots: [Vec<u8>; 4] = ColumnId::ALL
+            .map(|column| self.docs[column.index()].encode_state());
+        let mut copies: [Document; 4] = Default::default();
+        for (index, bytes) in snapshots.iter().enumerate() {
+            copies[index].apply_update(bytes).map_err(|error| CoreError::Storage(error.to_string()))?;
+        }
+        // `DocsSwap` restores the real documents and any pending op on every
+        // exit path, including an early error or a panic inside `run_batch`.
+        let docs_ptr = std::ptr::addr_of_mut!(self.docs);
+        let pending_ptr = std::ptr::addr_of_mut!(self.pending_op);
+        let guard = DocsSwap::install(docs_ptr, pending_ptr, copies);
+        let validation = self.run_batch(commands, &mut Vec::new());
+        drop(guard);
+        // The real documents were never touched by a failed batch.
+        validation?;
+
+        // Commit pass: one history group over all sub-commands of the batch.
+        let mut open = Vec::new();
+        let columns = self.run_batch(commands, &mut open)?;
+        let mut columns = columns;
+        columns.sort_by_key(|c| c.index());
+        columns.dedup();
+        self.close_groups(&mut open, &columns);
+        // The batch records one doc-level undo entry over every touched column;
+        // any per-command move marker is irrelevant here.
+        self.pending_op = None;
+        self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+        Ok(command_id)
+    }
+
+    /// Run every sub-command of a batch against the current documents,
+    /// accumulating the touched columns.
+    fn run_batch(
+        &mut self,
+        commands: &[Command],
+        open: &mut Vec<ColumnId>,
+    ) -> Result<Vec<ColumnId>, CoreError> {
+        let mut columns: Vec<ColumnId> = Vec::new();
+        for command in commands {
+            columns.extend(self.run(command, open)?);
+        }
+        Ok(columns)
+    }
+
+    /// Close the history group opened for a column through `open`, if any.
+    /// Called once per standalone command (via `dispatch`) or once per batch
+    /// (after all of its sub-commands have run).
+    fn close_groups(&mut self, open: &mut Vec<ColumnId>, columns: &[ColumnId]) {
+        for column in columns {
+            if open.contains(column) {
+                self.docs[column.index()].end_history_group();
+                open.retain(|c| *c != *column);
+            }
+        }
+    }
+
+    /// Execute one mutating command, opening a history group on first touch
+    /// of each affected document through `open`. The caller closes groups via
+    /// `close_groups`. Returns the columns the command touched.
+    fn run(
+        &mut self,
+        command: &Command,
+        open: &mut Vec<ColumnId>,
+    ) -> Result<Vec<ColumnId>, CoreError> {
+        match command {
+            Command::Create { column, after, parent, title } => {
+                let column = *column;
+                let touched = vec![column];
+                {
+                    let doc = &mut self.docs[column.index()];
+                    doc.stop_capturing();
+                    let needs_group = !open.contains(&column);
+                    if needs_group {
+                        open.push(column);
+                        doc.begin_history_group();
+                    }
+                    let list = match parent {
+                        Some(parent_id) => task_list_id(doc, parent_id)?,
+                        None => ensure_root_list(doc)?,
+                    };
+                    check_sibling(doc, &list, after.as_deref())?;
+                    let spec = task_spec(title);
+                    let before = after
+                        .as_ref()
+                        .map(|id| next_sibling(doc, id))
+                        .transpose()?
+                        .flatten();
+                    doc.insert_block(Some(&list), before.as_deref(), &spec).map_err(invalid)?;
+                }
+                Ok(touched)
+            }
+            Command::Rename { id, title } => {
+                let (column, _) = self.locate(id)?;
+                let touched = vec![column];
+                {
+                    let doc = &mut self.docs[column.index()];
+                    doc.stop_capturing();
+                    let needs_group = !open.contains(&column);
+                    if needs_group {
+                        open.push(column);
+                        doc.begin_history_group();
+                    }
+                    rename(doc, id, title)?;
+                }
+                Ok(touched)
+            }
+            Command::Toggle { id } => {
+                let (column, section) = self.locate(id)?;
+                let mut touched = vec![column];
+                let done = match section.kind {
+                    SectionKind::ListItem { checked } => checked.unwrap_or(false),
+                    _ => return Err(CoreError::InvalidMove),
+                };
+                if !done
+                    && self.settings.auto_move_done
+                    && column != ColumnId::Done
+                    && !has_task_ancestor(&self.docs[column.index()], &section)
+                {
+                    self.toggle_move_to_done(column, id)?;
+                    touched.push(ColumnId::Done);
+                    return Ok(touched);
+                }
+                {
+                    let doc = &mut self.docs[column.index()];
+                    doc.stop_capturing();
+                    let needs_group = !open.contains(&column);
+                    if needs_group {
+                        open.push(column);
+                        doc.begin_history_group();
+                    }
+                    let result = doc.set_kind(
+                        id,
+                        SectionKind::ListItem {
+                            checked: Some(!done),
+                        },
+                    );
+                    result.map_err(invalid)?;
+                }
+                Ok(touched)
+            }
+            Command::Delete { ids } => {
+                if ids.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut by_column: HashMap<ColumnId, Vec<String>> = HashMap::new();
+                for id in ids {
+                    let (column, _) = self.locate(id)?;
+                    by_column.entry(column).or_default().push(id.clone());
+                }
+                let mut columns = Vec::new();
+                for (column_key, column_ids) in &by_column {
+                    let column = *column_key;
+                    {
+                        let doc = &mut self.docs[column.index()];
+                        let needs_group = !open.contains(&column);
+                        if needs_group {
+                            open.push(column);
+                            doc.begin_history_group();
+                        }
+                        let deleted: HashSet<String> = column_ids.iter().cloned().collect();
+                        for id in column_ids {
+                            promote_task_children(doc, id, &deleted)?;
+                        }
+                        let mut result = Ok(());
+                        for id in column_ids {
+                            result = result.and_then(|_| doc.remove_section(id).map_err(invalid));
+                        }
+                        result?;
+                        columns.push(column);
+                    }
+                }
+                columns.sort_by_key(|c| c.index());
+                Ok(columns)
+            }
+            Command::Indent { id } => {
+                let (column, _) = self.locate(id)?;
+                let touched = vec![column];
+                {
+                    let doc = &mut self.docs[column.index()];
+                    doc.stop_capturing();
+                    let needs_group = !open.contains(&column);
+                    if needs_group {
+                        open.push(column);
+                        doc.begin_history_group();
+                    }
+                    let result = doc.indent_section(id);
+                    result.map_err(invalid)?;
+                }
+                Ok(touched)
+            }
+            Command::Outdent { id } => {
+                let (column, _) = self.locate(id)?;
+                let touched = vec![column];
+                {
+                    let doc = &mut self.docs[column.index()];
+                    doc.stop_capturing();
+                    let needs_group = !open.contains(&column);
+                    if needs_group {
+                        open.push(column);
+                        doc.begin_history_group();
+                    }
+                    let result = doc.outdent_section(id);
+                    result.map_err(invalid)?;
+                }
+                Ok(touched)
+            }
+            _ => Err(CoreError::InvalidMove),
+        }
     }
 
     /// Persist `settings.json` atomically (temp file + rename).
@@ -815,6 +1074,34 @@ fn root_list_id(document: &Document) -> Option<String> {
         .map(|section| section.id)
 }
 
+/// The subtask-list container id of a task (`List` nested under the task's
+/// section). `None` for tasks without subtasks.
+fn task_list_id(document: &mut Document, task_id: &str) -> Result<String, CoreError> {
+    let task = find_section(document, task_id).ok_or(CoreError::NotFound)?;
+    let list_id = document
+        .children(Some(&task.id))
+        .into_iter()
+        .find(|section| matches!(section.kind, SectionKind::List { .. }))
+        .map(|section| section.id);
+    if let Some(id) = list_id {
+        return Ok(id);
+    }
+    document
+        .insert_block(
+            Some(&task.id),
+            None,
+            &BlockSpec {
+                kind: SectionKind::List {
+                    ordered: false,
+                    start: 1,
+                },
+                content: RichDocument::default(),
+                children: vec![],
+            },
+        )
+        .map_err(invalid)
+}
+
 /// The root `List` container of a column, created on demand. All tasks of a
 /// column are `ListItem` children of this one list.
 fn ensure_root_list(document: &mut Document) -> Result<String, CoreError> {
@@ -983,6 +1270,62 @@ fn rename(document: &mut Document, id: &str, title: &str) -> Result<(), CoreErro
     document.set_content(id, &content).map_err(invalid)
 }
 
+/// Promote subtasks of a task that are about to be deleted together with it
+/// (or that are deleted in the same batch) but were not part of the deletion
+/// themselves: they move up one level — to the deleted task's parent — instead
+/// of vanishing with its subtree.
+fn promote_task_children(
+    document: &mut Document,
+    id: &str,
+    deleted: &HashSet<String>,
+) -> Result<(), CoreError> {
+    let Some(section) = find_section(document, id) else {
+        return Ok(());
+    };
+    if !section.kind.is_list_item() {
+        return Ok(());
+    }
+    // Subtasks live as `ListItem`s inside the task's `List` container, so the
+    // task's surviving children are the list items of that container.
+    let task_children = document
+        .children(Some(&section.id))
+        .into_iter()
+        .filter(|child| matches!(child.kind, SectionKind::List { .. }))
+        .flat_map(|list| {
+            document
+                .children(Some(&list.id))
+                .into_iter()
+                .filter(|child| child.kind.is_list_item())
+                .map(|child| child.id)
+        })
+        .filter(|child_id| !deleted.contains(child_id))
+        .collect::<Vec<String>>();
+    // Surviving subtasks are promoted to the level the deleted task occupied:
+    // into the list that currently holds it (its parent's task list, or the
+    // column root list for a top-level task). The insertion anchor is computed
+    // once: every child is moved before the same sibling, which preserves their
+    // relative order (each lands right after the previously moved one).
+    let before = next_sibling(document, id)?;
+    let target_list = match section.parent.as_deref() {
+        Some(parent_id)
+            if find_section(document, parent_id)
+                .is_some_and(|parent| matches!(parent.kind, SectionKind::List { .. })) =>
+        {
+            parent_id.to_owned()
+        }
+        _ => ensure_root_list(document)?,
+    };
+    for child_id in task_children {
+        if find_section(document, &child_id).is_none() {
+            continue;
+        }
+        document
+            .move_sections(&[child_id], Some(&target_list), before.as_deref())
+            .map_err(invalid)?;
+    }
+    Ok(())
+}
+
 /// Flatten a document into task rows with task-ancestor depth and parent.
 fn task_rows(document: &Document) -> Vec<TaskRow> {
     let sections = document.sections();
@@ -1076,6 +1419,7 @@ mod tests {
             .dispatch(Command::Create {
                 column: ColumnId::Backlog,
                 after: None,
+                parent: None,
                 title: "first".into(),
             })
             .unwrap();
@@ -1083,6 +1427,7 @@ mod tests {
             .dispatch(Command::Create {
                 column: ColumnId::Backlog,
                 after: None,
+                parent: None,
                 title: "second".into(),
             })
             .unwrap();
@@ -1127,6 +1472,7 @@ mod tests {
                 .dispatch(Command::Create {
                     column: ColumnId::Backlog,
                     after: None,
+                    parent: None,
                     title: title.into(),
                 })
                 .unwrap();
@@ -1155,6 +1501,7 @@ mod tests {
             .dispatch(Command::Create {
                 column: ColumnId::Backlog,
                 after: None,
+                parent: None,
                 title: "x".into(),
             })
             .unwrap();
@@ -1171,6 +1518,7 @@ mod tests {
             .dispatch(Command::Create {
                 column: ColumnId::Backlog,
                 after: None,
+                parent: None,
                 title: "move me".into(),
             })
             .unwrap();
@@ -1178,6 +1526,7 @@ mod tests {
             .dispatch(Command::Create {
                 column: ColumnId::Backlog,
                 after: None,
+                parent: None,
                 title: "stay".into(),
             })
             .unwrap();
@@ -1224,6 +1573,7 @@ mod tests {
                 .dispatch(Command::Create {
                     column: ColumnId::InProgress,
                     after: None,
+                    parent: None,
                     title: "persisted".into(),
                 })
                 .unwrap();
@@ -1249,6 +1599,7 @@ mod tests {
             .dispatch(Command::Create {
                 column,
                 after: None,
+                parent: None,
                 title: title.into(),
             })
             .unwrap();
@@ -1389,11 +1740,453 @@ mod tests {
     }
 
     #[test]
+    fn batch_mutation_persists_across_restart() {
+        let (mut board, dir) = temp_board();
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "a".into(),
+                    },
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "b".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        board.flush().unwrap();
+        drop(board);
+        let board = Board::open(&dir).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_backspace_at_start_of_second_task_undos_together() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "x");
+        create(&mut board, ColumnId::Backlog, "y");
+        let x_id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        let y_id = board.snapshot(ColumnId::Backlog)[1].id.clone();
+
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Rename {
+                        id: x_id.clone(),
+                        title: "xy".into(),
+                    },
+                    Command::Delete { ids: vec![y_id] },
+                ],
+            })
+            .unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "xy");
+
+        board.dispatch(Command::Undo).unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "x");
+        assert_eq!(rows[1].title, "y");
+    }
+
+    #[test]
+    fn batch_delete_selection_mid_a_to_mid_c_undos_together() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "a");
+        create(&mut board, ColumnId::Backlog, "b");
+        create(&mut board, ColumnId::Backlog, "c");
+        let ids: Vec<String> = board
+            .snapshot(ColumnId::Backlog)
+            .iter()
+            .map(|row| row.id.clone())
+            .collect();
+        // B has subtasks that are *not* part of the selection: deleting B must
+        // promote them to B's parent level instead of dropping them.
+        for title in ["b1", "b2"] {
+            board
+                .dispatch(Command::Create {
+                    column: ColumnId::Backlog,
+                    after: None,
+                    parent: Some(ids[1].clone()),
+                    title: title.into(),
+                })
+                .unwrap();
+        }
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 5);
+
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Rename {
+                        id: ids[0].clone(),
+                        title: "ac".into(),
+                    },
+                    Command::Delete {
+                        ids: vec![ids[1].clone()],
+                    },
+                    Command::Delete {
+                        ids: vec![ids[2].clone()],
+                    },
+                ],
+            })
+            .unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].title, "ac");
+        assert_eq!(rows[1].title, "b1");
+        assert_eq!(rows[2].title, "b2");
+        assert_eq!(rows[1].depth, 0);
+        assert_eq!(rows[2].depth, 0);
+
+        board.dispatch(Command::Undo).unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].title, "a");
+        assert_eq!(rows[1].title, "b");
+        assert_eq!(rows[2].title, "b1");
+        assert_eq!(rows[3].title, "b2");
+        assert_eq!(rows[4].title, "c");
+        assert_eq!(rows[2].depth, 1);
+        assert_eq!(rows[3].depth, 1);
+    }
+
+    #[test]
+    fn enter_in_subtask_creates_sibling_subtask() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        let parent_id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(parent_id.clone()),
+                title: "sub".into(),
+            })
+            .unwrap();
+        let sub_id = board.snapshot(ColumnId::Backlog)[1].id.clone();
+
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: Some(sub_id),
+                parent: Some(parent_id),
+                title: "sub2".into(),
+            })
+            .unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].depth, 0);
+        assert_eq!(rows[1].depth, 1);
+        assert_eq!(rows[2].depth, 1);
+        assert_eq!(rows[2].parent.as_deref(), rows[1].parent.as_deref());
+    }
+
+    #[test]
+    fn create_after_with_subtasks_inserts_after_entire_subtree() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        let parent_id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(parent_id.clone()),
+                title: "sub".into(),
+            })
+            .unwrap();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: Some(parent_id),
+                parent: None,
+                title: "next".into(),
+            })
+            .unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].depth, 0);
+        assert_eq!(rows[2].parent, None);
+        assert_eq!(rows[2].title, "next");
+    }
+
+    #[test]
+    fn undo_after_batch_and_followup_commands_reverts_in_order() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "one");
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "two".into(),
+                    },
+                    Command::Create {
+                        column: ColumnId::Done,
+                        after: None,
+                        parent: None,
+                        title: "three".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        create(&mut board, ColumnId::Done, "four");
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
+        assert_eq!(board.snapshot(ColumnId::Done).len(), 2);
+
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Done).len(), 1);
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 1);
+        assert!(board.snapshot(ColumnId::Done).is_empty());
+        board.dispatch(Command::Undo).unwrap();
+        assert!(board.snapshot(ColumnId::Backlog).is_empty());
+    }
+
+    #[test]
+    fn batch_rejects_non_mutating_and_nested_commands() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "task");
+        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        let undo_len = board.undo_ops.len();
+        let valid = || Command::Rename {
+            id: id.clone(),
+            title: "renamed".into(),
+        };
+        let invalid_batches = vec![
+            vec![Command::Undo],
+            vec![Command::Redo],
+            vec![Command::SetAutoMoveDone { enabled: false }],
+            // A nested `Batch` is rejected as a whole, even though its contents
+            // are mutating.
+            vec![Command::Batch {
+                commands: vec![valid()],
+            }],
+            // A valid command followed by a non-mutating one invalidates the
+            // whole batch.
+            vec![valid(), Command::Undo],
+        ];
+        for commands in invalid_batches {
+            let error = board.dispatch(Command::Batch { commands }).unwrap_err();
+            assert!(matches!(error, CoreError::InvalidCommand));
+            // Nothing changed and no undo entry was recorded.
+            let rows = board.snapshot(ColumnId::Backlog);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title, "task");
+            assert_eq!(board.undo_ops.len(), undo_len);
+        }
+    }
+
+    #[test]
+    fn failed_batch_restores_real_documents_for_next_commands() {
+        let (mut board, dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "one");
+        // First sub-command would succeed; the second fails, so the whole
+        // batch must be rolled back without touching the real document.
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "two".into(),
+                    },
+                    Command::Rename {
+                        id: "definitely-missing".into(),
+                        title: "nope".into(),
+                    },
+                ],
+            })
+            .unwrap_err();
+        // The real document is still installed: a following command lands in
+        // it and must survive a flush + reopen.
+        create(&mut board, ColumnId::Backlog, "three");
+        let titles: Vec<String> = board
+            .snapshot(ColumnId::Backlog)
+            .into_iter()
+            .map(|row| row.title)
+            .collect();
+        assert_eq!(titles, ["one", "three"]);
+
+        board.flush().unwrap();
+        drop(board);
+        let board = Board::open(&dir).unwrap();
+        let titles: Vec<String> = board
+            .snapshot(ColumnId::Backlog)
+            .into_iter()
+            .map(|row| row.title)
+            .collect();
+        assert_eq!(titles, ["one", "three"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ulid_format() {
         let id = new_ulid();
         assert_eq!(id.len(), 26);
         assert!(id
             .chars()
             .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)));
+    }
+
+    #[test]
+    fn batch_create_is_one_undo_step() {
+        let (mut board, _dir) = temp_board();
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "a".into(),
+                    },
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "b".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
+
+        board.dispatch(Command::Undo).unwrap();
+        assert!(board.snapshot(ColumnId::Backlog).is_empty());
+
+        board.dispatch(Command::Redo).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
+    }
+
+    #[test]
+    fn batch_rename_then_create_undos_together() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "task");
+        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Rename {
+                        id: id.clone(),
+                        title: "renamed".into(),
+                    },
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: Some(id.clone()),
+                        parent: None,
+                        title: "second".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "renamed");
+        assert_eq!(rows[1].title, "second");
+
+        board.dispatch(Command::Undo).unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "task");
+    }
+
+    #[test]
+    fn batch_failed_subcommand_rolls_back_and_keeps_undo_stack() {
+        let (mut board, _dir) = temp_board();
+        board
+            .dispatch(Command::SetAutoMoveDone { enabled: false })
+            .unwrap();
+        create(&mut board, ColumnId::Backlog, "task");
+        create(&mut board, ColumnId::Backlog, "task2");
+        create(&mut board, ColumnId::Backlog, "task3");
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 3);
+        assert_eq!(board.undo_ops.len(), 3);
+
+        board
+            .dispatch(Command::Batch {
+                commands: vec![
+                    Command::Create {
+                        column: ColumnId::Backlog,
+                        after: None,
+                        parent: None,
+                        title: "extra".into(),
+                    },
+                    Command::Rename {
+                        id: "definitely-missing".into(),
+                        title: "nope".into(),
+                    },
+                ],
+            })
+            .unwrap_err();
+
+        // The failed batch must not have changed the board and must not have
+        // touched the undo history: the real documents were never swapped and
+        // no batch entry was pushed.
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 3);
+        assert_eq!(board.undo_ops.len(), 3);
+        assert!(board.redo_ops.is_empty());
+
+        // Three ordinary commands before the failed batch: three undos in
+        // reverse order must revert all of them, one action per undo.
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 1);
+        board.dispatch(Command::Undo).unwrap();
+        assert!(board.snapshot(ColumnId::Backlog).is_empty());
+    }
+
+    #[test]
+    fn delete_subtask_keeps_parent() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        let parent_id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(parent_id.clone()),
+                title: "sub".into(),
+            })
+            .unwrap();
+        let sub_id = board.snapshot(ColumnId::Backlog)[1].id.clone();
+
+        board.dispatch(Command::Delete { ids: vec![sub_id] }).unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, parent_id);
+    }
+
+    #[test]
+    fn delete_parent_promotes_subtasks_to_parent_level() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        let parent_id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(parent_id.clone()),
+                title: "sub".into(),
+            })
+            .unwrap();
+
+        board.dispatch(Command::Delete { ids: vec![parent_id] }).unwrap();
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].depth, 0);
+        assert!(rows[0].parent.is_none());
     }
 }
