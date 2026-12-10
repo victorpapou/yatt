@@ -18,16 +18,21 @@ public enum Decision: Equatable, Sendable {
     /// The edit stays inside one task's title. Let AppKit apply it locally and
     /// schedule a debounced `Rename` for the returned section id.
     case allowLocal(rename: String)
-    /// Reject the local edit and dispatch these commands (one `Batch` when
-    /// there is more than one). `caretAfter` is a UTF-16 offset into the
-    /// column text rebuilt from the resulting snapshot.
-    case dispatch([Command], caretAfter: Int)
+    /// Reject the local edit and dispatch these commands. The caller wraps a
+    /// multi-command list in `Command.batch` so it is one undo step.
+    /// `caretAfter` is a UTF-16 offset into the rebuilt column text.
+    /// `expectedText` is the full column text (including the Backlog
+    /// placeholder line) the commands should produce; Debug builds compare it
+    /// against the text rebuilt from the resulting snapshot.
+    case dispatch([Command], caretAfter: Int, expectedText: String)
 }
 
 /// Maps raw text edits in one column to Rust commands.
 ///
 /// Pure Swift: no AppKit, no text view. The column text is the rows' titles in
-/// snapshot order joined by `"\n"`; an empty column is the placeholder state.
+/// snapshot order joined by `"\n"`. In `.backlog` a virtual empty last line
+/// (the «Type new task...» placeholder) always follows the rows, even when the
+/// column has tasks; it is not part of `rows`, the translator adds it.
 /// Every dispatched command is one that Rust accepts inside `Command::batch`
 /// (`Create`, `Rename`, `Toggle`, `Delete`, `Indent`, `Outdent`, `Move`).
 public struct EditTranslator: Sendable {
@@ -43,37 +48,66 @@ public struct EditTranslator: Sendable {
     /// selection all arrive here.
     public func translate(rows: [TaskRow], edit: Edit, caret: Int) -> Decision {
         let replacement = edit.replacement
+        let lines = makeLines(rows)
+
         if rows.isEmpty {
+            if column == .backlog {
+                return placeholderDecision(
+                    rows: rows,
+                    placeholder: lines[0],
+                    edit: edit,
+                    caret: caret
+                )
+            }
             return emptyColumnDecision(replacement: replacement)
         }
-        let lines = makeLines(rows)
+
         let total = lines[lines.count - 1].end
         let start = clamp(edit.range.location, to: total)
         let end = clamp(edit.range.location + edit.range.length, to: total)
-        let startLocation = locate(start, in: lines)
-        let endLocation = locate(end, in: lines)
-        let startLine = lines[startLocation.index]
-        let endLine = lines[endLocation.index]
 
         // A pure no-op change.
         if start == end && replacement.isEmpty {
-            return .dispatch([], caretAfter: clamp(caret, to: total))
+            return .dispatch(
+                [],
+                caretAfter: clamp(caret, to: total),
+                expectedText: render(rows)
+            )
         }
 
-        let left = (startLine.row.title as NSString).substring(to: startLocation.offset)
-        let right = (endLine.row.title as NSString).substring(from: endLocation.offset)
+        if let placeholderIndex = lines.firstIndex(where: { $0.row == nil }) {
+            let placeholder = lines[placeholderIndex]
+            if touchesPlaceholder(start: start, end: end, edit: edit, placeholder: placeholder) {
+                return placeholderDecision(
+                    rows: rows,
+                    placeholder: placeholder,
+                    edit: edit,
+                    caret: caret
+                )
+            }
+        }
+
+        let startLocation = locate(start, in: lines)
+        let endLocation = locate(end, in: lines)
+        guard let startRow = lines[startLocation.index].row else {
+            return .dispatch([], caretAfter: start, expectedText: render(rows))
+        }
+        let endLine = lines[endLocation.index]
+
+        let left = (startRow.title as NSString).substring(to: startLocation.offset)
+        let right = (endLine.row?.title as NSString?)?.substring(from: endLocation.offset) ?? ""
 
         if !replacement.contains("\n") {
             // Editing inside one title stays local; crossing a line terminator
             // joins the two tasks instead.
-            if startLocation.index == endLocation.index && end <= startLine.end {
-                return .allowLocal(rename: startLine.row.id)
+            if startLocation.index == endLocation.index && end <= lines[startLocation.index].end {
+                return .allowLocal(rename: startRow.id)
             }
             return joinDecision(
-                lines: lines,
+                rows: rows,
                 startIndex: startLocation.index,
                 endIndex: endLocation.index,
-                startLine: startLine,
+                startLine: lines[startLocation.index],
                 left: left,
                 right: right,
                 replacement: replacement
@@ -81,53 +115,59 @@ public struct EditTranslator: Sendable {
         }
 
         return splitDecision(
-            lines: lines,
+            rows: rows,
             startIndex: startLocation.index,
             endIndex: endLocation.index,
-            startLine: startLine,
+            startLine: lines[startLocation.index],
             left: left,
             right: right,
             replacement: replacement
         )
     }
 
-    /// Tab / Shift+Tab on the task at the selection start. Titles are
-    /// unchanged, so the caret offset stays valid.
+    /// Tab / Shift+Tab. Every task the selection touches is moved top to
+    /// bottom; tasks that cannot move are skipped. Titles are unchanged, so
+    /// the caret offset stays valid.
     public func indent(rows: [TaskRow], selection: NSRange, outdent: Bool) -> Decision {
         let lines = makeLines(rows)
         guard let last = lines.last else {
-            return .dispatch([], caretAfter: 0)
+            return .dispatch([], caretAfter: 0, expectedText: "")
         }
         let offset = clamp(selection.location, to: last.end)
-        let location = locate(offset, in: lines)
-        let row = lines[location.index].row
-        if outdent {
-            // A top-level task cannot be outdented further.
-            guard row.depth > 0 else { return .dispatch([], caretAfter: offset) }
-            return .dispatch([.outdent(id: row.id)], caretAfter: offset)
+        var commands: [Command] = []
+        for index in touchedRowIndices(lines: lines, selection: selection) {
+            guard let row = lines[index].row else { continue }
+            if outdent {
+                // A top-level task cannot be outdented further.
+                if row.depth > 0 {
+                    commands.append(.outdent(id: row.id))
+                }
+            } else if canIndent(index: index, lines: lines) {
+                commands.append(.indent(id: row.id))
+            }
         }
-        // Indenting makes the task a child of a preceding task.
-        guard location.index > 0 else { return .dispatch([], caretAfter: offset) }
-        return .dispatch([.indent(id: row.id)], caretAfter: offset)
+        return .dispatch(commands, caretAfter: offset, expectedText: render(rows))
     }
 
-    /// ⌘⏎ on the task at the selection start.
+    /// ⌘⏎. Every task the selection touches is toggled top to bottom.
     public func toggleDone(rows: [TaskRow], selection: NSRange) -> Decision {
         let lines = makeLines(rows)
         guard let last = lines.last else {
-            return .dispatch([], caretAfter: 0)
+            return .dispatch([], caretAfter: 0, expectedText: "")
         }
         let offset = clamp(selection.location, to: last.end)
-        let row = lines[locate(offset, in: lines).index].row
-        return .dispatch([.toggle(id: row.id)], caretAfter: offset)
+        let commands = touchedRowIndices(lines: lines, selection: selection).compactMap {
+            lines[$0].row.map { Command.toggle(id: $0.id) }
+        }
+        return .dispatch(commands, caretAfter: offset, expectedText: render(rows))
     }
 
     // MARK: - Decisions
 
-    /// Typing into the placeholder / first line of an empty column.
+    /// Typing into an empty non-Backlog column starts its first task.
     private func emptyColumnDecision(replacement: String) -> Decision {
         guard !replacement.isEmpty else {
-            return .dispatch([], caretAfter: 0)
+            return .dispatch([], caretAfter: 0, expectedText: "")
         }
         var titles = replacement.components(separatedBy: "\n")
         // A trailing newline commits the last line instead of adding an empty
@@ -141,14 +181,67 @@ public struct EditTranslator: Sendable {
         let commands = titles.map {
             Command.create(column: column, after: nil, parent: nil, title: $0)
         }
-        return .dispatch(commands, caretAfter: titles.joined(separator: "\n").utf16.count)
+        return .dispatch(
+            commands,
+            caretAfter: titles.joined(separator: "\n").utf16.count,
+            expectedText: render(titles: titles)
+        )
+    }
+
+    /// The Backlog placeholder is an always-present empty last line. Typing in
+    /// it appends a new top-level task; Enter and Backspace do nothing.
+    private func placeholderDecision(
+        rows: [TaskRow],
+        placeholder: Line,
+        edit: Edit,
+        caret: Int
+    ) -> Decision {
+        let current = render(rows)
+        let replacement = edit.replacement
+
+        // A deletion against the empty placeholder, or Enter in it.
+        if replacement.isEmpty || replacement.allSatisfy({ $0 == "\n" }) {
+            return .dispatch(
+                [],
+                caretAfter: placeholder.start,
+                expectedText: current
+            )
+        }
+
+        var titles = replacement.components(separatedBy: "\n")
+        if titles.count > 1, titles.last == "" {
+            titles.removeLast()
+        }
+        if titles.isEmpty {
+            titles = [""]
+        }
+
+        // The new tasks go after the last top-level task, i.e. at the very end
+        // of the column (after its whole subtree). Creating in reverse with a
+        // fixed anchor keeps the pasted line order.
+        let anchor = rows.last(where: { $0.depth == 0 })?.id
+        // With no anchor every Create appends, so forward order is correct.
+        // With a fixed anchor each Create inserts before the previous one, so
+        // the lines are created in reverse to keep their order.
+        let ordered = anchor == nil ? titles : Array(titles.reversed())
+        var commands: [Command] = []
+        for title in ordered {
+            commands.append(.create(column: column, after: anchor, parent: nil, title: title))
+        }
+        let joined = titles.joined(separator: "\n")
+        return .dispatch(
+            commands,
+            caretAfter: placeholder.start + joined.utf16.count,
+            expectedText: render(titles: rows.map(\.title) + titles)
+        )
     }
 
     /// A deletion (or text replacement without newlines) that reaches across a
-    /// line break: the first task absorbs `left + replacement + right`, and
-    /// every task after it up to the end line is removed.
+    /// line break: the start task absorbs `left + replacement + right`, and
+    /// every task after it up to the end line is removed. The Backlog
+    /// placeholder contributes no task of its own.
     private func joinDecision(
-        lines: [Line],
+        rows: [TaskRow],
         startIndex: Int,
         endIndex: Int,
         startLine: Line,
@@ -156,20 +249,36 @@ public struct EditTranslator: Sendable {
         right: String,
         replacement: String
     ) -> Decision {
+        guard let startRow = startLine.row else {
+            return .dispatch([], caretAfter: startLine.start, expectedText: render(rows))
+        }
         var commands: [Command] = []
         let merged = left + replacement + right
-        if merged != startLine.row.title {
-            commands.append(.rename(id: startLine.row.id, title: merged))
+        if merged != startRow.title {
+            commands.append(.rename(id: startRow.id, title: merged))
         }
-        commands.append(contentsOf: deletions(lines: lines, startIndex: startIndex, endIndex: endIndex))
-        let caretAfter = startLine.start + left.utf16.count + replacement.utf16.count
-        return .dispatch(commands, caretAfter: caretAfter)
+        commands.append(
+            contentsOf: deletions(lines: makeLines(rows), startIndex: startIndex, endIndex: endIndex)
+        )
+
+        var titles = rows[..<startIndex].map(\.title)
+        titles.append(merged)
+        if endIndex + 1 <= rows.count {
+            titles.append(contentsOf: rows[(endIndex + 1)...].map(\.title))
+        }
+        return .dispatch(
+            commands,
+            caretAfter: startLine.start + left.utf16.count + replacement.utf16.count,
+            expectedText: render(titles: titles)
+        )
     }
 
     /// A newline (or multiline paste) split: the start task keeps the first
-    /// line, every following line becomes a new sibling task.
+    /// line. Without subtasks every following line becomes a sibling after it;
+    /// with subtasks every following line becomes the task's first subtasks,
+    /// in the original order.
     private func splitDecision(
-        lines: [Line],
+        rows: [TaskRow],
         startIndex: Int,
         endIndex: Int,
         startLine: Line,
@@ -177,14 +286,19 @@ public struct EditTranslator: Sendable {
         right: String,
         replacement: String
     ) -> Decision {
+        guard let startRow = startLine.row else {
+            return .dispatch([], caretAfter: startLine.start, expectedText: render(rows))
+        }
         let parts = replacement.components(separatedBy: "\n")
         var commands: [Command] = []
 
         let firstTitle = left + parts[0]
-        if firstTitle != startLine.row.title {
-            commands.append(.rename(id: startLine.row.id, title: firstTitle))
+        if firstTitle != startRow.title {
+            commands.append(.rename(id: startRow.id, title: firstTitle))
         }
-        commands.append(contentsOf: deletions(lines: lines, startIndex: startIndex, endIndex: endIndex))
+        commands.append(
+            contentsOf: deletions(lines: makeLines(rows), startIndex: startIndex, endIndex: endIndex)
+        )
 
         // The last new line absorbs the text that followed the selection.
         var bodies: [String] = []
@@ -192,14 +306,27 @@ public struct EditTranslator: Sendable {
             bodies.append(index == parts.count - 1 ? parts[index] + right : parts[index])
         }
 
-        // The anchor is fixed at the start task. Creating in reverse makes the
-        // final document order match the pasted lines, because each `Create`
-        // inserts directly after the anchor (and its subtree).
-        let parent = startLine.row.parent
+        let hasSubtasks = rows.contains { $0.parent == startRow.id }
+        // A parentless `Create` with `parent` set becomes the first subtask;
+        // otherwise create after the anchor, which lands after its subtree.
+        // Reverse creation keeps the pasted line order: each new task is
+        // inserted right after the same anchor (or at the top of the subtasks).
+        let createAfter: String? = hasSubtasks ? nil : startRow.id
+        let createParent: String? = hasSubtasks ? startRow.id : startRow.parent
         for body in bodies.reversed() {
             commands.append(
-                .create(column: column, after: startLine.row.id, parent: parent, title: body)
+                .create(column: column, after: createAfter, parent: createParent, title: body)
             )
+        }
+
+        // New tasks always land immediately after the start task in text
+        // order: before its existing subtasks when it has them, before the
+        // next sibling when it does not.
+        var titles = rows[..<startIndex].map(\.title)
+        titles.append(firstTitle)
+        titles.append(contentsOf: bodies)
+        if endIndex + 1 <= rows.count {
+            titles.append(contentsOf: rows[(endIndex + 1)...].map(\.title))
         }
 
         return .dispatch(
@@ -209,14 +336,17 @@ public struct EditTranslator: Sendable {
                 firstTitle: firstTitle,
                 bodies: bodies,
                 lastPart: parts[parts.count - 1]
-            )
+            ),
+            expectedText: render(titles: titles)
         )
     }
 
-    /// One `Delete` per removed row, in document order.
+    /// One `Delete` per removed real row, in document order.
     private func deletions(lines: [Line], startIndex: Int, endIndex: Int) -> [Command] {
         guard endIndex > startIndex else { return [] }
-        return lines[(startIndex + 1)...endIndex].map { .delete(ids: [$0.row.id]) }
+        return lines[(startIndex + 1)...endIndex].compactMap { line in
+            line.row.map { .delete(ids: [$0.id]) }
+        }
     }
 
     private func splitCaret(
@@ -239,10 +369,40 @@ public struct EditTranslator: Sendable {
         return offset + lastPart.utf16.count
     }
 
-    // MARK: - Line layout
+    // MARK: - Text layout
+
+    /// True when the proposed edit starts in the placeholder (typing/paste),
+    /// or is the one-character Backspace/forward-delete against it.
+    private func touchesPlaceholder(start: Int, end: Int, edit: Edit, placeholder: Line) -> Bool {
+        if edit.range.length == 0 {
+            return start >= placeholder.start
+        }
+        if start >= placeholder.start {
+            return true
+        }
+        if edit.replacement.isEmpty,
+           edit.range.location == placeholder.start - 1,
+           edit.range.length == 1 {
+            return true
+        }
+        return false
+    }
+
+    private func render(_ rows: [TaskRow]) -> String {
+        render(titles: rows.map(\.title))
+    }
+
+    /// The full column text. A non-empty Backlog always ends with the newline
+    /// that starts its virtual empty placeholder line.
+    private func render(titles: [String]) -> String {
+        guard !titles.isEmpty else { return "" }
+        let base = titles.joined(separator: "\n")
+        return column == .backlog ? base + "\n" : base
+    }
 
     private struct Line {
-        let row: TaskRow
+        /// `nil` for the virtual Backlog placeholder line.
+        let row: TaskRow?
         let start: Int
         let end: Int
 
@@ -251,18 +411,23 @@ public struct EditTranslator: Sendable {
 
     private func makeLines(_ rows: [TaskRow]) -> [Line] {
         var lines: [Line] = []
-        lines.reserveCapacity(rows.count)
+        lines.reserveCapacity(rows.count + (column == .backlog ? 1 : 0))
         var offset = 0
         for row in rows {
             let length = row.title.utf16.count
             lines.append(Line(row: row, start: offset, end: offset + length))
             offset += length + 1
         }
+        if column == .backlog {
+            let start = rows.isEmpty ? 0 : offset
+            lines.append(Line(row: nil, start: start, end: start))
+        }
         return lines
     }
 
-    /// Maps a UTF-16 offset to its task and offset inside the title. An offset
-    /// on a line terminator belongs to the line before it.
+    /// Maps a UTF-16 offset to its line and offset inside it. An offset on a
+    /// line terminator belongs to the line before it; the placeholder starts
+    /// exactly where the last row's terminator ends.
     private func locate(_ offset: Int, in lines: [Line]) -> (index: Int, offset: Int) {
         var index = 0
         for (candidate, line) in lines.enumerated() where line.start <= offset {
@@ -270,6 +435,54 @@ public struct EditTranslator: Sendable {
         }
         let line = lines[index]
         return (index, min(max(offset - line.start, 0), line.length))
+    }
+
+    /// Every real task the selection touches, top to bottom. An empty
+    /// selection is the task at the caret; a placeholder line is skipped.
+    private func touchedRowIndices(lines: [Line], selection: NSRange) -> [Int] {
+        guard let last = lines.last else { return [] }
+        let start = clamp(selection.location, to: last.end)
+        let end = clamp(selection.location + selection.length, to: last.end)
+        if end <= start {
+            let index = locate(start, in: lines).index
+            return lines[index].row == nil ? [] : [index]
+        }
+        var result: [Int] = []
+        for (index, line) in lines.enumerated() where line.row != nil {
+            if line.start == line.end {
+                if start <= line.start && line.start < end {
+                    result.append(index)
+                }
+            } else if line.start < end && line.end > start {
+                result.append(index)
+            }
+        }
+        if result.isEmpty {
+            let index = locate(start, in: lines).index
+            if lines[index].row != nil {
+                result = [index]
+            }
+        }
+        return result
+    }
+
+    /// A task can be indented when its previous sibling at the same depth
+    /// exists; the first item of any list cannot.
+    private func canIndent(index: Int, lines: [Line]) -> Bool {
+        guard let row = lines[index].row else { return false }
+        var candidate = index - 1
+        while candidate >= 0 {
+            if let previous = lines[candidate].row {
+                if previous.depth == row.depth {
+                    return true
+                }
+                if previous.depth < row.depth {
+                    return false
+                }
+            }
+            candidate -= 1
+        }
+        return false
     }
 
     private func clamp(_ value: Int, to upper: Int) -> Int {
