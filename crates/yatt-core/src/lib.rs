@@ -78,8 +78,8 @@ pub struct Settings {
     /// Checking a top-level task outside Done moves it (with its subtree)
     /// to the top of Done as one undo step.
     pub auto_move_done: bool,
-    /// The column whose live tasks are tracked while a timer runs.
-    /// The timer tracks every task (top-level and subtasks) of this column.
+    /// The column whose top-level tasks are tracked while a timer runs.
+    /// Subtasks are not tracked (owner decision).
     pub working_column: ColumnId,
     /// Pomodoro durations, cycle rule and the two auto-starts.
     pub timer: TimerSettings,
@@ -883,8 +883,8 @@ impl Board {
         self.now_override.unwrap_or_else(Timestamp::now)
     }
 
-    /// Test hook: pin the clock, or release it with `None`.
-    #[doc(hidden)]
+    /// Test-only clock pin (cfg(test)); not part of the FFI surface.
+    #[cfg(test)]
     pub fn set_clock_override(&mut self, now: Option<Timestamp>) {
         self.now_override = now;
     }
@@ -906,13 +906,14 @@ impl Board {
         self.timelog.task_time(task_id, now)
     }
 
-    /// Makes the timer's active task set equal the live tasks of the working
-    /// column: tasks moved in get an entry open, moved out or deleted close
-    /// theirs. Runs after every board change, undo and redo.
+    /// Makes the timer's active task set equal the top-level tasks of the
+    /// working column: tasks moved in get an entry open, moved out or
+    /// deleted close theirs. Runs after every board change, undo and redo.
     fn sync_active(&mut self) -> Result<(), CoreError> {
         let want: HashSet<String> = self
             .snapshot(self.settings.working_column)
             .into_iter()
+            .filter(|row| row.parent.is_none())
             .map(|row| row.task_id)
             .collect();
         let have: HashSet<String> = self.timer.active_tasks.iter().cloned().collect();
@@ -2807,17 +2808,29 @@ mod tests {
     }
 
     #[test]
-    fn timer_tracks_tasks_of_the_working_column() {
+    fn timer_tracks_top_level_tasks_of_the_working_column_only() {
         let (mut board, _dir) = temp_board();
         board.set_clock_override(Some(ts(0)));
-        create_task(&mut board, ColumnId::InProgress, "a");
+        let a_id = create_task(&mut board, ColumnId::InProgress, "a");
+        // A subtask of «a» must not be tracked (owner decision).
+        let rows = board.snapshot(ColumnId::InProgress);
+        let parent_section = rows[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::InProgress,
+                after: None,
+                parent: Some(parent_section),
+                title: "sub".into(),
+            })
+            .unwrap();
         create_task(&mut board, ColumnId::Backlog, "b");
         // «b» is not tracked: the working column is «В работе».
-        let fx = board.dispatch(Command::TimerStartPause).unwrap();
-        let _ = fx;
-        // The pomodoro is running (idle → start), entries open for «a» only.
+        let _ = board.dispatch(Command::TimerStartPause).unwrap();
+        // The pomodoro is running (idle → start); only «a» is active.
         let events = board.drain_events();
         assert!(events.iter().any(|e| e.columns.is_empty()));
+        let active: Vec<String> = board.timer().active_tasks.iter().cloned().collect();
+        assert_eq!(active, vec![a_id], "only the top-level task is tracked");
         board.set_clock_override(Some(ts(60)));
         // Only time accrues (no phase deadline passed), so tick_timer
         // reports no effect change; the clock is advanced regardless.

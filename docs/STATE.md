@@ -407,8 +407,9 @@ Swift (`swift/`, SwiftPM):
   (по умолчанию «В работе») и `timer: TimerSettings`; команды:
   `SetWorkingColumn`, `SetTimerSettings` (clamp как в v1: work 1–240 мин,
   breaks 1–120 мин, каждое N 2–12), `TimerStartPause`, `TimerStopwatch`,
-  `TimerStop`, `TimerSkip`. Активный набор задачи = все задачи (top-level
-  и подзадачи) рабочей колонки; синхронизация (`sync_active`) после каждой
+  `TimerStop`, `TimerSkip`. Активный набор задачи = только top-level
+  задачи рабочей колонки (подзадачи время не получают — решение
+  владельца 2026-12-12); синхронизация (`sync_active`) после каждой
   команды доски, undo/redo и смены рабочей колонки; `BoardEvent` получил
   `phase_finished: Option<(Phase, Phase)>` (тайм-эфекты идут событиями с
   пустым `columns`). Тесты: порсун 13 автомат из v1, 6 timelog (roundtrip,
@@ -419,6 +420,17 @@ Swift (`swift/`, SwiftPM):
   system_sleep через конец фазы, heartbeat-голец cut, phase_finished
   событие, clamp SetTimerSettings, перезапуск сохраняет время).
   `swift test` 69 passed, `cargo test -p yatt-core` 57 passed, clippy чисто.
+- **Для 4c — App Nap и троттлинг (решение владельца 2026-12-12):** пока
+  таймер идёт, держи `ProcessInfo.processInfo.beginActivity(options:
+  .userInitiated, reason: "Timer running")` и завершаи активность
+  (endActivity) при паузе и стопе — иначе macOS может замедлять
+  таймеры приложения в фоне (App Nap). Mac может при этом спокойно
+  уходить в сон; настоящий сон определяй по
+  `NSWorkspace.willSleepNotification`/`didWakeNotification` и
+  `screensDidSleepNotification`, а не только по разрыву между тиками —
+  иначе heartbeat ложно примет большой разрыв за сон и поставит
+  таймер на паузу. Нужен сценарий: приложение в фоне 5 минут,
+  таймер идёт, на паузу не встаёт.
   Зависимости: `jiff` (как в v1) и `serde` (derive для сериализации
   `Timer`/лога); `std::time` не хватает для «сегодня» по локальной
   границе суток.
