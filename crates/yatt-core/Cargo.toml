@@ -11,3 +11,5 @@ gpui-kit-block-editor = { path = "../../vendor/gpui-kit-block-editor" }
 anyhow = "1"
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+jiff = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }

@@ -18,10 +18,23 @@ use gpui_kit_block_editor::{
     BlockSpec, Document, RICH_DOCUMENT_VERSION, RichDocument, RichNode, RichRun, Section,
     SectionKind,
 };
+use jiff::Timestamp;
 use serde_json::Value;
+
+mod timer;
+mod timelog;
+
+pub use timer::{
+    Effect, Mode, Outcome, Phase, SessionKind, Timer, TimerSettings,
+};
+pub use timelog::{TaskTime, TimeLog};
 
 /// The task-list attr that survives section recreation across columns.
 const TASK_ID_ATTR: &str = "task_id";
+
+/// How far the clock may jump (sleep, closed app) before a running timer
+/// is cut at the last moment it was seen. v1 default.
+const MAX_GAP_MS: i64 = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnId {
@@ -65,12 +78,19 @@ pub struct Settings {
     /// Checking a top-level task outside Done moves it (with its subtree)
     /// to the top of Done as one undo step.
     pub auto_move_done: bool,
+    /// The column whose live tasks are tracked while a timer runs.
+    /// The timer tracks every task (top-level and subtasks) of this column.
+    pub working_column: ColumnId,
+    /// Pomodoro durations, cycle rule and the two auto-starts.
+    pub timer: TimerSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_move_done: true,
+            working_column: ColumnId::InProgress,
+            timer: TimerSettings::default(),
         }
     }
 }
@@ -133,6 +153,16 @@ pub enum Command {
     SetAutoMoveDone {
         enabled: bool,
     },
+    SetWorkingColumn {
+        column: ColumnId,
+    },
+    SetTimerSettings {
+        settings: TimerSettings,
+    },
+    TimerStartPause,
+    TimerStopwatch,
+    TimerStop,
+    TimerSkip,
     Undo,
     Redo,
 }
@@ -166,6 +196,8 @@ pub struct BoardEvent {
     pub columns: Vec<ColumnId>,
     pub version: u64,
     pub origin: Option<u64>,
+    /// Set on a timer-only event (empty columns) when the phase ended.
+    pub phase_finished: Option<(Phase, Phase)>,
 }
 
 /// A cross-column move kept whole so one undo step reverses it. yrs undo
@@ -251,6 +283,17 @@ pub struct Board {
     docs: Docs,
     dirty: [bool; 4],
     settings: Settings,
+    /// The state machine (ported from v1). Its `settings` copy is refreshed
+    /// from `settings.json` whenever `SetTimerSettings` arrives.
+    timer: Timer,
+    /// The time log (`timelog.jsonl`), written by the timer effects.
+    timelog: TimeLog,
+    /// Test hook: overrides the clock with a fixed `Timestamp`. `None` uses
+    /// the real system clock.
+    now_override: Option<Timestamp>,
+    /// Second of the last `timer.json` save, for the periodic save while
+    /// the timer runs.
+    last_timer_save: i64,
     undo_ops: Vec<Op>,
     redo_ops: Vec<Op>,
     events: Vec<BoardEvent>,
@@ -284,12 +327,23 @@ impl Board {
             .try_into()
             .map_err(|_| CoreError::Storage("column count".into()))?;
 
+        let settings = load_settings(&data_dir.join("settings.json"));
+        // `timer.json` holds the phase state; its settings copy is
+        // superseded by the source of truth in `settings.json`.
+        let mut timer = load_timer_file(data_dir).unwrap_or_default();
+        timer.settings = settings.timer;
+        let timelog = TimeLog::open(data_dir).map_err(|error| CoreError::Storage(error.to_string()))?;
+
         Ok(Self {
             docs: Docs { columns },
             root: data_dir.to_path_buf(),
             dir: columns_dir,
             dirty: [false; 4],
-            settings: load_settings(&data_dir.join("settings.json")),
+            settings,
+            timer,
+            timelog,
+            now_override: None,
+            last_timer_save: 0,
             undo_ops: Vec::new(),
             redo_ops: Vec::new(),
             events: Vec::new(),
@@ -382,12 +436,64 @@ impl Board {
                     .pending_op
                     .take()
                     .unwrap_or_else(|| Op::Doc { columns: moved_columns.clone() });
-                self.after_mutation(command_id, &moved_columns, op);
+                self.after_mutation(command_id, &moved_columns, op)?;
             }
             Command::SetAutoMoveDone { enabled } => {
                 if self.settings.auto_move_done != *enabled {
                     self.settings.auto_move_done = *enabled;
                     self.save_settings()?;
+                }
+            }
+            Command::SetWorkingColumn { column } => {
+                if self.settings.working_column != *column {
+                    self.settings.working_column = *column;
+                    self.save_settings()?;
+                }
+                // The tracked task set may change with the working column.
+                self.sync_active()?;
+            }
+            Command::SetTimerSettings { settings } => {
+                let settings = Self::clamp_timer_settings(*settings);
+                self.settings.timer = settings;
+                self.timer.settings = settings;
+                self.save_settings()?;
+            }
+            Command::TimerStartPause => {
+                let now = self.now();
+                let fx = if self.timer.is_running() {
+                    self.timer.pause(now)
+                } else if self.timer.phase == Phase::Idle {
+                    self.timer.start(Mode::Pomodoro, now)
+                } else {
+                    self.timer.resume(now)
+                };
+                if !fx.is_empty() {
+                    self.apply_timer_fx(fx, Some(command_id))?;
+                }
+            }
+            Command::TimerStopwatch => {
+                let now = self.now();
+                let fx = if self.timer.phase == Phase::Idle {
+                    self.timer.start(Mode::Stopwatch, now)
+                } else {
+                    Vec::new()
+                };
+                if !fx.is_empty() {
+                    self.apply_timer_fx(fx, Some(command_id))?;
+                }
+            }
+            Command::TimerStop => {
+                let now = self.now();
+                let fx = self.timer.stop(now);
+                if !fx.is_empty() {
+                    self.apply_timer_fx(fx, Some(command_id))?;
+                }
+            }
+            Command::TimerSkip => {
+                let now = self.now();
+                let fx = self.timer.skip(now);
+                if !fx.is_empty() {
+                    self.apply_timer_fx(fx, Some(command_id))?;
                 }
             }
             Command::Create { .. }
@@ -408,7 +514,7 @@ impl Board {
                     .pending_op
                     .take()
                     .unwrap_or_else(|| Op::Doc { columns: columns.clone() });
-                self.after_mutation(command_id, &columns, op);
+                self.after_mutation(command_id, &columns, op)?;
             }
         }
         Ok(command_id)
@@ -473,7 +579,7 @@ impl Board {
         // The batch records one doc-level undo entry over every touched column;
         // any per-command move marker is irrelevant here.
         self.pending_op = None;
-        self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() });
+        self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() })?;
         Ok(command_id)
     }
 
@@ -528,7 +634,13 @@ impl Board {
                     }
                 }
                 Command::Batch { .. } | Command::SetAutoMoveDone { .. } | Command::Undo
-                | Command::Redo => {
+                | Command::Redo
+                | Command::SetWorkingColumn { .. }
+                | Command::SetTimerSettings { .. }
+                | Command::TimerStartPause
+                | Command::TimerStopwatch
+                | Command::TimerStop
+                | Command::TimerSkip => {
                     // Rejected by `is_batch_command` before this runs.
                     return Err(CoreError::InvalidCommand);
                 }
@@ -731,7 +843,11 @@ impl Board {
     fn save_settings(&self) -> Result<(), CoreError> {
         let path = self.root.join("settings.json");
         let tmp = path.with_extension("json.tmp");
-        let body = serde_json::json!({ "auto_move_done": self.settings.auto_move_done });
+        let body = serde_json::json!({
+            "auto_move_done": self.settings.auto_move_done,
+            "working_column": self.settings.working_column.file_name(),
+            "timer": self.settings.timer,
+        });
         fs::write(&tmp, body.to_string()).map_err(storage)?;
         fs::rename(&tmp, &path).map_err(storage)
     }
@@ -749,12 +865,177 @@ impl Board {
             fs::rename(&tmp, &path).map_err(storage)?;
             self.dirty[column.index()] = false;
         }
+        // The timer state is persisted too, so a quit without further ticks
+        // does not lose the phase.
+        self.save_timer_state()?;
         Ok(())
     }
 
     /// Drain pending `columns_changed` notifications.
     pub fn drain_events(&mut self) -> Vec<BoardEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    // ---- timer (phase 4) ----
+
+    /// The clock: the test override, otherwise the system clock.
+    fn now(&self) -> Timestamp {
+        self.now_override.unwrap_or_else(Timestamp::now)
+    }
+
+    /// Test hook: pin the clock, or release it with `None`.
+    #[doc(hidden)]
+    pub fn set_clock_override(&mut self, now: Option<Timestamp>) {
+        self.now_override = now;
+    }
+
+    /// The live timer state.
+    pub fn timer(&self) -> &Timer {
+        &self.timer
+    }
+
+    /// The working column (the tracked task set's column).
+    pub fn working_column(&self) -> ColumnId {
+        self.settings.working_column
+    }
+
+    /// Total, today's time and pomodoro count for a task. Open entries count
+    /// up to the current clock.
+    pub fn task_time(&self, task_id: &str) -> TaskTime {
+        let now = self.now();
+        self.timelog.task_time(task_id, now)
+    }
+
+    /// Makes the timer's active task set equal the live tasks of the working
+    /// column: tasks moved in get an entry open, moved out or deleted close
+    /// theirs. Runs after every board change, undo and redo.
+    fn sync_active(&mut self) -> Result<(), CoreError> {
+        let want: HashSet<String> = self
+            .snapshot(self.settings.working_column)
+            .into_iter()
+            .map(|row| row.task_id)
+            .collect();
+        let have: HashSet<String> = self.timer.active_tasks.iter().cloned().collect();
+        if want == have {
+            return Ok(());
+        }
+        let now = self.now();
+        let mut fx = Vec::new();
+        for id in have.difference(&want) {
+            fx.extend(self.timer.remove_task(id, now));
+        }
+        for id in want.difference(&have) {
+            fx.extend(self.timer.add_task(id, now));
+        }
+        if !fx.is_empty() {
+            self.apply_timer_fx(fx, None)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the timer effects to the time log and persists the state.
+    /// Effects append one line each; the state goes to `timer.json`
+    /// atomically. A non-empty `fx` also produces one timer-only event
+    /// (empty columns) carrying the phase transitions, if any.
+    fn apply_timer_fx(&mut self, fx: Vec<Effect>, origin: Option<u64>) -> Result<(), CoreError> {
+        if fx.is_empty() {
+            return Ok(());
+        }
+        let mut phase_finished: Option<(Phase, Phase)> = None;
+        for effect in fx {
+            match effect {
+                Effect::SessionStarted {
+                    id,
+                    kind,
+                    planned_secs,
+                    at,
+                } => {
+                    self.timelog
+                        .session_started(id, kind, planned_secs, at)
+                        .map_err(|error| CoreError::Storage(error.to_string()))?;
+                }
+                Effect::SessionEnded { id, outcome, at } => {
+                    self.timelog
+                        .session_ended(&id, outcome, at)
+                        .map_err(|error| CoreError::Storage(error.to_string()))?;
+                }
+                Effect::EntryOpened { task, session, at } => {
+                    self.timelog
+                        .entry_opened(task, session, at)
+                        .map_err(|error| CoreError::Storage(error.to_string()))?;
+                }
+                Effect::EntryClosed { task, session, at } => {
+                    self.timelog
+                        .entry_closed(&task, &session, at)
+                        .map_err(|error| CoreError::Storage(error.to_string()))?;
+                }
+                Effect::PhaseFinished { phase, next } => {
+                    phase_finished = Some((phase, next));
+                }
+            }
+        }
+        self.save_timer_state()?;
+        self.version += 1;
+        self.events.push(BoardEvent {
+            columns: Vec::new(),
+            version: self.version,
+            origin,
+            phase_finished,
+        });
+        Ok(())
+    }
+
+    /// Persist the timer state to `timer.json` (temp + rename).
+    fn save_timer_state(&mut self) -> Result<(), CoreError> {
+        let path = self.root.join("timer.json");
+        let tmp = path.with_extension("json.tmp");
+        let body = serde_json::to_string(&self.timer)
+            .map_err(|error| CoreError::Storage(error.to_string()))?;
+        fs::write(&tmp, body).map_err(storage)?;
+        fs::rename(&tmp, &path).map_err(storage)
+    }
+
+    /// Advances the machine: heartbeat (sleep / closed-app gap cut) plus the
+    /// tick (phases whose deadline passed). Returns true when something
+    /// worth redrawing changed.
+    pub fn tick_timer(&mut self) -> Result<bool, CoreError> {
+        let now = self.now();
+        let mut fx = self.timer.heartbeat(now, MAX_GAP_MS);
+        fx.extend(self.timer.tick(now));
+        let changed = !fx.is_empty();
+        if changed {
+            self.apply_timer_fx(fx, None)?;
+        }
+        // Keep the persisted state fresh while running: save at most
+        // every 5 s (v1 did the same).
+        let second = now.as_second();
+        if self.timer.is_running() && second - self.last_timer_save >= 5 {
+            self.last_timer_save = second;
+            self.save_timer_state()?;
+        }
+        Ok(changed)
+    }
+
+    /// The Mac is going to sleep (or the screen locked): finish what ended
+    /// before now, then pause there.
+    pub fn system_sleep(&mut self) -> Result<(), CoreError> {
+        let now = self.now();
+        let fx = self.timer.interrupt(now);
+        self.apply_timer_fx(fx, None)?;
+        Ok(())
+    }
+
+    /// Clamps duration/cycle values like the v1 settings UI did (the UI
+    /// sends minutes; the stored values are seconds).
+    fn clamp_timer_settings(settings: TimerSettings) -> TimerSettings {
+        TimerSettings {
+            work_secs: settings.work_secs.clamp(60, 240 * 60),
+            short_break_secs: settings.short_break_secs.clamp(60, 120 * 60),
+            long_break_secs: settings.long_break_secs.clamp(60, 120 * 60),
+            long_break_every: settings.long_break_every.clamp(2, 12),
+            auto_start_breaks: settings.auto_start_breaks,
+            auto_start_work: settings.auto_start_work,
+        }
     }
 
     fn next_id(&mut self) -> u64 {
@@ -764,7 +1045,12 @@ impl Board {
 
     /// Shared tail of every mutating command: task-id repair, dirty flags,
     /// event emission and undo-log bookkeeping.
-    fn after_mutation(&mut self, command_id: u64, columns: &[ColumnId], op: Op) {
+    fn after_mutation(
+        &mut self,
+        command_id: u64,
+        columns: &[ColumnId],
+        op: Op,
+    ) -> Result<(), CoreError> {
         for column in columns {
             ensure_task_ids(self.docs.get_mut(*column));
             self.dirty[column.index()] = true;
@@ -777,9 +1063,13 @@ impl Board {
             columns: touched,
             version: self.version,
             origin: Some(command_id),
+            phase_finished: None,
         });
         self.undo_ops.push(op);
         self.redo_ops.clear();
+        // The tracked task set follows the working column after every board
+        // change, undo and redo included.
+        self.sync_active()
     }
 
     fn locate(docs: &Docs, id: &str) -> Result<(ColumnId, Section), CoreError> {
@@ -813,8 +1103,11 @@ impl Board {
             columns,
             version: self.version,
             origin: Some(command_id),
+            phase_finished: None,
         });
         self.redo_ops.push(op);
+        // The tracked task set follows the working column.
+        self.sync_active()?;
         Ok(())
     }
 
@@ -840,8 +1133,11 @@ impl Board {
             columns,
             version: self.version,
             origin: Some(command_id),
+            phase_finished: None,
         });
         self.undo_ops.push(op);
+        // The tracked task set follows the working column.
+        self.sync_active()?;
         Ok(())
     }
 
@@ -1143,6 +1439,34 @@ fn load_settings(path: &Path) -> Settings {
             .get("auto_move_done")
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        working_column: value
+            .get("working_column")
+            .and_then(Value::as_str)
+            .and_then(column_id_from_str)
+            .unwrap_or(ColumnId::InProgress),
+        timer: value
+            .get("timer")
+            .cloned()
+            .and_then(|t| serde_json::from_value::<TimerSettings>(t).ok())
+            .unwrap_or_default(),
+    }
+}
+
+/// Loads the persisted timer state from `timer.json`. `None` when absent.
+fn load_timer_file(root: &Path) -> Option<Timer> {
+    let path = root.join("timer.json");
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Parses a persisted column id string ("backlog", "in_progress", ...).
+fn column_id_from_str(s: &str) -> Option<ColumnId> {
+    match s {
+        "backlog" => Some(ColumnId::Backlog),
+        "in_progress" => Some(ColumnId::InProgress),
+        "review" => Some(ColumnId::Review),
+        "done" => Some(ColumnId::Done),
+        _ => None,
     }
 }
 
@@ -2453,5 +2777,260 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].depth, 0);
         assert!(rows[0].parent.is_none());
+    }
+
+    // ---- Phase 4: timer, time log, working column ----
+
+    fn ts(secs: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + secs).unwrap()
+    }
+
+    fn create_task(board: &mut Board, column: ColumnId, title: &str) -> String {
+        let _id = board
+            .dispatch(Command::Create {
+                column,
+                after: None,
+                parent: None,
+                title: title.into(),
+            })
+            .unwrap();
+        let rows = board.snapshot(column);
+        assert_eq!(rows.len(), 1);
+        rows[0].task_id.clone()
+    }
+
+    /// The SectionId of the only task in `column`.
+    fn sole_section_id(board: &Board, column: ColumnId) -> String {
+        let rows = board.snapshot(column);
+        assert_eq!(rows.len(), 1);
+        rows[0].id.clone()
+    }
+
+    #[test]
+    fn timer_tracks_tasks_of_the_working_column() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        create_task(&mut board, ColumnId::InProgress, "a");
+        create_task(&mut board, ColumnId::Backlog, "b");
+        // «b» is not tracked: the working column is «В работе».
+        let fx = board.dispatch(Command::TimerStartPause).unwrap();
+        let _ = fx;
+        // The pomodoro is running (idle → start), entries open for «a» only.
+        let events = board.drain_events();
+        assert!(events.iter().any(|e| e.columns.is_empty()));
+        board.set_clock_override(Some(ts(60)));
+        // Only time accrues (no phase deadline passed), so tick_timer
+        // reports no effect change; the clock is advanced regardless.
+        let _ = board.tick_timer();
+        let time = board.task_time(&board.snapshot(ColumnId::InProgress)[0].task_id);
+        assert_eq!(time.total_ms, 60_000, "one minute accrued for «a»");
+        let backlog_time = board.task_time(&board.snapshot(ColumnId::Backlog)[0].task_id);
+        assert_eq!(backlog_time.total_ms, 0);
+    }
+
+    /// Advances the (overridden) clock to `to`, ticking at most every
+    /// 10 s so the heartbeat does not cut the run as a sleep.
+    fn advance_to(board: &mut Board, to: i64) {
+        let mut now = 0i64;
+        while now < to {
+            now += 10;
+            board.set_clock_override(Some(ts(now)));
+            let _ = board.tick_timer();
+        }
+    }
+
+    #[test]
+    fn move_out_of_working_column_closes_entry_and_time_stays() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        let id = create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        advance_to(&mut board, 60);
+        assert_eq!(
+            board.task_time(&id).total_ms,
+            60_000,
+            "one minute accrued for «a»"
+        );
+        // Move the task out of the working column mid-run.
+        let section_id = sole_section_id(&board, ColumnId::InProgress);
+        board.dispatch(Command::Move {
+            ids: vec![section_id],
+            to: ColumnId::Backlog,
+            after: None,
+        })
+        .unwrap();
+        // The entry closed at the move moment: the time does not grow.
+        advance_to(&mut board, 120);
+        assert_eq!(
+            board.task_time(&id).total_ms,
+            60_000,
+            "the moved-out task keeps its time; the gap is not counted"
+        );
+        // Undo brings the task back: the entry resumes from the undo
+        // moment, so it must accrue again.
+        board.dispatch(Command::Undo).unwrap();
+        advance_to(&mut board, 240);
+        // The first entry is 60 s; the resumed entry runs from the undo
+        // moment (t=120) to t=240: 120 s.
+        assert_eq!(
+            board.task_time(&id).total_ms,
+            180_000,
+            "after undo the entry resumes from the undo moment"
+        );
+    }
+
+    #[test]
+    fn done_moves_the_task_out_of_the_working_column() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        let id = create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        advance_to(&mut board, 60);
+        assert_eq!(board.task_time(&id).total_ms, 60_000);
+        // Toggle done (auto_move_done moves the top-level task to Done).
+        let rows = board.snapshot(ColumnId::InProgress);
+        board
+            .dispatch(Command::Toggle {
+                id: rows[0].id.clone(),
+            })
+            .unwrap();
+        // The task left the working column, so no entry is open; the
+        // time accrued so far stays on the task.
+        assert!(!board.timer().active_tasks.contains(&id));
+        assert_eq!(board.task_time(&id).total_ms, 60_000);
+        // The task is in Done now.
+        assert_eq!(board.snapshot(ColumnId::Done).len(), 1);
+    }
+
+    #[test]
+    fn delete_closes_the_entry() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        let id = create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        advance_to(&mut board, 60);
+        assert_eq!(board.task_time(&id).total_ms, 60_000);
+        let section_id = sole_section_id(&board, ColumnId::InProgress);
+        board.dispatch(Command::Delete { ids: vec![section_id] }).unwrap();
+        // The entry closed at the delete moment: the time does not grow.
+        advance_to(&mut board, 120);
+        assert_eq!(
+            board.task_time(&id).total_ms,
+            60_000,
+            "a deleted task keeps its time; the gap is not counted"
+        );
+        assert!(!board.timer().active_tasks.contains(&id));
+    }
+
+    #[test]
+    fn set_working_column_changes_what_is_tracked() {
+        let (mut board, _dir) = temp_board();
+        let id_backlog = create_task(&mut board, ColumnId::Backlog, "b");
+        let id_progress = create_task(&mut board, ColumnId::InProgress, "a");
+        board
+            .dispatch(Command::SetWorkingColumn {
+                column: ColumnId::Backlog,
+            })
+            .unwrap();
+        assert_eq!(board.working_column(), ColumnId::Backlog);
+        board.dispatch(Command::TimerStartPause).unwrap();
+        let tracked = &board.snapshot(ColumnId::Backlog)[0].task_id;
+        assert!(board.timer().active_tasks.contains(tracked));
+        assert!(!board.timer().active_tasks.contains(&id_progress));
+        let _ = id_backlog;
+    }
+
+    #[test]
+    fn system_sleep_finishes_the_phase_at_its_deadline() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        // Jump past the 25-minute deadline.
+        board.set_clock_override(Some(ts(25 * 60 + 10)));
+        board.system_sleep().unwrap();
+        // The work phase ran to its deadline; time counts the full phase.
+        assert_eq!(
+            board.task_time(&board.snapshot(ColumnId::InProgress)[0].task_id).total_ms,
+            25 * 60_000
+        );
+        // A sleep cuts the gap: the machine is paused after the interrupt.
+        assert!(!board.timer().is_running());
+    }
+
+    #[test]
+    fn heartbeat_gap_is_not_counted() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        // Track up to t=100s, then sleep: the gap is cut at t=100s.
+        board.set_clock_override(Some(ts(100)));
+        let _ = board.tick_timer();
+        board.set_clock_override(Some(ts(1000)));
+        assert!(board.tick_timer().unwrap());
+        assert!(!board.timer().is_running());
+        assert_eq!(
+            board.task_time(&board.snapshot(ColumnId::InProgress)[0].task_id).total_ms,
+            100_000
+        );
+    }
+
+    #[test]
+    fn phase_finished_event_is_emitted() {
+        let (mut board, _dir) = temp_board();
+        board.set_clock_override(Some(ts(0)));
+        create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        board.set_clock_override(Some(ts(25 * 60 + 5)));
+        assert!(board.tick_timer().unwrap());
+        let events = board.drain_events();
+        assert!(events.iter().any(|e| e.phase_finished.is_some()));
+    }
+
+    #[test]
+    fn set_timer_settings_clamps() {
+        let (mut board, _dir) = temp_board();
+        board
+            .dispatch(Command::SetTimerSettings {
+                settings: TimerSettings {
+                    work_secs: 0,
+                    short_break_secs: 0,
+                    long_break_secs: 0,
+                    long_break_every: 0,
+                    auto_start_breaks: true,
+                    auto_start_work: false,
+                },
+            })
+            .unwrap();
+        let s = board.timer().settings;
+        assert_eq!(s.work_secs, 60);
+        assert_eq!(s.short_break_secs, 60);
+        assert_eq!(s.long_break_secs, 60);
+        assert_eq!(s.long_break_every, 2);
+    }
+
+    #[test]
+    fn time_log_survives_restart() {
+        let dir = std::env::temp_dir()
+            .join(format!("yatt-core-restart-{}", uuid::Uuid::new_v4()));
+        let mut board = Board::open(&dir).unwrap();
+        board.set_clock_override(Some(ts(0)));
+        let id = create_task(&mut board, ColumnId::InProgress, "a");
+        board.dispatch(Command::TimerStartPause).unwrap();
+        advance_to(&mut board, 60);
+        assert_eq!(board.task_time(&id).total_ms, 60_000);
+        board.flush().unwrap();
+        drop(board);
+
+        // Reopen on the same directory.
+        let mut board = Board::open(&dir).unwrap();
+        board.set_clock_override(Some(ts(60)));
+        assert_eq!(
+            board.task_time(&id).total_ms,
+            60_000,
+            "the time from before the restart is kept"
+        );
+        assert!(board.timer().active_tasks.contains(&id));
     }
 }

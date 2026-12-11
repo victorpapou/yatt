@@ -390,6 +390,38 @@ Swift (`swift/`, SwiftPM):
   first responder — не редактор колонки; тест
   `test_indent_items_disable_on_marked_text_and_non_editor_focus`.
   `swift test` 69 passed.
+- **Фаза 4a — pomodoro и учёт времени в Rust (ядро, 2026-12-12):**
+  `crates/yatt-core/src/timer.rs` — порт автомата v1 дословно (Mode:
+  Pomodoro/Stopwatch, фазы, банлинг, heartbeat с `MAX_GAP_MS = 15_000`,
+  tick догоняет просроченные фазы, interrupt для сна); TaskId/SessionId —
+  ULID-строки. Эффекты: `SessionStarted/Ended`, `EntryOpened/Closed`,
+  `PhaseFinished`. `crates/yatt-core/src/timelog.rs` — журнал времени:
+  `timelog.jsonl` (JSONL, одна строка на эффект; битые строки пропускаются;
+  open/close записей и сессий; каждая `EntryOpened` — новая запись, закрытие
+  заполняет открытую с тем же (task, session)) и агрегаты `TaskTime`
+  (total/today/pomodoros по правилу v1: счёт открытых записей до `now`,
+  «сегодня» по локальной границе суток через jiff, помидор — завершённый
+  work-сессия с ≥ 60 s у задачи). Состояние машины — `timer.json`
+  (атомарная запись); при загрузке его settings копируется из
+  `settings.json` (источник — settings.json). `Settings` += `working_column`
+  (по умолчанию «В работе») и `timer: TimerSettings`; команды:
+  `SetWorkingColumn`, `SetTimerSettings` (clamp как в v1: work 1–240 мин,
+  breaks 1–120 мин, каждое N 2–12), `TimerStartPause`, `TimerStopwatch`,
+  `TimerStop`, `TimerSkip`. Активный набор задачи = все задачи (top-level
+  и подзадачи) рабочей колонки; синхронизация (`sync_active`) после каждой
+  команды доски, undo/redo и смены рабочей колонки; `BoardEvent` получил
+  `phase_finished: Option<(Phase, Phase)>` (тайм-эфекты идут событиями с
+  пустым `columns`). Тесты: порсун 13 автомат из v1, 6 timelog (roundtrip,
+  open-entry до `now`, сегодня, пумодоры, повреждённый журнал, сессия
+  close supersedes open), 8 интеграционных на Board (трекинг рабочей
+  колонки, move-out закрывает запись и время не растёт, undo возобновляет
+  запись, done/delete закрывают запись, смена рабочей колонки,
+  system_sleep через конец фазы, heartbeat-голец cut, phase_finished
+  событие, clamp SetTimerSettings, перезапуск сохраняет время).
+  `swift test` 69 passed, `cargo test -p yatt-core` 57 passed, clippy чисто.
+  Зависимости: `jiff` (как в v1) и `serde` (derive для сериализации
+  `Timer`/лога); `std::time` не хватает для «сегодня» по локальной
+  границе суток.
 
 ## Команды
 
