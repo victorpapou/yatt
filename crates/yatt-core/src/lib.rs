@@ -419,8 +419,14 @@ impl Board {
         // column documents. Only when every sub-command succeeds do we run it
         // for real, inside one history group; the real documents and their
         // undo/redo history are never swapped or touched by a failed batch.
+        //
+        // Only the documents the batch actually names are copied: the
+        // touched set is static (every batch command carries its column or
+        // task ids, and `run` touches nothing else), and copying all four
+        // documents cost ~40 ms per split at 500 rows (stress spike 2d).
+        let touched = self.batch_columns(commands)?;
         let mut copies = Docs::default();
-        for column in ColumnId::ALL {
+        for column in touched {
             let bytes = self.docs.get(column).encode_state();
             copies
                 .get_mut(column)
@@ -456,10 +462,71 @@ impl Board {
         Ok(command_id)
     }
 
+    /// Columns a batch will touch, derived statically from its commands.
+    /// Every batch command names its column explicitly or through task ids,
+    /// and `run` touches nothing else, so this set is exact. A missing task
+    /// id fails with the same `CoreError` the batch itself would produce
+    /// (its first sub-command with that id fails identically).
+    ///
+    /// Ids created by earlier sub-commands cannot appear here: `Create`
+    /// generates its `SectionId` internally, so a caller never knows it.
+    fn batch_columns(&self, commands: &[Command]) -> Result<Vec<ColumnId>, CoreError> {
+        let mut columns = Vec::new();
+        for command in commands {
+            match command {
+                Command::Create { column, .. } => columns.push(*column),
+                Command::Rename { id, .. }
+                | Command::Toggle { id }
+                | Command::Indent { id }
+                | Command::Outdent { id } => {
+                    let (column, section) = Self::locate(&self.docs, id)?;
+                    columns.push(column);
+                    // Toggle mirrors `run`: with `auto_move_done` an undone
+                    // top-level task outside Done moves its subtree there,
+                    // so the Done copy must exist for validation.
+                    if let Command::Toggle { .. } = command {
+                        let done = match section.kind {
+                            SectionKind::ListItem { checked } => checked.unwrap_or(false),
+                            _ => return Err(CoreError::InvalidMove),
+                        };
+                        if !done
+                            && self.settings.auto_move_done
+                            && column != ColumnId::Done
+                            && !has_task_ancestor(self.docs.get(column), &section)
+                        {
+                            columns.push(ColumnId::Done);
+                        }
+                    }
+                }
+                Command::Delete { ids } => {
+                    for id in ids {
+                        columns.push(Self::locate(&self.docs, id)?.0);
+                    }
+                }
+                Command::Move { ids, to, .. } => {
+                    // `run` with empty ids is a no-op.
+                    for id in ids {
+                        columns.push(Self::locate(&self.docs, id)?.0);
+                    }
+                    if !ids.is_empty() {
+                        columns.push(*to);
+                    }
+                }
+                Command::Batch { .. } | Command::SetAutoMoveDone { .. } | Command::Undo
+                | Command::Redo => {
+                    // Rejected by `is_batch_command` before this runs.
+                    return Err(CoreError::InvalidCommand);
+                }
+            }
+        }
+        columns.sort_by_key(|c| c.index());
+        columns.dedup();
+        Ok(columns)
+    }
+
     /// Run every sub-command of a batch against `docs`, accumulating the
     /// touched columns.
-    fn run_batch(
-        docs: &mut Docs,
+    fn run_batch(        docs: &mut Docs,
         pending: &mut Option<Op>,
         settings: Settings,
         commands: &[Command],
