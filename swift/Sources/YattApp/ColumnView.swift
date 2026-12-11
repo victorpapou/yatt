@@ -1078,6 +1078,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
         // The task commands belong to the focused editor.
         guard window?.firstResponder === self else { return false }
+        // Owner correction (2026-12-12): the indent items must not fire while
+        // an input method composes marked text — the composition belongs to
+        // the title, not to the structure.
+        let isIndent = action == #selector(menuIndentRight(_:))
+            || action == #selector(menuIndentLeft(_:))
+        if isIndent, hasMarkedText() {
+            return false
+        }
         guard !touchedRows.isEmpty else { return false }
 
         switch action {
@@ -1093,16 +1101,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     /// Phase 3b: the same task items on a right-click. The native text view
     /// first places the selection under the click, so the items validate
-    /// against the clicked task.
+    /// against the clicked task. The settings checkbox stays in the main
+    /// «Задача» menu only (owner correction, 2026-12-12).
     override func menu(for event: NSEvent) -> NSMenu? {
         let native = super.menu(for: event)
         guard event.type == .rightMouseDown else { return native }
         let menu = NSMenu()
         for item in TaskMenu.makeTaskItems(target: self) {
             menu.addItem(item)
-        }
-        if let delegate = NSApp.delegate {
-            menu.addItem(TaskMenu.makeSettingsItem(target: delegate))
         }
         return menu
     }

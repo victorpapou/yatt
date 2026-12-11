@@ -115,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in TaskMenu.makeTaskItems(target: nil) {
             taskMenu.addItem(item)
         }
+        taskMenu.addItem(.separator())
         taskMenu.addItem(TaskMenu.makeSettingsItem(target: self))
         taskItem.submenu = taskMenu
 

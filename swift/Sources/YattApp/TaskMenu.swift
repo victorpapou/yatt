@@ -73,7 +73,7 @@ enum TaskMenu {
         // by `validateMenuItem`.
         items.append(
             item(
-                "Переместить в соседнюю колонку",
+                "Переместить в предыдущую колонку",
                 action: #selector(ColumnTextView.menuMoveToNeighbor(_:)),
                 key: leftArrow,
                 mask: [.command, .option],
@@ -83,7 +83,7 @@ enum TaskMenu {
         )
         items.append(
             item(
-                "Переместить в соседнюю колонку",
+                "Переместить в следующую колонку",
                 action: #selector(ColumnTextView.menuMoveToNeighbor(_:)),
                 key: rightArrow,
                 mask: [.command, .option],
@@ -101,7 +101,6 @@ enum TaskMenu {
                 target: target
             )
         )
-        items.append(.separator())
         return items
     }
 

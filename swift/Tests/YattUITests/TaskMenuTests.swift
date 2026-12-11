@@ -150,6 +150,60 @@ final class TaskMenuTests: XCTestCase {
         XCTAssertTrue(backlogEditor.validateMenuItem(toggle))
     }
 
+    /// Owner correction 2026-12-12 (3): the ⇥ / ⇧⇥ items are disabled while
+    /// an input method composes marked text, and whenever the first
+    /// responder is not the column editor.
+    func test_indent_items_disable_on_marked_text_and_non_editor_focus() throws {
+        SharedBoardFixture.create("alpha")
+        let board = try XCTUnwrap(board)
+        let window = try XCTUnwrap(window)
+        let backlogEditor = try XCTUnwrap(board.editorForProbe(.backlog))
+        window.makeFirstResponder(backlogEditor)
+        backlogEditor.setCaretForProbe(0)
+
+        func indentItem(_ title: String, shift: Bool) -> NSMenuItem {
+            let item = NSMenuItem(
+                title: title,
+                action: #selector(ColumnTextView.menuIndentRight(_:)),
+                keyEquivalent: "\t"
+            )
+            if shift {
+                item.keyEquivalentModifierMask = [.shift]
+                item.action = #selector(ColumnTextView.menuIndentLeft(_:))
+            }
+            return item
+        }
+        let right = indentItem("Сдвинуть вправо", shift: false)
+        let left = indentItem("Сдвинуть влево", shift: true)
+
+        // Without marked text both items work.
+        XCTAssertTrue(backlogEditor.validateMenuItem(right))
+        XCTAssertTrue(backlogEditor.validateMenuItem(left))
+
+        // Marked text (IME composition) blocks the structure changes.
+        backlogEditor.setMarkedText(
+            "ф", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(backlogEditor.hasMarkedText())
+        XCTAssertFalse(backlogEditor.validateMenuItem(right))
+        XCTAssertFalse(backlogEditor.validateMenuItem(left))
+        // Non-indent items still work while composing.
+        let toggle = NSMenuItem(
+            title: "Отметить выполненной",
+            action: #selector(ColumnTextView.menuToggleDone(_:)),
+            keyEquivalent: ""
+        )
+        XCTAssertTrue(backlogEditor.validateMenuItem(toggle))
+        backlogEditor.unmarkText()
+        XCTAssertTrue(backlogEditor.validateMenuItem(right))
+
+        // The first responder is not the column editor.
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(backlogEditor.validateMenuItem(right))
+        XCTAssertFalse(backlogEditor.validateMenuItem(left))
+    }
+
     func test_menu_delete_removes_the_task_under_the_caret() throws {
         SharedBoardFixture.create("alpha")
         SharedBoardFixture.create("beta")
@@ -178,12 +232,11 @@ final class TaskMenuTests: XCTestCase {
                 "Сдвинуть вправо",
                 "Сдвинуть влево",
                 "Переместить в",
-                "Переместить в соседнюю колонку",
-                "Переместить в соседнюю колонку",
+                "Переместить в предыдущую колонку",
+                "Переместить в следующую колонку",
                 "Удалить",
-                "",
             ],
-            "the separator's title is empty; the neighbor move is two items (←/→)"
+            "owner correction 2026-12-12: the neighbor items are titled by direction"
         )
 
         // Key equivalents: ⌘⏎, ⇥, ⇧⇥, ⌘⌥←, ⌘⌥→, ⌘⌫ (the separator and the
@@ -206,7 +259,6 @@ final class TaskMenuTests: XCTestCase {
                 "\u{8}:\(command)",
             ]
         )
-        XCTAssertTrue(try XCTUnwrap(items.last).isSeparatorItem)
 
         // «Переместить в» submenu: the four columns in display order.
         let submenu = try! XCTUnwrap(items[3].submenu).items
