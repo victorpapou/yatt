@@ -461,6 +461,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let width = max(width, 1)
         if abs(frame.width - width) > 0.5 {
             frame.size.width = width
+            // Wrapping depends on the width: cached row strides are invalid.
+            strideCache.removeAll()
         }
         textContainer?.containerSize = NSSize(
             width: max(0, width - textContainerInset.width * 2),
@@ -470,13 +472,86 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 
     private func refreshHeight(viewportHeight: CGFloat? = nil) {
-        guard let layoutManager = textLayoutManager else { return }
-        layoutManager.ensureLayout(for: layoutManager.documentRange)
-        let used = layoutManager.usageBoundsForTextContainer.height
-        let proposed = max(viewportHeight ?? enclosingScrollView?.contentView.bounds.height ?? 0,
-                           ceil(used + textContainerInset.height * 2))
+        // TextKit 2 lays out only what the viewport needs (the scroll view
+        // drives it); no full-document layout pass here — forcing one cost
+        // ~100 ms at 500 rows (stress spike 2d). The document height comes
+        // from the measured row strides plus an estimate for the rows
+        // TextKit has not laid out yet; scrolling refines it.
+        let viewport = max(
+            viewportHeight ?? enclosingScrollView?.contentView.bounds.height ?? 0, 1
+        )
+        let proposed = max(
+            viewport,
+            ceil(documentHeightEstimate() + textContainerInset.height * 2)
+        )
         if abs(frame.height - proposed) > 0.5 {
             frame.size.height = proposed
+        }
+    }
+
+    /// Real row strides (row top → next row top) recorded from the fragments
+    /// TextKit laid out for the viewport; keyed by section id + depth
+    /// (indent changes wrapping). Cleared on width change.
+    private var strideCache: [String: CGFloat] = [:]
+
+    private func strideKey(for row: TaskRow) -> String {
+        "\(row.id):\(row.depth)"
+    }
+
+    /// Total document height without forcing layout: the sum of the measured
+    /// strides, plus the average measured stride for the rows not laid out
+    /// yet (a fresh column uses the minimum row stride). As scrolling lays
+    /// out more fragments, `recordStrides` refines the estimate, so the
+    /// scrollbar thumb approaches its exact size.
+    private func documentHeightEstimate() -> CGFloat {
+        var total: CGFloat = 0
+        var measuredTotal: CGFloat = 0
+        var measuredCount = 0
+        for row in rows {
+            if let stride = strideCache[strideKey(for: row)] {
+                measuredTotal += stride
+                measuredCount += 1
+                total += stride
+            }
+        }
+        let average = measuredCount > 0
+            ? measuredTotal / CGFloat(measuredCount)
+            : Layout.rowSpacing + Typography.taskLineHeight
+        total += average * CGFloat(rows.count - measuredCount)
+        return total
+    }
+
+    /// Record the real strides of whatever fragments TextKit has laid out.
+    /// Called from `draw`: only on-screen fragments are enumerated and
+    /// nothing is laid out on their behalf.
+    private func recordStrides() {
+        guard let layoutManager = textLayoutManager, !rows.isEmpty else { return }
+        var previousMinY: CGFloat?
+        var previousRow: TaskRow?
+        var lastFragment: NSTextLayoutFragment?
+        _ = layoutManager.enumerateTextLayoutFragments(
+            from: layoutManager.documentRange.location, options: []
+        ) { fragment in
+            defer { lastFragment = fragment }
+            let minY = fragment.layoutFragmentFrame.minY
+            guard let index = self.paragraphIndex(for: fragment.rangeInElement.location),
+                  index < self.rows.count
+            else { return true }
+            let row = self.rows[index]
+            if let previousMinY, let previousRow {
+                self.strideCache[self.strideKey(for: previousRow)] = minY - previousMinY
+            }
+            previousMinY = minY
+            previousRow = row
+            return true
+        }
+        // The last laid-out fragment has no next fragment to measure against:
+        // stride = its own box height + the row gap.
+        if let previousRow,
+           let box = lastFragment?.layoutFragmentFrame.height,
+           strideCache[strideKey(for: previousRow)] == nil
+        {
+            strideCache[strideKey(for: previousRow)] = box + Layout.rowSpacing
         }
     }
 
@@ -1050,6 +1125,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         drawDecorations(in: dirtyRect, context: context)
         drawPlaceholder(context: context)
+        // Scrolling laid out more fragments: refine the height estimate so
+        // the scrollbar thumb approaches its exact size (no forced layout).
+        recordStrides()
+        refreshHeight()
     }
 
     private func drawDecorations(in dirtyRect: NSRect, context: CGContext) {
@@ -1057,7 +1136,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
               let content = layoutManager.textContentManager
         else { return }
 
-        layoutManager.ensureLayout(for: content.documentRange)
+        // Viewport layout: the fragments the text view drew are laid out;
+        // enumerate only those (no `.ensuresLayout`, no full-document pass).
         let origin = textContainerOrigin
         let relativeRect = dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y)
         let probe = CGPoint(x: 0, y: max(0, relativeRect.minY) + 1)
@@ -1113,22 +1193,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// Top of the virtual Backlog line in text-container coordinates.
     ///
     /// The trailing empty paragraph has no glyphs, so TextKit 2 creates no
-    /// layout fragment for it; the last real paragraph's fragment swallows its
-    /// line box. With no tasks at all there is no layout, and the line starts
-    /// at zero.
+    /// layout fragment for it; the last real paragraph's fragment swallows
+    /// its line box. With viewport layout the last row may not be laid out,
+    /// so this uses the same stride estimate as the document height: the
+    /// placeholder sits one row gap above the summed strides
+    /// (`Σ strides − rowSpacing`, which equals the old
+    /// `lastFrame.maxY − taskLineHeight` when everything is laid out).
     private func placeholderLineTop() -> CGFloat {
-        guard let layoutManager = textLayoutManager,
-              let content = layoutManager.textContentManager
-        else { return 0 }
-
-        layoutManager.ensureLayout(for: content.documentRange)
-        var lastFrame: CGRect?
-        _ = layoutManager.enumerateTextLayoutFragments(from: nil) { fragment in
-            lastFrame = fragment.layoutFragmentFrame
-            return true
-        }
-        guard let lastFrame else { return 0 }
-        return lastFrame.maxY - Typography.taskLineHeight
+        max(0, documentHeightEstimate() - Layout.rowSpacing)
     }
 
     private func paragraphIndex(forSection id: String) -> Int? {
