@@ -179,6 +179,52 @@ public struct EditTranslator: Sendable {
         return .dispatch(commands, caretAfter: offset, expectedText: render(rows))
     }
 
+    /// The ids of every task the selection touches, top to bottom. Menu
+    /// validation and the «Переместить в» commands use the same touching rule
+    /// as `toggleDone`.
+    public func touchedTaskIds(rows: [TaskRow], selection: NSRange) -> [String] {
+        let lines = makeLines(rows)
+        return touchedRowIndices(lines: lines, selection: selection).compactMap {
+            lines[$0].row?.id
+        }
+    }
+
+    /// «Переместить в» — one `Move` with every task the selection touches.
+    /// Rust normalizes subtask ids to their top-level tasks (owner
+    /// 2026-12-12), so the expected text mirrors that: a touched subtask
+    /// takes its whole root task out of this column.
+    public func moveTasks(rows: [TaskRow], selection: NSRange, to target: ColumnId) -> Decision {
+        let lines = makeLines(rows)
+        guard let last = lines.last else {
+            return .dispatch([], caretAfter: 0, expectedText: "")
+        }
+        let offset = clamp(selection.location, to: last.end)
+        let touched = touchedTaskIds(rows: rows, selection: selection)
+        guard !touched.isEmpty else {
+            return .dispatch([], caretAfter: offset, expectedText: render(rows))
+        }
+        var rootIds = Set<String>()
+        for id in touched {
+            rootIds.insert(rootTaskId(of: id, in: rows))
+        }
+        let remaining = rows.filter { !rootIds.contains(rootTaskId(of: $0.id, in: rows)) }
+        return .dispatch(
+            [Command.move(ids: touched, to: target, after: nil)],
+            caretAfter: offset,
+            expectedText: render(titles: remaining.map(\.title))
+        )
+    }
+
+    /// The top-level task id owning `id`: `id` itself when top-level, else
+    /// its highest ancestor. `parent` is a `SectionId`; both live in `rows`.
+    private func rootTaskId(of id: String, in rows: [TaskRow]) -> String {
+        var current = id
+        while let parent = rows.first(where: { $0.id == current })?.parent {
+            current = parent
+        }
+        return current
+    }
+
     // MARK: - Decisions
 
     /// Typing into an empty non-Backlog column starts its first task.

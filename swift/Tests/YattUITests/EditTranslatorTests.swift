@@ -751,6 +751,58 @@ final class EditTranslatorTests: XCTestCase {
         assertBatchSafe(commands)
     }
 
+    // MARK: - §3b: «Переместить в» through the task menu
+
+    func test_move_tasks_sends_one_move_command() {
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        // Caret inside «BB» (paragraph 1): one task moves, one command.
+        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 3, length: 0), to: .review)
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.move(ids: ["b"], to: .review, after: nil)],
+                caretAfter: 3,
+                expectedText: "AA\nCC\n"
+            )
+        )
+        if case let .dispatch(commands, _, _) = decision {
+            assertBatchSafe(commands)
+        }
+    }
+
+    func test_move_tasks_of_subtask_excludes_its_root_from_expected_text() {
+        // Rust normalizes a subtask move to its top-level task (owner
+        // 2026-12-12), so the expected text mirrors the whole root leaving.
+        let rows = [
+            row("a", "AA"),
+            row("s1", "S1", depth: 1, parent: "a"),
+            row("b", "BB"),
+        ]
+        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 3, length: 0), to: .done)
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.move(ids: ["s1"], to: .done, after: nil)],
+                caretAfter: 3,
+                expectedText: "BB\n"
+            )
+        )
+    }
+
+    func test_move_tasks_multi_selection_moves_every_touched_task() {
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        // The same touching rule as toggleDone: 1..<7 touches all three.
+        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 1, length: 6), to: .inProgress)
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.move(ids: ["a", "b", "c"], to: .inProgress, after: nil)],
+                caretAfter: 1,
+                expectedText: ""
+            )
+        )
+    }
+
     // MARK: - Batch safety
 
     func test_every_decision_only_dispatches_batch_safe_commands() {

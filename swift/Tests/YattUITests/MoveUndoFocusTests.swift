@@ -11,32 +11,15 @@ import YattFFIBindings
 /// matched by TaskId, and the selection must not be lost.
 @MainActor
 final class MoveUndoFocusTests: XCTestCase {
-    /// FFI `Core` is a per-process singleton ("core already open"), so the
-    /// whole class shares one store; each test works on its own rows and
-    /// clears the board in `tearDown`.
-    private static var sharedStore: (store: BoardStore, directory: URL)?
-    private var directory: URL?
     private var store: BoardStore?
     private var view: ColumnTextView?
     private var window: NSWindow?
 
     override func setUp() {
-        if let shared = Self.sharedStore {
-            store = shared.store
-            directory = shared.directory
-        } else {
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("YattMoveUndo-\(UUID().uuidString)", isDirectory: true)
-            try! FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true
-            )
-            let core = try! Core.open(dataDir: directory.path, listener: CoreListenerBridge())
-            let store = BoardStore(core: core)
-            Self.sharedStore = (store, directory)
-            self.store = store
-            self.directory = directory
-        }
-        let view = ColumnTextView(column: .backlog, store: store!)
+        let store = SharedBoardFixture.store
+        SharedBoardFixture.clearBoard()
+        self.store = store
+        let view = ColumnTextView(column: .backlog, store: store)
         self.view = view
 
         let window = NSWindow(
@@ -48,20 +31,17 @@ final class MoveUndoFocusTests: XCTestCase {
         self.window = window
         // The real board wires `BoardStore.onChange` to the views; the test
         // mirrors that so `dispatch` re-applies snapshots synchronously.
-        store?.onChange = { [weak self] (columns: [ColumnId]) in
+        store.onChange = { [weak self] (columns: [ColumnId]) in
             guard let self, let store = self.store else { return }
             guard columns.contains(.backlog) else { return }
             self.view?.apply(rows: store.snapshot(.backlog))
         }
-        store?.reloadAll()
+        store.reloadAll()
     }
 
     override func tearDown() {
         // Leave an empty board for the next test of the shared store.
-        let rows = store?.snapshot(.backlog) ?? []
-        if !rows.isEmpty {
-            try? store?.dispatch([.delete(ids: rows.map(\.id))])
-        }
+        SharedBoardFixture.clearBoard()
         view = nil
         window = nil
         store = nil
@@ -70,9 +50,7 @@ final class MoveUndoFocusTests: XCTestCase {
     // MARK: - Helpers
 
     private func create(_ title: String) throws {
-        try store?.dispatch([
-            .create(column: .backlog, after: nil, parent: nil, title: title)
-        ])
+        try SharedBoardFixture.create(title)
     }
 
     /// UTF-16 offset of the paragraph start for the row at `index`.

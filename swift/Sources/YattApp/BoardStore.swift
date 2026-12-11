@@ -52,6 +52,11 @@ final class BoardStore {
         reload(columns: ColumnId.all)
     }
 
+    /// The one setting so far, read from Rust on demand (main thread only).
+    var autoMoveDone: Bool {
+        core.settings().autoMoveDone
+    }
+
     /// One user action = one dispatch. A list with more than one command is
     /// wrapped in `Command.batch` so Rust opens a single history group.
     @discardableResult

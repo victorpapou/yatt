@@ -341,6 +341,21 @@ impl Board {
                 if ids.is_empty() {
                     return Ok(command_id);
                 }
+                // Owner 2026-12-12: a move of a subtask moves its whole
+                // top-level task with the subtree — normalize every id to
+                // its root task and dedupe, preserving order (a multi-select
+                // may contain a parent and its own subtasks).
+                let mut roots: Vec<String> = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let root = Self::locate(&self.docs, id)
+                        .ok()
+                        .and_then(|(column, _)| root_task_id(self.docs.get(column), id))
+                        .ok_or(CoreError::InvalidMove)?;
+                    if !roots.contains(&root) {
+                        roots.push(root);
+                    }
+                }
+                let ids = &roots;
                 let (from, _) = Self::locate(&self.docs, &ids[0])?;
                 for id in &ids[1..] {
                     let (column, _) = Self::locate(&self.docs, id)?;
@@ -1084,6 +1099,37 @@ fn has_task_ancestor(document: &Document, section: &Section) -> bool {
     false
 }
 
+/// The top-level task that owns `section`: the section itself when it is a
+/// top-level task, otherwise its highest task ancestor. Owner 2026-12-12:
+/// a cross-column move of a subtask moves its whole top-level task with the
+/// subtree, so `Move` normalizes every id through this. `None` for
+/// non-task sections (the root list), which cannot be moved. The ancestor
+/// chain contains intermediate non-editable list containers, so walk it to
+/// the end and remember the last task seen.
+fn root_task_id(document: &Document, id: &str) -> Option<String> {
+    let sections = document.sections();
+    let by_id: HashMap<&str, &Section> = sections
+        .iter()
+        .map(|s| (s.id.as_str(), s))
+        .collect();
+    let current = by_id.get(id)?;
+    if !current.kind.is_list_item() {
+        return None;
+    }
+    let mut root = current.id.clone();
+    let mut ancestor = current.parent.as_deref();
+    while let Some(id) = ancestor {
+        let Some(owner) = by_id.get(id) else {
+            break;
+        };
+        if owner.kind.is_list_item() {
+            root = owner.id.clone();
+        }
+        ancestor = owner.parent.as_deref();
+    }
+    Some(root)
+}
+
 /// Read `settings.json`; missing or malformed fields fall back to defaults.
 fn load_settings(path: &Path) -> Settings {
     let Ok(bytes) = fs::read(path) else {
@@ -1659,6 +1705,83 @@ mod tests {
         assert_eq!(target.len(), 2);
         assert_eq!(target[0].title, "a");
         assert_eq!(target[1].title, "b");
+    }
+
+    /// Owner 2026-12-12: a cross-column move addressed to a subtask moves
+    /// the subtask's whole top-level task with the subtree.
+    #[test]
+    fn move_of_subtask_moves_its_top_level_task() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        create(&mut board, ColumnId::Backlog, "child");
+        let rows = board.snapshot(ColumnId::Backlog);
+        let parent_task = rows[0].task_id.clone();
+        let child = rows[1].id.clone();
+        board.dispatch(Command::Indent { id: child.clone() }).unwrap();
+        // A grandchild for the whole-subtree assertion, created directly
+        // under the subtask.
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(child.clone()),
+                title: "grandchild".into(),
+            })
+            .unwrap();
+
+        // Move addressed to the subtask: its root task travels instead.
+        board
+            .dispatch(Command::Move {
+                ids: vec![child],
+                to: ColumnId::Review,
+                after: None,
+            })
+            .unwrap();
+
+        assert!(board.snapshot(ColumnId::Backlog).is_empty());
+        let target = board.snapshot(ColumnId::Review);
+        assert_eq!(target.len(), 3, "parent, child and grandchild moved");
+        assert_eq!(target[0].task_id, parent_task);
+        assert_eq!(target[0].depth, 0);
+        assert_eq!(target[1].depth, 1);
+        assert_eq!(target[2].depth, 2);
+        assert_eq!(target[2].title, "grandchild");
+
+        // One undo brings the whole tree back to Backlog.
+        board.dispatch(Command::Undo).unwrap();
+        let back = board.snapshot(ColumnId::Backlog);
+        assert_eq!(back.len(), 3);
+        assert_eq!(back[0].task_id, parent_task);
+        assert_eq!(back[2].depth, 2);
+    }
+
+    /// A multi-select move containing a parent and its own subtask moves
+    /// every top-level task once (ids normalize to distinct roots).
+    #[test]
+    fn move_with_parent_and_its_subtask_moves_each_root_once() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "first");
+        create(&mut board, ColumnId::Backlog, "parent");
+        create(&mut board, ColumnId::Backlog, "child");
+        let rows = board.snapshot(ColumnId::Backlog);
+        board
+            .dispatch(Command::Indent { id: rows[2].id.clone() })
+            .unwrap();
+
+        board
+            .dispatch(Command::Move {
+                ids: vec![rows[1].id.clone(), rows[2].id.clone(), rows[0].id.clone()],
+                to: ColumnId::Review,
+                after: None,
+            })
+            .unwrap();
+
+        let target = board.snapshot(ColumnId::Review);
+        assert_eq!(
+            target.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            vec!["parent", "child", "first"],
+            "two roots in command order, the subtask is not a separate move"
+        );
     }
 
     #[test]

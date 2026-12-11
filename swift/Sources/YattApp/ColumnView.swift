@@ -899,11 +899,21 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let restored = after.first { row in
             !before.contains { $0.taskId == row.taskId }
         }
-        // 2. The task under the caret survived the undo: keep the caret (and
+        // 2. The undo moved the focused task out of this column (⌘Z of a
+        // cross-column move pressed in the target column): follow it by
+        // TaskId to wherever it landed — owner фаза 3b, «⌘Z возвращает
+        // задачу и фокус».
+        let vanished = focus != nil
+            && !after.contains { $0.taskId == focus?.taskId }
+        // 3. The task under the caret survived the undo: keep the caret (and
         // its offset) inside that same task.
-        // 3. Positional fallback (fresh SectionId, used within this command).
+        // 4. Positional fallback (fresh SectionId, used within this command).
         if let restored {
             focusTask(taskId: restored.taskId)
+        } else if let focus, vanished,
+                  let target = boardView?.columnContaining(taskId: focus.taskId)
+        {
+            boardView?.focusTask(taskId: focus.taskId, in: target)
         } else if let focus,
                   after.contains(where: { $0.taskId == focus.taskId })
         {
@@ -944,6 +954,157 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         else { return }
         let titleLength = (rows[index].title as NSString).length
         setCaret(paragraphStarts[index] + min(offset, titleLength))
+    }
+
+    /// The hosting `BoardView` up the responder chain (`nil` in unit tests
+    /// with a standalone editor). Coordinates cross-column focus.
+    private var boardView: BoardView? {
+        var view: NSView? = superview
+        while let current = view {
+            if let board = current as? BoardView { return board }
+            view = current.superview
+        }
+        return nil
+    }
+
+    // MARK: - Task menu (фаза 3b)
+
+    /// The task(s) the current selection touches (shared touching rule with
+    /// the translator's `toggleDone`); empty when the caret is on the
+    /// Backlog placeholder line.
+    private var touchedRows: [TaskRow] {
+        let ids = translator.touchedTaskIds(rows: liveRows(), selection: selectedRange())
+        return ids.compactMap { id in rows.first { $0.id == id } }
+    }
+
+    @objc func menuToggleDone(_ sender: NSMenuItem?) {
+        performToggleDone()
+    }
+
+    @objc func menuIndentRight(_ sender: NSMenuItem?) {
+        performIndent(outdent: false)
+    }
+
+    @objc func menuIndentLeft(_ sender: NSMenuItem?) {
+        performIndent(outdent: true)
+    }
+
+    @objc func menuMoveTo(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? ColumnId else { return }
+        performMove(to: target)
+    }
+
+    /// Tag 0 = previous column (⌘⌥←), tag 1 = next (⌘⌥→). Out-of-range moves
+    /// are impossible: the item is disabled at the board edges.
+    @objc func menuMoveToNeighbor(_ sender: NSMenuItem) {
+        let offset = sender.tag == 0 ? -1 : 1
+        let index = column.index + offset
+        guard ColumnId.all.indices.contains(index) else { return }
+        performMove(to: ColumnId.all[index])
+    }
+
+    /// A text selection deletes like ⌫ over it; an empty selection deletes
+    /// the task under the caret outright.
+    @objc func menuDelete(_ sender: NSMenuItem?) {
+        flushPendingRename()
+        let selection = selectedRange()
+        if selection.length == 0 {
+            let ids = translator.touchedTaskIds(rows: liveRows(), selection: selection)
+            guard !ids.isEmpty else { return }
+            do {
+                try store.dispatch([.delete(ids: ids)])
+            } catch {
+                NSSound.beep()
+                store.reloadAll()
+            }
+            return
+        }
+        let decision = translator.translate(
+            rows: liveRows(),
+            edit: Edit(range: selection, replacement: ""),
+            caret: selection.location
+        )
+        run(decision)
+    }
+
+    /// «Переместить в» / neighbor move: one `Move` command, then the focus
+    /// and the scroll go to the target column on the moved task (owner
+    /// фаза 3b), matched by TaskId.
+    private func performMove(to target: ColumnId) {
+        flushPendingRename()
+        let selection = selectedRange()
+        let taskId = touchedRows.first?.taskId
+        let decision = translator.moveTasks(
+            rows: liveRows(),
+            selection: selection,
+            to: target
+        )
+        guard case let .dispatch(commands, caretAfter, expectedText) = decision,
+              !commands.isEmpty
+        else { return }
+        perform(
+            commands: commands,
+            caretAfter: caretAfter,
+            expectedText: expectedText,
+            pendingRename: nil
+        )
+        if let taskId {
+            boardView?.focusTask(taskId: taskId, in: target)
+        }
+    }
+
+    /// Board coordination: focus this editor on a task by TaskId (the column
+    /// view is already showing the fresh snapshot) and scroll it into view.
+    func focusTaskFromBoard(taskId: String) {
+        guard rows.contains(where: { $0.taskId == taskId }) else { return }
+        window?.makeFirstResponder(self)
+        focusTask(taskId: taskId)
+        scrollRangeToVisible(selectedRange())
+    }
+
+    // MARK: - Menu validation
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let taskActions: Set<Selector> = [
+            #selector(menuToggleDone(_:)),
+            #selector(menuIndentRight(_:)),
+            #selector(menuIndentLeft(_:)),
+            #selector(menuMoveTo(_:)),
+            #selector(menuMoveToNeighbor(_:)),
+            #selector(menuDelete(_:)),
+        ]
+        guard let action = menuItem.action, taskActions.contains(action) else {
+            return super.validateMenuItem(menuItem)
+        }
+        // The task commands belong to the focused editor.
+        guard window?.firstResponder === self else { return false }
+        guard !touchedRows.isEmpty else { return false }
+
+        switch action {
+        case #selector(menuMoveTo(_:)):
+            return (menuItem.representedObject as? ColumnId) != column
+        case #selector(menuMoveToNeighbor(_:)):
+            let index = column.index
+            return menuItem.tag == 0 ? index > 0 : index < ColumnId.all.count - 1
+        default:
+            return true
+        }
+    }
+
+    /// Phase 3b: the same task items on a right-click. The native text view
+    /// first places the selection under the click, so the items validate
+    /// against the clicked task.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let native = super.menu(for: event)
+        guard event.type == .rightMouseDown else { return native }
+        let menu = NSMenu()
+        for item in TaskMenu.makeTaskItems(target: self) {
+            menu.addItem(item)
+        }
+        if let delegate = NSApp.delegate {
+            menu.addItem(TaskMenu.makeSettingsItem(target: delegate))
+        }
+        return menu
     }
 
     // MARK: - Selection / caret

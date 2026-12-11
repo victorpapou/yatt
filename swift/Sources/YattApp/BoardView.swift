@@ -192,6 +192,30 @@ final class BoardView: NSView {
         columnsContainer.applySnapshots(columns: columns)
     }
 
+    // MARK: - Cross-column focus (фаза 3b)
+
+    /// Focus the target column's editor on the moved task (by TaskId) and
+    /// scroll it into view — owner фаза 3b, «после переноса фокус переходит
+    /// в целевую колонку на перенесённую задачу».
+    func focusTask(taskId: String, in column: ColumnId) {
+        columnsContainer.focusTask(taskId: taskId, in: column)
+    }
+
+    /// The column currently holding the task with this TaskId (⌘Z of a
+    /// cross-column move returns the task and the focus to its column).
+    func columnContaining(taskId: String) -> ColumnId? {
+        ColumnId.all.first { column in
+            store.snapshot(column).contains { $0.taskId == taskId }
+        }
+    }
+
+    #if DEBUG
+        /// Test probe: the live editor of one column.
+        func editorForProbe(_ column: ColumnId) -> ColumnTextView? {
+            columnsContainer.editorForProbe(column)
+        }
+    #endif
+
     /// Commit any text still waiting for the 300 ms `Rename` debounce.
     func flushPendingEdits() {
         columnsContainer.flushPendingEdits()
@@ -372,6 +396,20 @@ private final class ColumnsContainerView: NSView {
             view.flushPendingEdits()
         }
     }
+
+    // MARK: - Cross-column focus (фаза 3b)
+
+    func focusTask(taskId: String, in column: ColumnId) {
+        guard let view = columnViews.first(where: { $0.column == column }) else { return }
+        view.editor.focusTaskFromBoard(taskId: taskId)
+    }
+
+    #if DEBUG
+        /// Stress/test probe: the live editor of one column.
+        func editorForProbe(_ column: ColumnId) -> ColumnTextView? {
+            columnViews.first { $0.column == column }?.editor
+        }
+    #endif
 
     func layoutColumns(width: CGFloat, height: CGFloat) {
         for (index, view) in columnViews.enumerated() {

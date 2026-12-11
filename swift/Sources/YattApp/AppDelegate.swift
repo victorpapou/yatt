@@ -47,6 +47,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene?.persistPaneState()
     }
 
+    /// Phase 3b: the «Переносить выполненные в „Готово“» checkbox. The item
+    /// target is `self` (no editor needed), so validation syncs the checkmark
+    /// with the setting on every menu open.
+    @objc func toggleAutoMoveDone(_ sender: NSMenuItem) {
+        guard let store else { return }
+        let enabled = !store.autoMoveDone
+        do {
+            try store.dispatch([.setAutoMoveDone(enabled: enabled)])
+        } catch {
+            NSSound.beep()
+        }
+    }
+
     /// Debounced persistence: one write 300 ms after the last change.
     private func scheduleFlush() {
         flushTimer?.invalidate()
@@ -92,6 +105,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(inspector)
         viewItem.submenu = viewMenu
 
+        // Phase 3b: the native «Задача» menu. Task items target nil — the
+        // responder chain delivers them to the focused column editor; the
+        // settings checkbox targets this delegate. `validateMenuItem` in the
+        // editor (and here for the checkbox) disables what cannot run.
+        let taskItem = NSMenuItem()
+        mainMenu.addItem(taskItem)
+        let taskMenu = NSMenu(title: "Задача")
+        for item in TaskMenu.makeTaskItems(target: nil) {
+            taskMenu.addItem(item)
+        }
+        taskMenu.addItem(TaskMenu.makeSettingsItem(target: self))
+        taskItem.submenu = taskMenu
+
         NSApp.mainMenu = mainMenu
+    }
+
+    /// Keep the settings checkmark in sync every time the menu opens.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(toggleAutoMoveDone(_:)) else { return false }
+        menuItem.state = store?.autoMoveDone == true ? .on : .off
+        return true
     }
 }
