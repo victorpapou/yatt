@@ -2874,6 +2874,17 @@ mod tests {
         assert_eq!(time.total_ms, 60_000, "one minute accrued for «a»");
         let backlog_time = board.task_time(&board.snapshot(ColumnId::Backlog)[0].task_id);
         assert_eq!(backlog_time.total_ms, 0);
+        // The subtask of «a» accrued nothing either (owner decision:
+        // top-level tasks of the working column only).
+        let sub_time = board
+            .task_time(
+                &board.snapshot(ColumnId::InProgress)
+                    .iter()
+                    .find(|row| row.parent.is_some())
+                    .unwrap()
+                    .task_id,
+            );
+        assert_eq!(sub_time.total_ms, 0, "subtasks are never tracked");
     }
 
     /// Advances the (overridden) clock to `to`, ticking at most every

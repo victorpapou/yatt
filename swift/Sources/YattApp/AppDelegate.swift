@@ -80,8 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         listener.onPhaseFinished = { [weak self] phase, next in
             self?.notifications.phaseFinished(phase: phase, next: next)
         }
-        notifications.onStartBreak = { [weak self] in self?.dispatchTimer(.timerStartPause) }
-        notifications.onStartWork = { [weak self] in self?.dispatchTimer(.timerStartPause) }
+        notifications.onStartPhase = { [weak self] target in
+            self?.startPhaseIfPaused(target)
+        }
         notifications.onSkip = { [weak self] in self?.dispatchTimer(.timerSkip) }
         notifications.onOpenWindow = { [weak self] in self?.showMainWindow() }
 
@@ -166,6 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSSound.beep()
         }
         engine?.refresh(force: true)
+    }
+
+    /// The notification's «Начать перерыв» / «Начать работу» (owner fix
+    /// 2026-12-12): starts the announced phase only if it is not running —
+    /// never pauses.
+    private func startPhaseIfPaused(_ target: Phase) {
+        guard let engine, let current = engine.lastState,
+              let command = phaseStartCommand(current: current, target: target)
+        else { return }
+        dispatchTimer(command)
     }
 
     private func applyTimerSettings(_ change: (inout TimerSettings) -> Void) {

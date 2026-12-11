@@ -33,7 +33,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-pa
 ### Building the .app bundle (release)
 
 Packages the release binary into a real bundle (Info.plist, bundle id
-`com.viktor.zadachnik`, ad-hoc signature) — required for the menu-bar
+`com.viktor.yatt`, ad-hoc signature) — required for the menu-bar
 notifications (UNUserNotificationCenter). Release build: dead-strip at
 link time, local symbols stripped afterwards. Sizes are printed at the end.
 

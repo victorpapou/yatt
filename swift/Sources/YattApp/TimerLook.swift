@@ -63,6 +63,21 @@ struct TimerLook: Equatable {
     }
 }
 
+/// The «Начать перерыв» / «Начать работу» notification buttons (owner fix
+/// 2026-12-12): if the target phase is already going — do nothing; if it is
+/// paused or not started — start it. Never pauses: any running phase means
+/// no command.
+func phaseStartCommand(current: TimerState, target: Phase) -> Command? {
+    if current.isRunning {
+        return nil
+    }
+    // `TimerStartPause` resumes the paused phase. From idle it starts a
+    // fresh pomodoro (no command starts a bare break from idle); in
+    // practice the button appears right at the work → break transition,
+    // when the break is the current phase.
+    return .timerStartPause
+}
+
 /// The status bar (and the header buttons) redraw only when the minute, the
 /// phase or the running state changes — never every second (owner phase 4c).
 struct TimerLookKey: Equatable {

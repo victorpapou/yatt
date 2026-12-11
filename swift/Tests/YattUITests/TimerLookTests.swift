@@ -123,6 +123,63 @@ final class TimerLookTests: XCTestCase {
         XCTAssertTrue(look.dimmed)
     }
 
+    // MARK: phaseStartCommand («Начать перерыв» / «Начать работу», owner fix)
+
+    private func stateForPhase(
+        _ phase: Phase,
+        running: Bool,
+        mode: Mode = .pomodoro
+    ) -> TimerState {
+        state(
+            mode: mode, phase: phase, running: running,
+            remaining: running ? 5 * 60_000 : nil, planned: 25 * 60_000
+        )
+    }
+
+    func testStartButtonDoesNothingWhileTargetPhaseRuns() {
+        // The phase is already going: no command, never a pause.
+        XCTAssertNil(phaseStartCommand(
+            current: stateForPhase(.shortBreak, running: true),
+            target: .shortBreak
+        ))
+        XCTAssertNil(phaseStartCommand(
+            current: stateForPhase(.longBreak, running: true),
+            target: .longBreak
+        ))
+        XCTAssertNil(phaseStartCommand(
+            current: stateForPhase(.work, running: true),
+            target: .work
+        ))
+    }
+
+    func testStartButtonStartsPausedOrNotStartedPhase() {
+        // Paused mid-phase: resume it.
+        XCTAssertEqual(
+            phaseStartCommand(
+                current: stateForPhase(.shortBreak, running: false),
+                target: .shortBreak
+            ),
+            .timerStartPause
+        )
+        // Finished, the next phase not started (paused at the boundary).
+        XCTAssertEqual(
+            phaseStartCommand(
+                current: stateForPhase(.work, running: false),
+                target: .work
+            ),
+            .timerStartPause
+        )
+    }
+
+    func testStartButtonNeverPausesARunningPhase() {
+        // Running a different phase than the announced one: still no
+        // command — a running timer is never paused by a start button.
+        XCTAssertNil(phaseStartCommand(
+            current: stateForPhase(.work, running: true),
+            target: .shortBreak
+        ))
+    }
+
     // MARK: TimerLookKey (the redraw gate)
 
     func testKeyIgnoresSeconds() {

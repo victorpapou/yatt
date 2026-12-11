@@ -10,7 +10,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 APP_NAME="Yatt"
-BUNDLE_ID="com.viktor.zadachnik"   # proposal from docs/phase-0-report.md; DESIGN-TODO: confirm
+BUNDLE_ID="com.viktor.yatt"
 VERSION="0.1.0"
 APP="dist/${APP_NAME}.app"
 
@@ -59,12 +59,6 @@ PLIST
 echo "==> stripping local symbols"
 cp "$BIN" "$APP/Contents/MacOS/${APP_NAME}"
 strip -x "$APP/Contents/MacOS/${APP_NAME}"
-
-echo "==> notification sound (UNNotificationSound)"
-# The notification's Glass sound must live in the bundle; the system copy
-# is the same sound NSSound(named: "Glass") resolves.
-cp /System/Library/Sounds/Glass.aiff "$APP/Contents/Resources/Glass.aiff" ||
-  echo "warning: Glass.aiff not found, notifications will use the default sound"
 
 echo "==> ad-hoc signing"
 codesign --force --sign - "$APP"

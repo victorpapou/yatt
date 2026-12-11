@@ -492,10 +492,24 @@ Swift (`swift/`, SwiftPM):
   без отличий от макета; состояния «идёт»/«пауза» в макете отсутствуют
   (DESIGN-TODO). App Nap-пункт 4a реализован в `TimerEngine`.
 - **Сборка .app (4c §1, 2026-12-12):** `scripts/make_app.sh` — release
-  (`-Xlinker -dead_strip`), `dist/Yatt.app` с Info.plist (bundle id
-  `com.viktor.zadachnik` — из отчёта фазы 0, подтверждения владельца нет —
-  DESIGN-TODO), `strip -x`, ad-hoc codesign, вывод размеров; README
-  дополнен. Проверено: `--snapshot` работает из бандла.
+  (`-Xlinker -dead_strip`), `dist/Yatt.app` с Info.plist, `strip -x`,
+  ad-hoc codesign, вывод размеров; README дополнен. Проверено:
+  `--snapshot` работает из бандла.
+- **Правки 4c (решение владельца 2026-12-12):** (1) bundle id →
+  `com.viktor.yatt` (путь данных — литерал `Yatt` в Application Support,
+  от bundle id не зависит, переноса не требуется; разрешения уведомлений
+  привязаны к bundle id — спросят заново при первом запуске из нового
+  бандла); DESIGN-TODO про bundle id снят. (2) Звук: `Glass.aiff` больше не
+  копируется в бандл; уведомления уходят без звука; Glass играет
+  приложение через `NSSound(named: "Glass")` в `onPhaseFinished`,
+  независимо от разрешения уведомлений. (3) Кнопки «Начать перерыв» /
+  «Начать работу»: если нужная фаза уже идёт — ничего; если на паузе или
+  не начата — запустить; никогда не ставят на паузу
+  (`phaseStartCommand` в `TimerLook.swift`, тесты `testStartButton*`).
+  Уточнён тест `timer_tracks_top_level_tasks_of_the_working_column_only`:
+  добавлено явное `sub_time == 0` (подзадачи не трекаются — с 4a,
+  коммит `59f85ab`). `swift test` 86 passed, `cargo test` зелёный,
+  `make_app.sh` пересобирает бандл (4.4 МБ).
 
 ## Команды
 
@@ -544,8 +558,6 @@ uniffi-bindgen generate --library target/aarch64-apple-darwin/release/libyatt_ff
 - 4c: состояния «идёт»/«пауза» кнопок шапки в макете отсутствуют — системные
   SF Symbols `play.fill`/`pause.fill` и системные тултипы v1
   (`BoardView.updateTimerState`); заменить, когда появятся состояния в Sketch.
-- 4c: bundle id `com.viktor.zadachnik` взят из отчёта фазы 0, подтверждения
-  владельца нет.
 - 4c: пирог статус-бара — CUSTOM-VIEW (нет нативного контрола круга-прогресса
   в NSStatusItem), рисуется в template NSImage 18×18.
 - Не сделано из фазы 2+ specs: перенос между колонками шорткатами и мышью,

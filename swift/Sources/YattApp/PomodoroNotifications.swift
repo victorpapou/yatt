@@ -4,10 +4,9 @@ import YattFFIBindings
 
 /// Phase 4c: the «Помидор готов» / «Перерыв закончился» notifications with
 /// action buttons. The texts are v1's, verbatim. The permission is
-/// requested when the first timer run starts; the sound is the
-/// notification's Glass (packed into the bundle by `scripts/make_app.sh`).
-/// If notifications are not allowed, `NSSound(named: "Glass")` plays
-/// instead. The source is the listener's `onPhaseFinished`.
+/// requested when the first timer run starts. Notifications go out without
+/// a sound; the Glass sound plays through `NSSound` at the phase end,
+/// regardless of the notification permission (owner fix 2026-12-12).
 @MainActor
 final class PomodoroNotifications: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let workDoneCategory = "WORK_DONE"
@@ -16,10 +15,14 @@ final class PomodoroNotifications: NSObject, UNUserNotificationCenterDelegate, @
     private static let skipAction = "SKIP"
     private static let startWorkAction = "START_WORK"
 
-    var onStartBreak: (@MainActor () -> Void)?
+    /// «Начать перерыв» / «Начать работу» with the phase to start.
+    var onStartPhase: (@MainActor (Phase) -> Void)?
     var onSkip: (@MainActor () -> Void)?
-    var onStartWork: (@MainActor () -> Void)?
     var onOpenWindow: (@MainActor () -> Void)?
+
+    /// The phase the current notification's start button leads to (the
+    /// `next` of the finished one).
+    private var pendingStartPhase: Phase?
 
     private(set) var authorizationRequested = false
     private var allowed = false
@@ -71,9 +74,12 @@ final class PomodoroNotifications: NSObject, UNUserNotificationCenterDelegate, @
         UNUserNotificationCenter.current().setNotificationCategories([workDone, breakDone])
     }
 
-    /// The v1 texts (`yatt_app::app.rs`), verbatim.
+    /// The v1 texts (`yatt_app::app.rs`), verbatim. The Glass sound plays
+    /// here, whatever the notification permission is (owner fix).
     @MainActor
     func phaseFinished(phase: Phase, next: Phase) {
+        pendingStartPhase = next
+        NSSound(named: "Glass")?.play()
         let title: String
         let body: String
         let category: String
@@ -100,21 +106,12 @@ final class PomodoroNotifications: NSObject, UNUserNotificationCenterDelegate, @
 
     @MainActor
     private func post(title: String, body: String, category: String) {
-        guard allowed else {
-            // Notifications are not allowed: the Glass sound alone.
-            NSSound(named: "Glass")?.play()
-            return
-        }
+        guard allowed else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.categoryIdentifier = category
-        // Glass from the bundle (scripts/make_app.sh packs the system
-        // sound); without it the default notification sound.
-        content.sound =
-            Bundle.main.url(forResource: "Glass", withExtension: "aiff") != nil
-            ? UNNotificationSound(named: UNNotificationSoundName("Glass.aiff"))
-            : UNNotificationSound.default
+        // No notification sound: the app plays Glass itself (owner fix).
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,
@@ -136,14 +133,14 @@ final class PomodoroNotifications: NSObject, UNUserNotificationCenterDelegate, @
         let action = response.actionIdentifier
         Task { @MainActor [weak self] in
             switch action {
-            case Self.startBreakAction:
-                self?.onStartBreak?()
-                self?.onOpenWindow?()
+            case Self.startBreakAction, Self.startWorkAction:
+                // The button leads to the phase the notification announced;
+                // never pauses (owner fix: start only).
+                if let target = self?.pendingStartPhase {
+                    self?.onStartPhase?(target)
+                }
             case Self.skipAction:
                 self?.onSkip?()
-            case Self.startWorkAction:
-                self?.onStartWork?()
-                self?.onOpenWindow?()
             default:
                 // A tap on the notification body opens the window (owner 4c).
                 self?.onOpenWindow?()
