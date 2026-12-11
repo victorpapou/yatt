@@ -794,6 +794,19 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
     }
 
+    /// Stress-probe shim: the same behavior as the private `setCaret`, so
+    /// `--stress` can measure the app's post-dispatch caret path.
+    #if DEBUG
+    func setCaretForProbe(_ offset: Int) {
+        setCaret(offset)
+    }
+
+    /// Stress-probe shim: mirrors the private `focusRow` for the undo path.
+    func focusRowForProbe(_ id: String) {
+        focusRow(id)
+    }
+    #endif
+
     private func clampSelection() {
         let length = (string as NSString).length
         let selection = selectedRange()

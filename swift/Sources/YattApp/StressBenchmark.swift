@@ -144,45 +144,53 @@ enum StressBenchmark {
         return (core, store, launchMs, scene.window)
     }
 
-    /// Run all action benchmarks and print the metric lines.
+    /// Run all action benchmarks and print the metric lines. Every action is
+    /// measured on the real window's column views exactly as the app runs
+    /// it: dispatch refreshes the cache and the subscribed `BoardView`
+    /// applies only the changed columns; the caret is set by selection, not
+    /// by a second text apply.
     static func runActions(store: BoardStore, window: NSWindow) throws {
         _ = try store.dispatch([.setAutoMoveDone(enabled: true)])
 
-        // Offscreen column views: the same `ColumnView`/`ColumnTextView`
-        // code paths as the window's, at the design column width.
-        let host = NSView(frame: NSRect(x: 0, y: 0, width: 4 * 316, height: 760))
-        var views: [ColumnId: ColumnView] = [:]
-        for (index, column) in ColumnId.all.enumerated() {
-            let view = ColumnView(column: column, store: store)
-            view.frame = CGRect(
-                x: CGFloat(index) * 316, y: 0, width: 316, height: 760
-            )
-            host.addSubview(view)
-            views[column] = view
+        let views = realColumnViews(in: window)
+        guard let backlog = views[.backlog], let backlogEditor = views[.backlog]?.editor else {
+            fatalError("stress: the window has no backlog column view")
         }
-        host.layoutSubtreeIfNeeded()
-        for column in ColumnId.all {
-            views[column]?.apply(snapshot: store.snapshot(column))
-        }
+        window.makeFirstResponder(backlogEditor)
 
         var metrics: [Timing] = []
         metrics.append(measure("rebuild_column") {
             var rows = store.snapshot(.backlog)
             rows[0].done.toggle() // force a full rebuild, not an equality bail
-            views[.backlog]?.apply(snapshot: rows)
+            backlog.apply(snapshot: rows)
         })
-        metrics.append(try measureEnter(store: store, editorOf: views))
+        metrics.append(try measureEnter(store: store, editor: backlogEditor))
         metrics.append(try measureTyping(store: store, editorOf: views, window: window))
-        metrics.append(try measureBackspace(store: store, editorOf: views))
-        metrics.append(try measureToggle(store: store, editorOf: views))
-        metrics.append(try measureUndo(store: store, editorOf: views))
-        metrics.append(measureScrollDraw(editor: views[.backlog]!.editor))
-        metrics.append(contentsOf: try measureComponents(store: store, editorOf: views))
+        metrics.append(try measureBackspace(store: store, editor: backlogEditor))
+        metrics.append(try measureToggle(store: store))
+        metrics.append(try measureUndo(store: store, editor: backlogEditor))
+        metrics.append(measureScrollDraw(editor: backlogEditor))
+        metrics.append(contentsOf: try measureComponents(store: store, views: views))
 
         for timing in metrics {
             print(timing.json)
         }
         fflush(stdout)
+    }
+
+    /// The window's column views, keyed by column id.
+    private static func realColumnViews(in window: NSWindow) -> [ColumnId: ColumnView] {
+        func walk(_ view: NSView, into result: inout [ColumnId: ColumnView]) {
+            if let columnView = view as? ColumnView {
+                result[columnView.column] = columnView
+            }
+            for child in view.subviews {
+                walk(child, into: &result)
+            }
+        }
+        var result: [ColumnId: ColumnView] = [:]
+        walk(window.contentView ?? NSView(), into: &result)
+        return result
     }
 
     // MARK: - Measurement machinery
@@ -248,7 +256,7 @@ enum StressBenchmark {
     // MARK: - Individual actions
 
     private static func measureEnter(
-        store: BoardStore, editorOf: [ColumnId: ColumnView]
+        store: BoardStore, editor: ColumnTextView
     ) throws -> Timing {
         let translator = EditTranslator(column: .backlog)
         var samples: [Double] = []
@@ -264,13 +272,12 @@ enum StressBenchmark {
                 translator.translate(rows: rows, edit: edit, caret: caret)
             else { fatalError("enter: expected a dispatch decision") }
             try store.dispatch(commands)
-            editorOf[.backlog]?.editor.apply(
-                rows: store.snapshot(.backlog), caret: caretAfter
-            )
+            // The app's `perform` sets the caret after dispatch; the column
+            // apply itself arrives through the subscribed BoardView.
+            editor.setCaretForProbe(caretAfter)
             samples.append(elapsed(start))
 
             try store.dispatch([.undo])
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
         }
         return Timing(name: "enter_mid_task", samples: samples)
     }
@@ -337,7 +344,7 @@ enum StressBenchmark {
 
     /// Backspace at the start of a task joins it with the previous one.
     private static func measureBackspace(
-        store: BoardStore, editorOf: [ColumnId: ColumnView]
+        store: BoardStore, editor: ColumnTextView
     ) throws -> Timing {
         let translator = EditTranslator(column: .backlog)
         var samples: [Double] = []
@@ -355,22 +362,18 @@ enum StressBenchmark {
                 translator.translate(rows: rows, edit: edit, caret: caret)
             else { fatalError("backspace: expected a dispatch decision") }
             try store.dispatch(commands)
-            editorOf[.backlog]?.editor.apply(
-                rows: store.snapshot(.backlog), caret: caretAfter
-            )
+            editor.setCaretForProbe(caretAfter)
             samples.append(elapsed(start))
 
             try store.dispatch([.undo])
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
         }
         return Timing(name: "backspace_merge", samples: samples)
     }
 
     /// Checkbox click with `auto_move_done`: toggles and moves the subtree
-    /// to «Готово» in one undo group; two columns rebuild.
-    private static func measureToggle(
-        store: BoardStore, editorOf: [ColumnId: ColumnView]
-    ) throws -> Timing {
+    /// to «Готово» in one undo group; two columns rebuild. The app path is
+    /// translate + dispatch (the subscribed BoardView applies the columns).
+    private static func measureToggle(store: BoardStore) throws -> Timing {
         let translator = EditTranslator(column: .backlog)
         var samples: [Double] = []
         for _ in 0..<repeats {
@@ -385,21 +388,18 @@ enum StressBenchmark {
                 translator.toggleDone(rows: rows, selection: selection)
             else { fatalError("toggle: expected a dispatch decision") }
             try store.dispatch(commands)
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
-            editorOf[.done]?.apply(snapshot: store.snapshot(.done))
             samples.append(elapsed(start))
 
             try store.dispatch([.undo])
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
-            editorOf[.done]?.apply(snapshot: store.snapshot(.done))
         }
         return Timing(name: "checkbox_toggle_auto_move", samples: samples)
     }
 
     /// ⌘Z of the biggest change: undo of the toggle move (a subtree across
-    /// columns), two columns rebuild.
+    /// columns), two columns rebuild. Mirrors `performUndo`: cache snapshots
+    /// before/after, then focus the changed row.
     private static func measureUndo(
-        store: BoardStore, editorOf: [ColumnId: ColumnView]
+        store: BoardStore, editor: ColumnTextView
     ) throws -> Timing {
         let translator = EditTranslator(column: .backlog)
         var samples: [Double] = []
@@ -413,13 +413,17 @@ enum StressBenchmark {
                 translator.toggleDone(rows: rows, selection: selection)
             else { fatalError("undo prep: expected a dispatch decision") }
             try store.dispatch(commands)
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
-            editorOf[.done]?.apply(snapshot: store.snapshot(.done))
 
             let start = DispatchTime.now()
+            let before = store.snapshot(.backlog)
             try store.dispatch([.undo])
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
-            editorOf[.done]?.apply(snapshot: store.snapshot(.done))
+            let after = store.snapshot(.backlog)
+            // performUndo: focus the changed row (cache reads are free).
+            if let changed = after.first(where: { row in
+                !before.contains { $0.id == row.id && $0 == row }
+            }) {
+                editor.focusRowForProbe(changed.id)
+            }
             samples.append(elapsed(start))
         }
         return Timing(name: "cmd_z_undo_move", samples: samples)
@@ -429,7 +433,7 @@ enum StressBenchmark {
     /// stages — FFI dispatch, snapshot read, view apply, and translator-only —
     /// so the report can name the slow stage.
     private static func measureComponents(
-        store: BoardStore, editorOf: [ColumnId: ColumnView]
+        store: BoardStore, views: [ColumnId: ColumnView]
     ) throws -> [Timing] {
         let translator = EditTranslator(column: .backlog)
 
@@ -463,13 +467,11 @@ enum StressBenchmark {
             snapshotSamples.append(elapsed(start))
 
             start = DispatchTime.now()
-            editorOf[.backlog]?.apply(snapshot: backlogRows)
-            editorOf[.done]?.apply(snapshot: doneRows)
+            views[.backlog]?.apply(snapshot: backlogRows)
+            views[.done]?.apply(snapshot: doneRows)
             applySamples.append(elapsed(start))
 
             try store.dispatch([.undo])
-            editorOf[.backlog]?.apply(snapshot: store.snapshot(.backlog))
-            editorOf[.done]?.apply(snapshot: store.snapshot(.done))
         }
 
         return [
@@ -477,7 +479,7 @@ enum StressBenchmark {
             Timing(name: "comp_core_dispatch", samples: dispatchSamples),
             Timing(name: "comp_core_snapshot", samples: snapshotSamples),
             Timing(name: "comp_view_apply", samples: applySamples),
-        ] + scalingProbe(store: store, editorOf: editorOf)
+        ] + scalingProbe(store: store, editorOf: views)
     }
 
     /// Scaling probe: snapshot apply on a 50-row column. If the cost drops
