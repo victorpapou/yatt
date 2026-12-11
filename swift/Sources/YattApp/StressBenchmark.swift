@@ -127,7 +127,7 @@ enum StressBenchmark {
         core: Core, store: BoardStore, launchMs: Double, window: NSWindow
     ) {
         let core = try Core.open(dataDir: dataDirectory, listener: listener)
-        let store = BoardStore(core: core)
+        let store = BoardStore(core: core, listener: listener)
 
         let scene = MainWindowFactory.make(
             store: store,

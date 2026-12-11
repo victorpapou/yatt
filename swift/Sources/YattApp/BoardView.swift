@@ -168,10 +168,10 @@ final class BoardView: NSView {
         configureHeaderRow()
         configureColumns()
 
-        store.onChange = { [weak self] _ in
-            self?.applySnapshots()
+        store.onChange = { [weak self] changed in
+            self?.applySnapshots(columns: changed)
         }
-        applySnapshots()
+        applySnapshots(columns: ColumnId.all)
 
         searchButton.setAction { [weak self] in self?.onSearch?() }
         avatarView.setAction { [weak self] in self?.onAvatar?() }
@@ -185,9 +185,11 @@ final class BoardView: NSView {
 
     override var isFlipped: Bool { true }
 
-    /// Rebuild every column from the current store snapshots.
-    func applySnapshots() {
-        columnsContainer.applySnapshots()
+    /// Rebuild only the given columns from the current store snapshots; the
+    /// untouched columns keep their laid-out text (a full rebuild of a
+    /// 500-row column is expensive).
+    func applySnapshots(columns: [ColumnId]) {
+        columnsContainer.applySnapshots(columns: columns)
     }
 
     /// Commit any text still waiting for the 300 ms `Rename` debounce.
@@ -352,14 +354,15 @@ private final class ColumnsContainerView: NSView {
             columnViews.append(view)
             addSubview(view)
         }
-        applySnapshots()
+        applySnapshots(columns: ColumnId.all)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func applySnapshots() {
-        for view in columnViews {
+    func applySnapshots(columns: [ColumnId]) {
+        let set = Set(columns)
+        for view in columnViews where set.contains(view.column) {
             view.apply(snapshot: store.snapshot(view.column))
         }
     }

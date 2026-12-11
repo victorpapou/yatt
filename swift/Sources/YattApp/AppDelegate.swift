@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let dataDir = support.appendingPathComponent("Yatt", isDirectory: true).path
 
         let core = try! Core.open(dataDir: dataDir, listener: listener)
-        let store = BoardStore(core: core)
+        let store = BoardStore(core: core, listener: listener)
         listener.onColumnsChanged = { [weak self, weak store] columns in
             store?.reload(columns: columns)
             self?.scheduleFlush()

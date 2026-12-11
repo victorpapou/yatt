@@ -14,9 +14,13 @@ final class BoardStore {
     private var snapshots: [ColumnId: [TaskRow]] = [:]
     /// Called with the columns whose cached snapshot changed.
     var onChange: (([ColumnId]) -> Void)?
+    /// Captures the columns Rust touched during `dispatch` (the listener
+    /// fires synchronously on the dispatch thread).
+    private let listener: CoreListenerBridge?
 
-    init(core: Core) {
+    init(core: Core, listener: CoreListenerBridge? = nil) {
         self.core = core
+        self.listener = listener
         reload(columns: ColumnId.all)
     }
 
@@ -59,10 +63,15 @@ final class BoardStore {
         } else {
             command = .batch(commands: commands)
         }
+        listener?.beginCapture()
         let id = try core.dispatch(cmd: command)
-        // Refresh synchronously: the UI must rebuild from the authoritative
-        // snapshot before the listener's async echo is delivered.
-        reloadAll()
+        // Refresh synchronously, but only the columns Rust reported as
+        // touched: the other columns' documents did not change, so their
+        // views must not re-apply (a full text rebuild costs ~30 ms at 500
+        // rows). The listener may not have fired (e.g. an identical no-op):
+        // fall back to re-reading everything.
+        let touched = listener?.endCapture() ?? []
+        reload(columns: touched.isEmpty ? ColumnId.all : touched)
         return id
     }
 }
