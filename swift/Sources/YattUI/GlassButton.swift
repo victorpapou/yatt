@@ -75,6 +75,12 @@ public final class GlassButton: NSView {
         self.action = action
     }
 
+    /// Tap on one glyph region of the capsule (by glyph index). When set and
+    /// the click lands on that glyph, it takes precedence over the whole
+    /// button action — the 🍅 pill: tomato starts/pauses, chevron opens the
+    /// durations menu (owner phase 4c).
+    public var onGlyphTap: ((Int) -> Void)?
+
     private func buildSurface() {
         let radius = bounds.height / 2
         let surface = Self.makeSurface(radius: radius, style: style)
@@ -84,8 +90,11 @@ public final class GlassButton: NSView {
         self.surface = surface
         self.content = Self.contentView(of: surface)
 
-        let press = NSClickGestureRecognizer(target: self, action: #selector(clicked))
-        surface.addGestureRecognizer(press)
+        // A single click path: mouseDown fires the action. The former
+        // NSClickGestureRecognizer fired a second action call on mouse-up
+        // (double-fire for every wired button).
+        // CUSTOM-VIEW note: hit-testing glyph frames is needed because the
+        // capsule is one control with several tap targets.
         renderGlyphs()
     }
 
@@ -103,7 +112,30 @@ public final class GlassButton: NSView {
     }
 
     override public func mouseDown(with event: NSEvent) {
+        if let onGlyphTap, let index = glyphIndex(at: event.locationInWindow) {
+            onGlyphTap(index)
+            return
+        }
         action?()
+    }
+
+    /// The glyph whose frame contains the point (window coordinates), or
+    /// `nil` when the click is on padding — the whole-button action runs.
+    private func glyphIndex(at pointInWindow: NSPoint) -> Int? {
+        guard let content else { return nil }
+        let point = convert(pointInWindow, from: nil)
+        for (index, (glyph, _)) in rendered.enumerated() {
+            // Glyph frames are top-left based; the content view is not
+            // flipped (see the class comment).
+            let rect = CGRect(
+                x: glyph.frame.minX,
+                y: content.bounds.height - glyph.frame.maxY,
+                width: glyph.frame.width,
+                height: glyph.frame.height
+            )
+            if rect.contains(point) { return index }
+        }
+        return nil
     }
 
     @objc private func clicked() {

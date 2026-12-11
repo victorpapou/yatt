@@ -82,6 +82,12 @@ pub struct TimerState {
     pub phase: Phase,
     pub is_running: bool,
     pub remaining_ms: Option<i64>,
+    /// Planned length of the current phase (the progress disc's total).
+    pub planned_ms: Option<i64>,
+    /// Time accrued in the current session (the stopwatch status text).
+    pub elapsed_ms: i64,
+    /// The tasks currently tracked (top-level of the working column).
+    pub active_task_ids: Vec<String>,
 }
 
 #[derive(uniffi::Enum, Clone, Debug)]
@@ -241,6 +247,25 @@ impl Core {
         })
     }
 
+    /// Advances the timer machine: heartbeat (gap cut) plus tick (phases
+    /// whose deadline passed). `true` when something changed enough to
+    /// redraw. The caller drives this from a frequent main-thread timer.
+    pub fn tick_timer(&self) -> bool {
+        // Storage errors here surface through the listener events; a tick
+        // that cannot run simply reports "nothing changed".
+        let changed = with_board(|board| board.tick_timer().unwrap_or(false))
+            .unwrap_or(false);
+        self.drain_events();
+        changed
+    }
+
+    /// The Mac is going to sleep (or the screen locked): finish what ended
+    /// before now, then pause there.
+    pub fn system_sleep(&self) {
+        let _ = with_board(|board| board.system_sleep());
+        self.drain_events();
+    }
+
     /// A snapshot of the timer at the current clock.
     pub fn timer_snapshot(&self) -> TimerState {
         with_board(|board| {
@@ -250,6 +275,9 @@ impl Core {
                 phase: phase_from_core(s.phase),
                 is_running: s.is_running,
                 remaining_ms: s.remaining_ms,
+                planned_ms: s.planned_ms,
+                elapsed_ms: s.elapsed_ms,
+                active_task_ids: s.active_task_ids,
             }
         })
         .unwrap_or(TimerState {
@@ -257,6 +285,9 @@ impl Core {
             phase: Phase::Idle,
             is_running: false,
             remaining_ms: None,
+            planned_ms: None,
+            elapsed_ms: 0,
+            active_task_ids: Vec::new(),
         })
     }
 
@@ -588,6 +619,13 @@ mod tests {
         core.dispatch(Command::TimerStopwatch).unwrap();
         let snap = core.timer_snapshot();
         assert_eq!(snap.mode, Mode::Stopwatch);
+
+        // A tick on a stopped timer reports no change; with the timer
+        // running it also reports no change until a phase deadline passes
+        // (the open entry accrues silently).
+        assert!(!core.tick_timer());
+        core.dispatch(Command::TimerStartPause).unwrap();
+        assert!(!core.tick_timer());
 
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -57,6 +57,17 @@ final class BoardStore {
         core.settings().autoMoveDone
     }
 
+    /// The full settings (phase 4c): the working column and the pomodoro
+    /// durations ride along.
+    var settings: Settings {
+        core.settings()
+    }
+
+    /// Total time tracked on the task (phase 4c, the status menu rows).
+    func taskTime(taskId: String) -> Int64 {
+        core.taskTime(taskId: taskId).totalMs
+    }
+
     /// One user action = one dispatch. A list with more than one command is
     /// wrapped in `Command.batch` so Rust opens a single history group.
     @discardableResult

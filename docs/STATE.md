@@ -452,6 +452,50 @@ Swift (`swift/`, SwiftPM):
   `EditTranslatorTests.assertBatchSafe` новые команды отнесены к запрещённым
   в Batch. `cargo test` workspace зелёный (yatt-ffi 2), `swift test` 69
   passed, clippy yatt-core/yatt-ffi чисто.
+- **Фаза 4c — Swift: таймер, кнопки, строка меню, уведомления, настройки,
+  .app (2026-12-12):** FFI расширен (`TimerState` += `planned_ms`,
+  `elapsed_ms`, `active_task_ids`; `Core.tickTimer() -> Bool` —
+  heartbeat+tick+drain, ошибки → false; `Core.systemSleep()`), биндинги
+  перегенерированы. Новые файлы: `TimerEngine.swift` (тик 200 мс как в v1 →
+  `tickTimer`; публикация состояния только при смене минуты/фазы/состояния —
+  `TimerLookKey`; `beginActivity(.userInitiated)` пока идёт, `endActivity`
+  при паузе/стопе; `NSWorkspace` willSleep/screensDidSleep → `systemSleep`,
+  didWake → тик), `TimerLook.swift` (v1-правила строк: `minutesLabel`
+  «<1 мин»/«N мин»/«H ч MM мин», `formatClock` с округлением вверх,
+  `formatDuration`), `StatusBarTimer.swift` (NSStatusItem: пирог-прогресс
+  18 pt template-image + «24 мин» — текст добавлен по требованию владельца,
+  в v1 был только пирог; в покое тусклый полный пирог; monospacedDigit;
+  меню: точное время с секундами — тикает раз в секунду, пока меню открыто,
+  задачи рабочей колонки (клик → окно + фокус по TaskId), Открыть yatt /
+  Пауза↔Продолжить / Стоп / Пропустить), `DurationsMenu.swift` (шеврон:
+  пресеты 25/5, 40/10, 50/15; подменю Работа/Перерыв/Длинный перерыв;
+  «Длинный перерыв после каждой» 2…8 — добавлено по требованию владельца,
+  в v1 не было; галочки на текущих; «Настройки помидора…»),
+  `PomodoroNotifications.swift` (UNUserNotificationCenter; разрешение при
+  первом запуске таймера; категории WORK_DONE («Начать перерыв»,
+  «Пропустить») и BREAK_DONE («Начать работу»); тексты v1 дословно; звук
+  Glass из бандла, при запрете уведомлений — `NSSound(named: "Glass")`),
+  `SettingsWindow.swift` (окно «Настройки», NSTabViewController toolbar-стиль,
+  таб «Помидор»: попапы «N мин» (списки v1 + текущее, если нестандартное),
+  «N-й» 2…8, свитчи «Перерыв стартует сам»/«Работа стартует сама», выбор
+  рабочей колонки; изменения через SetTimerSettings/SetWorkingColumn).
+  AppDelegate: wiring ▶ (Idle → секундомер, иначе старт/пауза), 🍅
+  (старт/пауза) и шеврона (меню, тап по глифам через `GlassButton.onGlyphTap`);
+  «Настройки…» ⌘, в меню приложения; статус-меню, уведомления, фокус задачи
+  по TaskId из строки меню. `BoardView.updateTimerState`: ▶/⏸ системные
+  SF Symbols и тултипы «Секундомер»/«Пауза»/«Продолжить» (v1).
+  `make_app.sh`: + копирование `Glass.aiff` в Resources (для
+  UNNotificationSound); бандл 4.5 МБ. Тесты: `TimerLookTests` (14: правила
+  строк v1, пирог/текст/тусклость, ключ перерисовки игнорирует секунды);
+  `swift test` 83 passed, `cargo test` workspace зелёный, clippy
+  yatt-core/yatt-ffi чисто. Снапшот `snapshots/phase-4c.png` — idle-шапка
+  без отличий от макета; состояния «идёт»/«пауза» в макете отсутствуют
+  (DESIGN-TODO). App Nap-пункт 4a реализован в `TimerEngine`.
+- **Сборка .app (4c §1, 2026-12-12):** `scripts/make_app.sh` — release
+  (`-Xlinker -dead_strip`), `dist/Yatt.app` с Info.plist (bundle id
+  `com.viktor.zadachnik` — из отчёта фазы 0, подтверждения владельца нет —
+  DESIGN-TODO), `strip -x`, ad-hoc codesign, вывод размеров; README
+  дополнен. Проверено: `--snapshot` работает из бандла.
 
 ## Команды
 
@@ -497,6 +541,13 @@ uniffi-bindgen generate --library target/aarch64-apple-darwin/release/libyatt_ff
   плечо. Если владелец скажет — сузим до дуги.
 - `crates/yatt-app` (legacy GPUI) — удалить после подтверждения владельца.
 - `pomodoro`-кнопка: глиф-шеврон вместо 🍅 в части состояний (`ea94131`).
+- 4c: состояния «идёт»/«пауза» кнопок шапки в макете отсутствуют — системные
+  SF Symbols `play.fill`/`pause.fill` и системные тултипы v1
+  (`BoardView.updateTimerState`); заменить, когда появятся состояния в Sketch.
+- 4c: bundle id `com.viktor.zadachnik` взят из отчёта фазы 0, подтверждения
+  владельца нет.
+- 4c: пирог статус-бара — CUSTOM-VIEW (нет нативного контрола круга-прогресса
+  в NSStatusItem), рисуется в template NSImage 18×18.
 - Не сделано из фазы 2+ specs: перенос между колонками шорткатами и мышью,
   drag&drop, undo-проверки сквозные, правая панель на данных (фаза 4).
 

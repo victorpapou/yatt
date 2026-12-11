@@ -30,6 +30,18 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-p
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path swift
 ```
 
+### Building the .app bundle (release)
+
+Packages the release binary into a real bundle (Info.plist, bundle id
+`com.viktor.zadachnik`, ad-hoc signature) — required for the menu-bar
+notifications (UNUserNotificationCenter). Release build: dead-strip at
+link time, local symbols stripped afterwards. Sizes are printed at the end.
+
+```sh
+scripts/make_app.sh          # -> dist/Yatt.app
+open dist/Yatt.app
+```
+
 ### Regenerating the Swift FFI bindings
 
 After changing the Rust FFI surface, rebuild the static library and regenerate

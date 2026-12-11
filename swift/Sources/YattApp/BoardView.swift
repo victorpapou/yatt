@@ -100,6 +100,38 @@ final class BoardView: NSView {
     var onAvatar: (() -> Void)?
     var onPlay: (() -> Void)?
     var onPomodoro: (() -> Void)?
+    /// Tap on the pill's chevron — the durations menu (phase 4c).
+    var onPomodoroMenu: (() -> Void)?
+
+    /// The pill the durations menu anchors to.
+    var pomodoroAnchorView: NSView { pomodoroButton }
+
+    /// Phase 4c: ▶/⏸ by the timer state — system SF Symbols and system
+    /// colors until the owner draws the states (DESIGN-TODO: the «идёт» and
+    /// «пауза» states are not in the mock yet).
+    func updateTimerState(_ state: TimerState) {
+        let running = state.isRunning
+        let symbol = running ? SymbolName.pauseFill : SymbolName.playFill
+        if currentPlaySymbol != symbol {
+            currentPlaySymbol = symbol
+            playButton.setGlyphs([
+                .init(
+                    content: .symbol(symbol),
+                    size: Typography.toolbarPlayIconSize,
+                    color: Palette.glyphPrimary60,
+                    frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
+                ),
+            ])
+        }
+        // v1 tooltips: «Пауза» while running, «Секундомер» at idle
+        // (the play button starts a stopwatch), «Продолжить» when paused.
+        playButton.toolTip = running
+            ? "Пауза"
+            : (state.phase == .idle ? "Секундомер" : "Продолжить")
+        pomodoroButton.toolTip = running ? "Пауза" : "Помидор"
+    }
+
+    private var currentPlaySymbol: String = SymbolName.playFill
 
     override init(frame frameRect: NSRect) {
         fatalError("use init(store:)")
@@ -178,6 +210,17 @@ final class BoardView: NSView {
         avatarView.alphaValue = 0.9
         playButton.setAction { [weak self] in self?.onPlay?() }
         pomodoroButton.setAction { [weak self] in self?.onPomodoro?() }
+        // The 🍅 pill has two tap targets (owner phase 4c): the tomato
+        // starts or pauses, the chevron opens the durations menu. A click
+        // on the padding runs the whole-button action (start or pause).
+        pomodoroButton.onGlyphTap = { [weak self] index in
+            guard let self else { return }
+            if index == 1 {
+                self.onPomodoroMenu?()
+            } else {
+                self.onPomodoro?()
+            }
+        }
     }
 
     @available(*, unavailable)

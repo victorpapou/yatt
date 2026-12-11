@@ -192,12 +192,20 @@ impl std::error::Error for CoreError {}
 
 /// UI snapshot of the timer at the current clock: what the status bar,
 /// the header buttons and the menus need.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimerSnapshot {
     pub mode: Mode,
     pub phase: Phase,
     pub is_running: bool,
     pub remaining_ms: Option<i64>,
+    /// Time accrued in the current session (banked + running), for the
+    /// stopwatch status text.
+    pub elapsed_ms: i64,
+    /// Planned length of the current phase (`None` for the stopwatch and
+    /// idle); the progress disc divides remaining by it.
+    pub planned_ms: Option<i64>,
+    /// The tasks currently tracked (top-level of the working column).
+    pub active_task_ids: Vec<String>,
 }
 
 /// One `columns_changed` notification, drained by the FFI layer.
@@ -920,6 +928,9 @@ impl Board {
             phase: self.timer.phase,
             is_running: self.timer.is_running(),
             remaining_ms,
+            elapsed_ms: self.timer.elapsed_ms(now),
+            planned_ms: planned.map(|p| p as i64 * 1000),
+            active_task_ids: self.timer.active_tasks.iter().cloned().collect(),
         }
     }
 

@@ -13,6 +13,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let listener = CoreListenerBridge()
     private var flushTimer: Timer?
 
+    // Phase 4c: the timer engine, the menu-bar item, the notifications and
+    // the two menus/windows around them.
+    private var engine: TimerEngine?
+    private var statusBar: StatusBarTimer?
+    private let notifications = PomodoroNotifications()
+    private let durationsMenu = DurationsMenu()
+    private var settingsWindow: SettingsWindow?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Light and dark themes follow the system (owner decision 2026-12-11,
         // part 3); every color is a semantic system color, no forced look.
@@ -38,6 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene.board.onTaskTap = { [weak scene] in scene?.showInspector() }
         self.scene = scene
         scene.show()
+
+        setUpTimer(core: core, store: store, scene: scene)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -45,6 +55,159 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene?.board.flushPendingEdits()
         try? core?.flush()
         scene?.persistPaneState()
+    }
+
+    // MARK: - Timer (phase 4c)
+
+    /// Wires the tick engine, the header buttons, the status bar item, the
+    /// chevron menu, the notifications and the settings window.
+    private func setUpTimer(core: Core, store: BoardStore, scene: MainWindowFactory.Scene) {
+        let engine = TimerEngine(core: core)
+        self.engine = engine
+        engine.onStateChanged = { [weak self] state in
+            self?.timerStateChanged(state)
+        }
+
+        let statusBar = StatusBarTimer(engine: engine)
+        self.statusBar = statusBar
+        statusBar.onOpenWindow = { [weak self] in self?.showMainWindow() }
+        statusBar.onPauseResume = { [weak self] in self?.dispatchTimer(.timerStartPause) }
+        statusBar.onStop = { [weak self] in self?.dispatchTimer(.timerStop) }
+        statusBar.onSkip = { [weak self] in self?.dispatchTimer(.timerSkip) }
+        statusBar.onTaskTap = { [weak self] taskId in self?.focusTask(taskId) }
+
+        notifications.registerCategories()
+        listener.onPhaseFinished = { [weak self] phase, next in
+            self?.notifications.phaseFinished(phase: phase, next: next)
+        }
+        notifications.onStartBreak = { [weak self] in self?.dispatchTimer(.timerStartPause) }
+        notifications.onStartWork = { [weak self] in self?.dispatchTimer(.timerStartPause) }
+        notifications.onSkip = { [weak self] in self?.dispatchTimer(.timerSkip) }
+        notifications.onOpenWindow = { [weak self] in self?.showMainWindow() }
+
+        // The header buttons (owner phase 4c): ▶ starts the stopwatch or
+        // pauses/resumes; 🍅 starts or pauses the pomodoro; the chevron
+        // opens the durations menu.
+        scene.board.onPlay = { [weak self] in
+            let idle = self?.engine?.lastState?.phase == .idle
+            self?.dispatchTimer(idle ? .timerStopwatch : .timerStartPause)
+        }
+        scene.board.onPomodoro = { [weak self] in self?.dispatchTimer(.timerStartPause) }
+        scene.board.onPomodoroMenu = { [weak self] in self?.showDurationsMenu() }
+
+        durationsMenu.onPreset = { [weak self] work, breakMin in
+            self?.applyTimerSettings {
+                $0.workSecs = work * 60
+                $0.shortBreakSecs = breakMin * 60
+            }
+        }
+        durationsMenu.onWork = { [weak self] minutes in
+            self?.applyTimerSettings { $0.workSecs = minutes * 60 }
+        }
+        durationsMenu.onBreak = { [weak self] minutes in
+            self?.applyTimerSettings { $0.shortBreakSecs = minutes * 60 }
+        }
+        durationsMenu.onLongBreak = { [weak self] minutes in
+            self?.applyTimerSettings { $0.longBreakSecs = minutes * 60 }
+        }
+        durationsMenu.onLongBreakEvery = { [weak self] value in
+            self?.applyTimerSettings { $0.longBreakEvery = value }
+        }
+        durationsMenu.onOpenSettings = { [weak self] in self?.showSettings() }
+
+        settingsWindow = SettingsWindow()
+        settingsWindow?.onTimerSettings = { [weak self] settings in
+            self?.dispatchTimer(.setTimerSettings(settings: settings))
+        }
+        settingsWindow?.onWorkingColumn = { [weak self] column in
+            self?.dispatchTimer(.setWorkingColumn(column: column))
+        }
+
+        engine.start()
+    }
+
+    /// Publishes a timer state to the header and the status bar. The state
+    /// change is also the moment to ask for the notification permission
+    /// (owner phase 4c: at the first timer run).
+    private func timerStateChanged(_ state: TimerState) {
+        scene?.board.updateTimerState(state)
+        if state.isRunning {
+            notifications.requestAuthorizationIfNeeded()
+        }
+        statusBar?.update(state: state, tasks: statusTasks(state: state))
+    }
+
+    /// The status menu's task rows: the tracked tasks of the working column
+    /// with their time; when nothing is tracked, all of the column's
+    /// top-level tasks (v1 rule).
+    private func statusTasks(state: TimerState) -> [StatusBarTimer.TaskRow] {
+        guard let store else { return [] }
+        let column = store.settings.workingColumn
+        let top = store.snapshot(column).filter { $0.parent == nil }
+        let active = Set(state.activeTaskIds)
+        let rows = top.filter { active.contains($0.taskId) }
+        let chosen = rows.isEmpty ? top : rows
+        return chosen.map {
+            StatusBarTimer.TaskRow(
+                taskId: $0.taskId,
+                title: $0.title,
+                totalMs: store.taskTime(taskId: $0.taskId)
+            )
+        }
+    }
+
+    /// One timer command through the store, then an immediate engine
+    /// refresh so the header and the status bar react at once.
+    private func dispatchTimer(_ command: Command) {
+        guard let store else { return }
+        do {
+            try store.dispatch([command])
+        } catch {
+            NSSound.beep()
+        }
+        engine?.refresh(force: true)
+    }
+
+    private func applyTimerSettings(_ change: (inout TimerSettings) -> Void) {
+        guard let store else { return }
+        var settings = store.settings.timer
+        change(&settings)
+        dispatchTimer(.setTimerSettings(settings: settings))
+    }
+
+    private func showDurationsMenu() {
+        guard let store, let scene else { return }
+        durationsMenu.show(
+            anchorView: scene.board.pomodoroAnchorView,
+            settings: store.settings.timer
+        )
+    }
+
+    @objc func showSettingsAction(_ sender: Any?) {
+        showSettings()
+    }
+
+    private func showSettings() {
+        guard let store else { return }
+        settingsWindow?.show(
+            settings: store.settings.timer,
+            workingColumn: store.settings.workingColumn
+        )
+    }
+
+    private func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        scene?.window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The status menu row click: open the window and focus the task by
+    /// TaskId (owner phase 4c).
+    private func focusTask(_ taskId: String) {
+        guard let scene else { return }
+        showMainWindow()
+        if let column = scene.board.columnContaining(taskId: taskId) {
+            scene.board.focusTask(taskId: taskId, in: column)
+        }
     }
 
     /// Phase 3b: the «Переносить выполненные в „Готово“» checkbox. The item
@@ -85,6 +248,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
+        appMenu.addItem(.separator())
+        // Phase 4c: the settings window (the pomodoro tab). The target is
+        // the delegate — the app menu item has no responder-chain route.
+        let settingsItem = NSMenuItem(
+            title: "Настройки…",
+            action: #selector(showSettingsAction(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Завершить Yatt",

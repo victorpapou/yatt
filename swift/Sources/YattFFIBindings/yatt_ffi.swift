@@ -629,9 +629,22 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func snapshot(column: ColumnId)  -> [TaskRow]
     
     /**
+     * The Mac is going to sleep (or the screen locked): finish what ended
+     * before now, then pause there.
+     */
+    func systemSleep() 
+    
+    /**
      * Total, today's time and pomodoro count for a task.
      */
     func taskTime(taskId: String)  -> TaskTime
+    
+    /**
+     * Advances the timer machine: heartbeat (gap cut) plus tick (phases
+     * whose deadline passed). `true` when something changed enough to
+     * redraw. The caller drives this from a frequent main-thread timer.
+     */
+    func tickTimer()  -> Bool
     
     /**
      * A snapshot of the timer at the current clock.
@@ -755,6 +768,18 @@ open func snapshot(column: ColumnId) -> [TaskRow]  {
 }
     
     /**
+     * The Mac is going to sleep (or the screen locked): finish what ended
+     * before now, then pause there.
+     */
+open func systemSleep()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_system_sleep(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Total, today's time and pomodoro count for a task.
      */
 open func taskTime(taskId: String) -> TaskTime  {
@@ -763,6 +788,20 @@ open func taskTime(taskId: String) -> TaskTime  {
     uniffi_yatt_ffi_fn_method_core_task_time(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(taskId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Advances the timer machine: heartbeat (gap cut) plus tick (phases
+     * whose deadline passed). `true` when something changed enough to
+     * redraw. The caller drives this from a frequent main-thread timer.
+     */
+open func tickTimer() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_tick_timer(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -1352,14 +1391,38 @@ public struct TimerState: Equatable, Hashable {
     public var phase: Phase
     public var isRunning: Bool
     public var remainingMs: Int64?
+    /**
+     * Planned length of the current phase (the progress disc's total).
+     */
+    public var plannedMs: Int64?
+    /**
+     * Time accrued in the current session (the stopwatch status text).
+     */
+    public var elapsedMs: Int64
+    /**
+     * The tasks currently tracked (top-level of the working column).
+     */
+    public var activeTaskIds: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(mode: Mode, phase: Phase, isRunning: Bool, remainingMs: Int64?) {
+    public init(mode: Mode, phase: Phase, isRunning: Bool, remainingMs: Int64?, 
+        /**
+         * Planned length of the current phase (the progress disc's total).
+         */plannedMs: Int64?, 
+        /**
+         * Time accrued in the current session (the stopwatch status text).
+         */elapsedMs: Int64, 
+        /**
+         * The tasks currently tracked (top-level of the working column).
+         */activeTaskIds: [String]) {
         self.mode = mode
         self.phase = phase
         self.isRunning = isRunning
         self.remainingMs = remainingMs
+        self.plannedMs = plannedMs
+        self.elapsedMs = elapsedMs
+        self.activeTaskIds = activeTaskIds
     }
 
     
@@ -1381,7 +1444,10 @@ public struct FfiConverterTypeTimerState: FfiConverterRustBuffer {
                 mode: FfiConverterTypeMode.read(from: &buf), 
                 phase: FfiConverterTypePhase.read(from: &buf), 
                 isRunning: FfiConverterBool.read(from: &buf), 
-                remainingMs: FfiConverterOptionInt64.read(from: &buf)
+                remainingMs: FfiConverterOptionInt64.read(from: &buf), 
+                plannedMs: FfiConverterOptionInt64.read(from: &buf), 
+                elapsedMs: FfiConverterInt64.read(from: &buf), 
+                activeTaskIds: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -1390,6 +1456,9 @@ public struct FfiConverterTypeTimerState: FfiConverterRustBuffer {
         FfiConverterTypePhase.write(value.phase, into: &buf)
         FfiConverterBool.write(value.isRunning, into: &buf)
         FfiConverterOptionInt64.write(value.remainingMs, into: &buf)
+        FfiConverterOptionInt64.write(value.plannedMs, into: &buf)
+        FfiConverterInt64.write(value.elapsedMs, into: &buf)
+        FfiConverterSequenceString.write(value.activeTaskIds, into: &buf)
     }
 }
 
@@ -2139,7 +2208,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yatt_ffi_checksum_method_core_snapshot() != 13971) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_yatt_ffi_checksum_method_core_system_sleep() != 41586) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_yatt_ffi_checksum_method_core_task_time() != 50883) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_core_tick_timer() != 20240) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_method_core_timer_snapshot() != 51154) {

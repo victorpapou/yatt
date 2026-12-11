@@ -253,6 +253,7 @@ public enum SymbolName {
     public static let checkmarkCircle = "checkmark.circle"
     public static let magnifyingglass = "magnifyingglass"
     public static let playFill = "play.fill"
+    public static let pauseFill = "pause.fill" // phase 4c: the running state (DESIGN-TODO)
     public static let chevronDown = "chevron.down"
     public static let xmark = "xmark"
     public static let sidebar = "sidebar.left"

@@ -307,9 +307,19 @@ RustBuffer uniffi_yatt_ffi_fn_method_core_settings(uint64_t ptr, RustCallStatus 
 RustBuffer uniffi_yatt_ffi_fn_method_core_snapshot(uint64_t ptr, RustBuffer column, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SYSTEM_SLEEP
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SYSTEM_SLEEP
+void uniffi_yatt_ffi_fn_method_core_system_sleep(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_TIME
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_TIME
 RustBuffer uniffi_yatt_ffi_fn_method_core_task_time(uint64_t ptr, RustBuffer task_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TICK_TIMER
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TICK_TIMER
+int8_t uniffi_yatt_ffi_fn_method_core_tick_timer(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TIMER_SNAPSHOT
@@ -632,9 +642,21 @@ uint16_t uniffi_yatt_ffi_checksum_method_core_snapshot(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SYSTEM_SLEEP
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SYSTEM_SLEEP
+uint16_t uniffi_yatt_ffi_checksum_method_core_system_sleep(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TASK_TIME
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TASK_TIME
 uint16_t uniffi_yatt_ffi_checksum_method_core_task_time(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TICK_TIMER
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TICK_TIMER
+uint16_t uniffi_yatt_ffi_checksum_method_core_tick_timer(void
     
 );
 #endif
