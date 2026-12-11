@@ -2,6 +2,40 @@ import AppKit
 import YattFFIBindings
 import YattUI
 
+// `--stress` (DEBUG): the 2д performance harness. `--stress --seed` seeds
+// 500 rows per column into a stable temporary directory; plain `--stress`
+// measures launch-to-first-frame on the persisted documents, then runs the
+// action benchmarks and prints `STRESS_METRIC {json}` lines.
+#if DEBUG
+if CommandLine.arguments.contains("--stress") {
+    StressBenchmark.processStart = Date()
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    application.appearance = NSAppearance(named: .darkAqua)
+
+    if CommandLine.arguments.contains("--seed") {
+        let listener = CoreListenerBridge()
+        let core = try Core.open(
+            dataDir: StressBenchmark.dataDirectory, listener: listener
+        )
+        try StressBenchmark.seedIfNeeded(core: core)
+        exit(0)
+    }
+
+    let listener = CoreListenerBridge()
+    let (core, store, launchMs, window) = try StressBenchmark.launchToFirstFrame(
+        listener: listener
+    )
+    let launch = String(format: "%.2f", launchMs)
+    print(
+        "STRESS_METRIC {\"name\":\"launch_to_first_frame\",\"median_ms\":\(launch),\"max_ms\":\(launch)}"
+    )
+    try StressBenchmark.runActions(store: store, window: window)
+    _ = core
+    exit(0)
+}
+#endif
+
 // `--snapshot [path.png]` renders the board window shell offscreen and exits
 // (default: `snapshots/board.png`). Used for design comparison when
 // screen-recording permission is unavailable.
