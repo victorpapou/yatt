@@ -33,11 +33,18 @@ final class CheckboxView: NSView {
         }
 
         if state == .checked {
+            // Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F).
             let glyph = glyphLabel(Glyph.checkmark, size: Typography.checkmarkSize, color: Palette.textPrimary)
             let fit = glyph.fittingSize
+            let field = CGRect(
+                x: 1,
+                y: 1,
+                width: Layout.checkboxSize - 2,
+                height: Layout.checkboxSize - 2
+            )
             glyph.frame = CGRect(
-                x: (Layout.checkboxSize - fit.width) / 2,
-                y: (Layout.checkboxSize - fit.height) / 2,
+                x: field.midX - fit.width / 2,
+                y: field.midY - fit.height / 2,
                 width: fit.width,
                 height: fit.height
             )
@@ -52,7 +59,10 @@ final class CheckboxView: NSView {
     // rewrite on a native `NSButton` as a separate task.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        // Sketch: рамка 1.5 Inside (BB52AB61, DC7F33F1) — путь на 0.75 от
+        // края, штрих 1.5 закрывает полосу 0…1.5 от края.
+        let inset = Layout.checkboxBorderWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let path = NSBezierPath(
             roundedRect: rect,
             xRadius: Layout.checkboxRadius,
@@ -62,11 +72,11 @@ final class CheckboxView: NSView {
         switch state {
         case .placeholder:
             Palette.checkboxInactiveBorder.nsColor.setStroke()
-            path.lineWidth = 1
+            path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         case .unchecked:
             Palette.checkboxOffBorder.nsColor.setStroke()
-            path.lineWidth = 1
+            path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         case .checked:
             // Fill lives on the layer (continuous corners); draw the 5 %
@@ -74,7 +84,7 @@ final class CheckboxView: NSView {
             Palette.checkboxOnHighlight.nsColor.setFill()
             path.fill()
             Palette.checkboxOn.nsColor.setStroke()
-            path.lineWidth = 1
+            path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         }
     }

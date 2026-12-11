@@ -11,7 +11,7 @@
   (`EFAD0FA3-A46F-4CE5-8AF8-66298BF5DFAE`, 1245×915: доска 845×915 + инспектор
   400×915), группа «Check States» (`3C0D457D-…`), группа «Checkbox»
   (`59B7EB84-…`), компонент «Handle» (`523CF640-…`), два Image.
-- Снято: 2026-12-11.
+- Снято: 2026-12-11. Применено в коде (часть 2.5): 2026-12-11.
 
 ## Подключение MCP
 
@@ -118,64 +118,78 @@ shared text style библиотеки «Apple iOS 27 UI Kit»). Определ�
 Координаты — pt, внутри указанного родителя. Путь — внутри артборда доски
 (EFAD0FA3) либо группы Checkbox (59B7EB84). «✓» = совпадает.
 
+Состояние на 2026-12-11 (часть 2.5): **все расхождения применены**, колонка
+«Токен → значение» отражает код после правок.
+
 ### Чекбокс (группа `Checkbox`, 59B7EB84; варианты 16×16, радиус 4)
 
-| Слой (id) | Свойство | Токен | Текущее значение |
-|---|---|---|---|
-| Active/True (CD6FDD87) | fill `#0091ff` | `Palette.checkboxOn` | 0x0091FF ✓ |
-| Active/True | cornerRadius 4 | `Layout.checkboxRadius` | 4 ✓ |
-| Active/True / Text 􀆅 U+100185 (группа Checkbox) | глиф 14×14 в (1,1), SF Pro Display, kerning 0, `#fffffff5` | `Typography.checkmarkSize` | 12 — **расхождение**: рамка глифа 14×14 |
-| Active/False (BB52AB61) | fill `#121212` | `Palette.checkboxOffBG` | 0x121212 ✓ |
-| Active/False | border `#4d4d4d`, 1.5, Inside | `Palette.checkboxOffBorder` + толщина | цвет ✓; толщина 1.5 в токенах нет (в коде 1) — **расхождение** |
-| Inactive/False (DC7F33F1) | без fill, border `#4d4d4d`, 1.5, Inside | `Palette.checkboxInactiveBorder` | токен `#262626` — **расхождение**: Sketch `#4d4d4d` |
-| все варианты | цвет глифа `#fffffff5` | `Palette.textPrimary` | 0.96 ✓ |
-| Handle (523CF640) | 16×16 | — | — |
+| Слой (id) | Свойство | Токен → значение в коде |
+|---|---|---|
+| Active/True (CD6FDD87) | fill `#0091ff` | `Palette.checkboxOn` = 0x0091FF ✓ |
+| Active/True | cornerRadius 4 | `Layout.checkboxRadius` = 4 ✓ |
+| Active/True / глиф 􀆅 U+100185 (7596990F) | 14×14 в (1,1), SF Pro Display, kerning 0, `#fffffff5` | `Typography.checkmarkSize` = 14 (point size в Sketch не читается — наследуется; при 14 pt чернила ≈14.5×14.3; позиционирование — центр поля (1,1,14×14)) |
+| Active/False (BB52AB61) | fill `#121212` | `Palette.checkboxOffBG` = 0x121212 ✓ |
+| Active/False | border `#4d4d4d`, 1.5, Inside | `Palette.checkboxOffBorder` + `Layout.checkboxBorderWidth` = 1.5 ✓ |
+| Inactive/False (DC7F33F1) | без fill, border `#4d4d4d`, 1.5, Inside | `Palette.checkboxInactiveBorder` = 0x4D4D4D ✓ + `checkboxBorderWidth` 1.5 ✓ |
+| все варианты | цвет глифа `#fffffff5` | `Palette.textPrimary` = 0.96 ✓ |
+| Handle (523CF640) | 16×16 | — |
 
 ### Шапка колонки (Stack 4/5/6 → Stack 2, 300×52)
 
-| Слой | Свойство | Токен | Текущее значение |
-|---|---|---|---|
-| Stack 2 | 300×52 | `Layout.columnHeaderHeight` | 52 ✓ |
-| Frame (24,18,16×16) | иконка 16×16 | `columnHeaderPadX`/`columnIconBox` | 24 / 16 ✓ |
-| Title Copy (48,16,w×20) | отступ от иконки 8 | `Layout.columnIconGap` | 8 ✓ |
-| Title Copy | lh 20, `#ffffff40`, left | `Typography.columnTitle*` / `Palette.textSecondary` | lh ✓, цвет 0.25 ✓; **размер 14 vs 15 (Subheadline из либры)** — расхождение |
-| Title (иконка, PUA) | U+100223 / U+100644 / U+1009A7, box 20–22 | `design/tokens.md` §2 | ✓ кодпоинты; `columnIconSize` 14 vs рамка 20–22 — расхождение |
-| Stack 4/5/6 | ширина 300, x=0/300/600, «Готово» в фрейме **нет** | `Layout.columnMinWidth` | 300 ✓; колонки в коде тянутся (решение владельца) |
+| Слой | Свойство | Токен → значение в коде |
+|---|---|---|
+| Stack 2 | 300×52 | `Layout.columnHeaderHeight` = 52 ✓ |
+| Frame (24,18,16×16) | иконка 16×16 | `columnHeaderPadX` 24 / `columnIconBox` 16 ✓ |
+| Title Copy (48,16,w×20) | отступ от иконки 8 | `Layout.columnIconGap` = 8 ✓ |
+| Title Copy (F4499DA3) | lh 20, `#ffffff40`, left, 15 pt | `columnTitleLineHeight` 20 / `textSecondary` 0.25 / `columnTitleSize` **15** ✓ |
+| Title (глифы 5E3A2AAF 20×20, 7DD3DFDB 22×22, 6E28BB56 21×22, в box 16×16 по центру) | U+100223 / U+100644 / U+1009A7 | `columnIconSize` = **21** (point size не читается; принято среднее рамок 20/22/21; позиционирование — центр box) |
+| Stack 4/5/6 | ширина 300, x=0/300/600, «Готово» в фрейме **нет** | `columnMinWidth` 300 ✓; колонки в коде тянутся (решение владельца); иконка «Готово» — DESIGN-TODO |
 
-### Задачи «В работе» (Stack 5; ряды Basic (0,8,276×88), Basic (0,100,…), Nested (0,192,276×146))
+### Задачи «В работе» (Stack 5; Scroll View (0,52) → Stack 2 (12,0); ряды y=8/100/192)
 
-| Слой | Свойство | Токен | Текущее значение |
-|---|---|---|---|
-| ряд | ширина 276 (=300−2×12), шаг 92, зазор 4 | `Layout.listPadX`/`rowGap` | 12 ✓ / 4 ✓ |
-| Stack 3 (12,8,252×72) | внутренние отступы 12 / 8 | `listInnerPadX`+`rowPadX` / `rowPadY` | 12 ✓ / 6 — **расхождение**: Sketch 8 |
-| Leading Container → Checkbox (0,4,16×16) | центр чекбокса = центр первой строки (24/2) | `Layout.checkboxSize` | 16 ✓, выравнивание ✓ |
-| Text (24,0,228×72) | отступ текста 8 от чекбокса | `Layout.rowTextGap` | 8 ✓ |
-| Text | lh 24 (override), `#fffffff5`, left | `Typography.taskLineHeight`/`Palette.textPrimary` | 20 — **расхождение**: Sketch 24 |
-| Text | размер 15 (Subheadline, наследуется) | `Typography.taskSize` | 14 — **расхождение** (отклонение по старому PNG; в Sketch 15) |
-| Nested → Stack 6 (0,82,228×48) | подзадача на 10 pt ниже текста родителя | — | токена нет |
-| Nested → Text (24,0,204×48) | вложенность: текст на 24 правее | `Layout.nestingStep` | 24 ✓ |
-| Nested → Leading Container/Stack 2/Path (7.5,2.5,1×60.5) | линия дерева: x=8 в контейнере (=20 от края ряда, центр чекбокса), 1 px Center, `#262626` | `Palette.treeLine` / `Layout.divider` | цвет ✓; x линии в токенах нет |
-| Frame ряда (0,0,276×h) | fill `#1e1e1e`, border `#ffffff1a` 1 Inside (у Nested opacity 0) | `Palette.contentBG`/`windowBorder` | ✓; состояние ряда в коде не рисуется |
+| Слой | Свойство | Токен → значение в коде |
+|---|---|---|
+| Scroll View / Stack 2 | первый ряд на y=8 | `Layout.listPadY` = **8** ✓ (было 12) |
+| ряд | ширина 276 (=300−2×12), зазор 4 | `listPadX` 12 ✓ / `rowGap` 4 ✓ |
+| Stack 3 (12,8,252×72) | внутренние отступы 12 / 8 | `listInnerPadX`+`rowPadX` 12 ✓ / `rowPadY` **8** ✓ |
+| Leading Container → Checkbox (0,4,16×16) | центр чекбокса = центр первой строки | `checkboxSize` 16 ✓; в коде центр строки 24 pt ✓ |
+| Text (24,0,228×72) | отступ текста 8 от чекбокса | `Layout.rowTextGap` = 8 ✓ |
+| Text (07134F0B) | 15 pt, lh 24, `#fffffff5` | `taskSize` **15** / `taskLineHeight` **24** ✓; вертикаль — глиф центрирован в строке (`CenteredTextLayoutFragment`) |
+| Nested → Stack 6 (0,82,228×48) | подзадача на 10 pt ниже текста родителя | `Layout.subtaskGap` = **10** ✓ |
+| Nested → Text (24,0,204×48) | вложенность: текст на 24 правее | `Layout.nestingStep` = 24 ✓ |
+| Nested → Leading Container/Stack 2/Path (AB20B530, 7.5,2.5,1×60.5) | линия дерева: центр x=20 от края ряда, 1 px Center, `#262626` | `Layout.treeLineXFromRow` = **20** ✓ / `treeLineWidth` = **1** ✓ / `Palette.treeLine` ✓ |
+| Frame ряда (0,0,276×h) | fill `#1e1e1e`, border `#ffffff1a` 1 Inside (у Nested opacity 0) | `Palette.contentBG`/`windowBorder` ✓; фон ряда в коде не рисуется (ряды — сплошной текст) |
+| интервал между карточками | 8+4+8 = 20 (padY + gap + padY) | `Layout.rowSpacing` = 20 ✓ (paragraphSpacing) |
 
-### Плейсхолдер (Stack 4 «Бэклог»)
+### Плейсхолдер (Stack 4 «Бэклог»; ряд Basic 6C325A2F (0,8,276×40) = 8+24+8)
 
-| Слой | Свойство | Токен | Текущее значение |
-|---|---|---|---|
-| Text «Type new task» (24,0,228×24) | **без многоточия**, lh 24, `#8a8a8aff` | `Strings.placeholder` / `Typography.placeholder*` / `Palette.textPlaceholder` | «Type new task…» — **расхождение**; 20 — **расхождение**; `#4D4D4D` — **расхождение** (`#8A8A8A`) |
-| (решение владельца: плейсхолдер только в «Бэклоге» — перекрывает макет) | | | в силе |
+| Слой | Свойство | Токен → значение в коде |
+|---|---|---|
+| Text «Type new task» (7C85A125, 24,0,228×24) | **без многоточия**, 15 pt, lh 24, `#8a8a8aff` | `Strings.placeholder` ✓ / `placeholderSize` **15** ✓ / `placeholderLineHeight` **24** ✓ / `Palette.textPlaceholder` = 0x8A8A8A ✓ |
+| (решение владельца: плейсхолдер только в «Бэклоге» — перекрывает макет) | | в силе |
 
 ### Инспектор (Left Pane, 400×915; Stack 5 (24,100,366×92))
 
-| Слой | Свойство | Токен | Текущее значение |
-|---|---|---|---|
-| Stack 2 «Подзадачи» (0,0,366×54) | 54 | `Layout.paneSectionHeight` | 54 ✓ |
-| Title Copy (0,16,79×22) | lh 22, `#ffffff40` | `Typography.detailSection*` | 15/22 ✓, цвет ✓ |
-| Stack (87,25.5,279×3) → Path (0,2,279×1) | пунктир `#ffffff1a`, 1, Center, x=87, ширина 279 | `paneSectionDividerX`/`Width` | ✓ / ✓ |
-| Stack 2 подзадача (3,70,360×22) | x=3, высота 22 | `paneSubtaskIndent`/`RowHeight` | 3 ✓ / 22 ✓ |
-| Text (24,0,336×22) | lh 22, `#fffffff5` | `Typography.detailTask*` | 15/22 ✓ |
-| Stack (0,0,16×20) → Checkbox (0,2,16×16) | чекбокс по центру строки (2+8=10) | — | ✓ (выравнивание по центру строки) |
-| Frame (−8,−7,376×36) fill `#ffffff0d`, opacity 0 | hover/подсветка ряда — в макете выключена | — | не реализовано; состояния hover в макете нет (`DESIGN-TODO`) |
-| Left Pane | 400×915, x=845 | `Layout.paneWidth` | 400 ✓ (320…560, решение владельца) |
+| Слой | Свойство | Токен → значение в коде |
+|---|---|---|
+| Stack 2 «Подзадачи» (0,0,366×54) | 54 | `Layout.paneSectionHeight` = 54 ✓ |
+| Title Copy (0,16,79×22) | lh 22, `#ffffff40` | `Typography.detailSection*` = 15/22 ✓, цвет ✓ |
+| Stack (87,25.5,279×3) → Path (0,2,279×1) | пунктир `#ffffff1a`, 1, Center, x=87, ширина 279 | `paneSectionDividerX`/`Width` = ✓ / ✓ |
+| Stack 2 подзадача (3,70,360×22) | x=3, высота 22 | `paneSubtaskIndent`/`RowHeight` = 3 ✓ / 22 ✓ |
+| Text (24,0,336×22) | lh 22, `#fffffff5` | `Typography.detailTask*` = 15/22 ✓ |
+| Stack (0,0,16×20) → Checkbox (0,2,16×16) | чекбокс по центру строки | ✓ |
+| Frame (−8,−7,376×36) fill `#ffffff0d`, opacity 0 | hover/подсветка ряда — в макете выключена | не реализовано; состояния hover в макете нет (`DESIGN-TODO`) |
+| Left Pane | 400×915, x=845 | `Layout.paneWidth` = 400 ✓; перетаскивание 350…600 (решение владельца 2026-12-11) |
+
+## Решения владельца от 2026-12-11 (проверка «Sketch ↔ ТЗ»)
+
+- **Колонки:** по ТЗ — тянутся с минимумом 300 (фикс. 300 в Sketch — не брать).
+- **Окно:** по ТЗ — 1280 × 800, минимум 800 × 600 («пох, не критично»).
+- **Правая панель:** ширина **350…600**; дальше — кастомная панель со
+  скруглениями (плашка контента на фоне окна `.inspector`) — отдельная
+  задача. AGENTS.md §1 обновлён.
+- **Титлбар:** нативный, но иконки внутри кнопок — кастомные (глифы макета)
+  в размер нативных; если невозможно — кастомный тулбар. Отдельная задача.
 
 ## Порядок синхронизации
 
@@ -184,34 +198,40 @@ shared text style библиотеки «Apple iOS 27 UI Kit»). Определ�
    `tools.sketch.get_document_info({})`.
 2. Прогнать скрипты 1–4 (по одной строке каждый), сохранить вывод рядом
    (`docs/sketch/sketch-dump-<дата>.json` при необходимости).
-3. Сравнить каждое значение с колонкой «Текущее значение» таблицы выше.
+3. Сравнить каждое значение с колонкой «Токен → значение» таблицы выше.
 4. Обновить `swift/Sources/YattUI/DesignTokens.swift`: значения + ссылка на
    слой Sketch (id + имя) в комментарии. Hex-литералы вне токенов запрещены.
-5. Обновить эту таблицу («Текущее значение» и дату снятия).
+5. Обновить эту таблицу («Токен → значение» и дату снятия).
 6. Снапшот: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift
    build --package-path swift && swift/.build/debug/Yatt --snapshot
-   snapshots/board.png`; сравнить с `design/screens/board@2x.png` (помнить:
-   экспорт может отставать от файла Sketch — при расхождении верить Sketch).
+   snapshots/board.png`; сверка с живым Sketch (при расхождении верить
+   Sketch; PNG-экспорт в `design/screens/` может отставать).
 7. Отчёт: что изменилось в Sketch, что поменяли в токенах, что осталось как
    было (решения владельца).
 
-## Расхождения на 2026-12-11 (не применены, только зафиксированы)
+## Расхождения от 2026-12-11 — ПРИМЕНЕНЫ (часть 2.5, этот коммит)
 
-1. Текст задачи: Sketch 15 pt / lh 24 (`#fffffff5`) — в токенах 14/20
-   (давешнее отклонение по старому PNG; в актуальном Sketch 15/24).
-2. Плейсхолдер: строка **«Type new task» без многоточия**, lh 24,
-   цвет `#8a8a8a` — в токенах «Type new task…», lh 20, `#4D4D4D`.
-3. Заголовок колонки: размер 15 (Subheadline) — в токенах 14.
-4. Ряд: внутренние вертикальные отступы 8 — в токенах `rowPadY` 6.
-5. Чекбокс off: толщина рамки 1.5 — в коде 1; inactive-рамка `#4d4d4d` — в
-   токенах `checkboxInactiveBorder` `#262626`.
-6. Рамка глифа чекбокса 14×14 (шрифт ~14–15) — `checkmarkSize` 12.
-7. Рамка глифа иконок шапки 20–22 — `columnIconSize` 14.
-8. Подзадача: +10 pt после текста родителя — токена нет.
-9. Линия дерева x=20 от края ряда — токена нет.
-10. В фрейме только 3 колонки («Готово» отсутствует) — иконка «Готово»
-    остаётся `DESIGN-TODO`.
-11. Колонки в Sketch фиксированные 300; в коде тянутся с минимумом 300 —
-    решение владельца (AGENTS.md §1), не править.
-12. Hover-подсветка ряда инспектора (Frame 376×36, `#ffffff0d`) — состояния
-    нет в активном виде, в коде не рисуется.
+1. Текст задачи 15 pt / lh 24 — применено (`taskSize`/`taskLineHeight`).
+2. Плейсхолдер «Type new task» без многоточия, lh 24, `#8a8a8a` — применено.
+3. Заголовок колонки 15 pt — применено (`columnTitleSize`).
+4. `rowPadY` 8 — применено; вместе с ним `listPadY` 12 → 8 (Scroll View →
+   Stack 2: первый ряд y=8; нужно для совпадения первой строки).
+5. Рамка чекбокса 1.5 Inside, inactive `#4d4d4d` — применено
+   (`checkboxBorderWidth`, `checkboxInactiveBorder`).
+6. Глиф чекбокса: point size 14, поле (1,1,14×14) — применено
+   (`checkmarkSize` = 14).
+7. Глифы шапки: point size 21 (рамки 20/22/21), центр box 16×16 — применено
+   (`columnIconSize` = 21).
+8. Отступ подзадачи +10 — применено (`Layout.subtaskGap`).
+9. Линия дерева x=20 от края ряда, 1 px — применено (`treeLineXFromRow`,
+   `treeLineWidth`).
+10. «Готово» в Sketch нет — 4 колонки остаются (подтверждённое исключение);
+    иконка «Готово» — DESIGN-TODO.
+11. Колонки: решение владельца — по ТЗ (тянутся, мин. 300).
+12. Hover-подсветка ряда инспектора — не реализовано (состояния нет в
+    активном виде), DESIGN-TODO.
+
+Наблюдение (не правка): скругление линии дерева в Sketch — Path 2
+(334AE31F, 7.5×8) — только дуга, прямой участок до чекбокса подзадачи в
+макете не нарисован (вероятно, артефакт); в коде рисуется уголок r=4 + плечо
+до 8 pt перед чекбоксом, как в исходной реализации.

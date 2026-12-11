@@ -40,7 +40,7 @@ final class ColumnView: NSView {
             iconField.attributedStringValue = NSAttributedString(
                 string: glyph,
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: Typography.columnTitleSize),
+                    .font: NSFont.systemFont(ofSize: Typography.columnIconSize),
                     .foregroundColor: Palette.textSecondary.nsColor,
                 ]
             )
@@ -127,10 +127,26 @@ extension NSAttributedString.Key {
     static let yattDepth = NSAttributedString.Key("yatt.depth")
 }
 
+/// Sketch центрирует глифы в строке: baseline = top + (lh − (asc − desc)) / 2
+/// + asc (правило синхронизации визуала §4). TextKit 2 при фиксированной
+/// `lineHeight` прижимает текст к низу строки; `.baselineOffset` центрирует,
+/// но ломает межстрочный интервал, поэтому сдвигаем отрисовку фрагмента
+/// целиком: геометрия строк, переносы и интервалы не меняются.
+private final class CenteredTextLayoutFragment: NSTextLayoutFragment {
+    override func draw(at renderingOrigin: CGPoint, in context: CGContext) {
+        let font = NSFont.systemFont(ofSize: Typography.taskSize)
+        let shift = (Typography.taskLineHeight - (font.ascender - font.descender)) / 2
+        super.draw(
+            at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - shift),
+            in: context
+        )
+    }
+}
+
 /// The column text editor. A native `NSTextView` backed by TextKit 2; the
 /// only custom drawing is the per-paragraph checkbox and subtask tree line,
 /// which AppKit has no control for (they are part of a text line, not a view).
-final class ColumnTextView: NSTextView, NSTextViewDelegate {
+final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerDelegate {
     let column: ColumnId
     private let store: BoardStore
     private let translator: EditTranslator
@@ -154,7 +170,6 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
     // checkbox x = 8 + 24·depth, task text x = 32 + 24·depth.
     private let checkboxLead: CGFloat = 8
     private let textLead: CGFloat = 32
-    private let rowSpacing: CGFloat = 16
 
     init(column: ColumnId, store: BoardStore) {
         self.column = column
@@ -181,6 +196,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
 
     private func configure() {
         delegate = self
+        textLayoutManager?.delegate = self
         isEditable = true
         isSelectable = true
         isRichText = false
@@ -200,7 +216,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         insertionPointColor = Palette.textPrimary.nsColor
         font = .systemFont(ofSize: Typography.taskSize)
         textColor = Palette.textPrimary.nsColor
-        textContainerInset = NSSize(width: 16, height: 18)
+        // listPadY 8 + rowPadY 8 (Sketch: Scroll View 0,52 → Stack 2 12,0 →
+        // Basic 6C325A2F y=8 → Stack 3 y=8 → текст): первая строка на 16 pt
+        // ниже шапки. По горизонтали listPadX 12 + listInnerPadX 4.
+        textContainerInset = NSSize(width: Layout.listPadX + Layout.listInnerPadX,
+                                    height: Layout.listPadY + Layout.rowPadY)
         textContainer?.lineFragmentPadding = 0
         textContainer?.widthTracksTextView = true
         textContainer?.heightTracksTextView = false
@@ -208,6 +228,18 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         isHorizontallyResizable = false
         autoresizingMask = [.width]
         typingAttributes = attributes(forDepth: 0)
+    }
+
+    // MARK: - TextKit 2 fragment factory
+
+    /// All task paragraphs use the task font, so one centered fragment class
+    /// serves the whole column.
+    nonisolated func textLayoutManager(
+        _ textLayoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in textElement: NSTextElement
+    ) -> NSTextLayoutFragment {
+        CenteredTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
     }
 
     // MARK: - Snapshot -> text
@@ -324,9 +356,16 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         let length = (text as NSString).length
         var start = 0
 
-        for row in rows {
+        for (index, row) in rows.enumerated() {
             let titleLength = (row.title as NSString).length
-            var attributes = attributes(forDepth: Int(row.depth))
+            // Sketch: подзадача идёт через 10 pt после текста родителя
+            // (Stack 6 13719F41 на y=82 при тексте 07134F0B h=72), соседние
+            // карточки — через rowSpacing.
+            let spacingAfter: CGFloat =
+                index + 1 < rows.count && rows[index + 1].depth > row.depth
+                    ? Layout.subtaskGap
+                    : Layout.rowSpacing
+            var attributes = attributes(forDepth: Int(row.depth), spacingAfter: spacingAfter)
             attributes[.yattSectionId] = row.id
             attributes[.yattDepth] = Int(row.depth)
 
@@ -347,13 +386,16 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         return result
     }
 
-    private func attributes(forDepth depth: Int) -> [NSAttributedString.Key: Any] {
+    private func attributes(
+        forDepth depth: Int,
+        spacingAfter: CGFloat = Layout.rowSpacing
+    ) -> [NSAttributedString.Key: Any] {
         let indent = CGFloat(depth) * Layout.nestingStep
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = Typography.taskLineHeight
         paragraph.maximumLineHeight = Typography.taskLineHeight
         paragraph.lineSpacing = 0
-        paragraph.paragraphSpacing = rowSpacing
+        paragraph.paragraphSpacing = spacingAfter
         paragraph.paragraphSpacingBefore = 0
         paragraph.headIndent = textLead + indent
         paragraph.firstLineHeadIndent = textLead + indent
@@ -786,10 +828,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
-    /// The connector runs from one nesting step below the parent checkbox to
-    /// the child's line centre, then turns right and stops before the child
-    /// checkbox (`design/tokens.md` §6: vertical at the parent checkbox x,
-    /// 4 pt rounded corner, 24 pt step).
+    /// The connector runs from just below the parent's first line to the
+    /// child's line centre, then turns right and stops before the child
+    /// checkbox (Sketch: Path AB20B530 — вертикаль 1 px с центром x=20 от
+    /// края ряда; Path 2 334AE31F — скругление к чекбоксу подзадачи).
     private func drawTreeLine(
         depth: CGFloat,
         paragraph index: Int,
@@ -797,19 +839,24 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         in context: CGContext
     ) {
         let centerY = origin.y + Typography.taskLineHeight / 2
-        let parentX = origin.x + checkboxLead + (depth - 1) * Layout.nestingStep
-            + Layout.checkboxSize / 2
+        // x от края ряда = treeLineXFromRow; край ряда левее контейнера на
+        // listInnerPadX, каждый уровень вложенности сдвигает на nestingStep.
+        let parentX = origin.x + Layout.treeLineXFromRow - Layout.listInnerPadX
+            + (depth - 1) * Layout.nestingStep
         let endX = origin.x + checkboxLead + depth * Layout.nestingStep - 8
+        // Path AB20B530: y=2.5 в Stack 2 (0,24) — 26.5 от верха текста
+        // родителя, т.е. на 2.5 ниже низа первой строки.
+        let treeLineTopOffset: CGFloat = 2.5
         let startY = parentFirstLineTop(of: index)
-            .map { $0 + (Typography.taskLineHeight - Layout.checkboxSize) / 2
-                + Layout.nestingStep }
-            ?? (centerY - Typography.taskLineHeight - rowSpacing)
+            .map { $0 + Typography.taskLineHeight + treeLineTopOffset }
+            ?? (centerY - Layout.subtaskGap - Typography.taskLineHeight / 2
+                + treeLineTopOffset)
         let radius: CGFloat = 4
         guard centerY - startY > radius else { return }
 
         context.saveGState()
         context.setStrokeColor(Palette.treeLine.nsColor.cgColor)
-        context.setLineWidth(1)
+        context.setLineWidth(Layout.treeLineWidth)
         context.setLineCap(.round)
         context.move(to: CGPoint(x: parentX, y: startY))
         context.addLine(to: CGPoint(x: parentX, y: centerY - radius))
@@ -852,7 +899,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         in context: CGContext
     ) {
         let radius = Layout.checkboxRadius
-        let borderRect = rect.insetBy(dx: 0.5, dy: 0.5)
+        // Sketch: рамка 1.5 Inside (BB52AB61, DC7F33F1) — путь на 0.75 от
+        // края, штрих 1.5 закрывает полосу 0…1.5 от края.
+        let borderInset = Layout.checkboxBorderWidth / 2
         let path = CGPath(
             roundedRect: rect,
             cornerWidth: radius,
@@ -860,7 +909,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
             transform: nil
         )
         let border = CGPath(
-            roundedRect: borderRect,
+            roundedRect: rect.insetBy(dx: borderInset, dy: borderInset),
             cornerWidth: radius,
             cornerHeight: radius,
             transform: nil
@@ -884,7 +933,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         case .placeholder:
             context.setStrokeColor(Palette.checkboxInactiveBorder.nsColor.cgColor)
         }
-        context.setLineWidth(1)
+        context.setLineWidth(Layout.checkboxBorderWidth)
         context.addPath(border)
         context.strokePath()
         context.restoreGState()
@@ -894,6 +943,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
         }
     }
 
+    /// Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F) — рисуем по центру
+    /// этого поля, размер шрифта `Typography.checkmarkSize`.
     private func drawCheckmark(in rect: CGRect, context: CGContext) {
         let glyph = NSAttributedString(
             string: Glyph.checkmark,
@@ -903,9 +954,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate {
             ]
         )
         let size = glyph.size()
+        let field = rect.insetBy(dx: 1, dy: 1)
         let point = CGPoint(
-            x: rect.midX - size.width / 2,
-            y: rect.midY - size.height / 2
+            x: field.midX - size.width / 2,
+            y: field.midY - size.height / 2
         )
         let graphics = NSGraphicsContext(cgContext: context, flipped: true)
         NSGraphicsContext.saveGraphicsState()
