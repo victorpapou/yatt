@@ -32,6 +32,14 @@ if CommandLine.arguments.contains("--stress") {
     )
     try StressBenchmark.runActions(store: store, window: window)
     _ = core
+    // `--hold [fraction]`: stay alive at a scrolled position for a live
+    // window screenshot (screencapture -l).
+    if let index = CommandLine.arguments.firstIndex(of: "--hold") {
+        let fraction = index + 1 < CommandLine.arguments.count
+            ? Double(CommandLine.arguments[index + 1]) ?? 0.3
+            : 0.3
+        StressBenchmark.hold(window: window, fraction: fraction)
+    }
     exit(0)
 }
 #endif

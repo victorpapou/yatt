@@ -149,6 +149,29 @@ enum StressBenchmark {
     /// it: dispatch refreshes the cache and the subscribed `BoardView`
     /// applies only the changed columns; the caret is set by selection, not
     /// by a second text apply.
+    /// `--hold [fraction]`: scroll the backlog column to a document fraction
+    /// and stay alive so a live-window screenshot can be taken with
+    /// `screencapture -l`. The run loop keeps drawing normally, so this
+    /// exercises the real scroll → prepareContent → draw pipeline.
+    static func hold(window: NSWindow, fraction: Double) {
+        guard let view = realColumnViews(in: window)[.backlog],
+              let scrollView = view.editor.enclosingScrollView
+        else { fatalError("hold: no backlog scroll view") }
+        window.orderFront(nil)
+        window.makeFirstResponder(view.editor)
+        let document = view.editor.frame.height
+            - scrollView.contentView.bounds.height
+        let target = NSPoint(x: 0, y: document * max(0, min(1, fraction)))
+        scrollView.contentView.scroll(to: target)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            window.contentView?.displayIfNeeded()
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        exit(0)
+    }
+
     static func runActions(store: BoardStore, window: NSWindow) throws {
         _ = try store.dispatch([.setAutoMoveDone(enabled: true)])
 
@@ -171,6 +194,7 @@ enum StressBenchmark {
         metrics.append(try measureUndo(store: store, editor: backlogEditor))
         metrics.append(measureScrollDraw(editor: backlogEditor))
         metrics.append(contentsOf: try measureComponents(store: store, views: views))
+        try scrollCheck(store: store, window: window, views: views)
 
         for timing in metrics {
             print(timing.json)
@@ -191,6 +215,124 @@ enum StressBenchmark {
         var result: [ColumnId: ColumnView] = [:]
         walk(window.contentView ?? NSView(), into: &result)
         return result
+    }
+
+    // MARK: - Scroll / caret stability check (step B)
+
+    /// Scrolls the backlog column to several offsets, saves viewport PNGs and
+    /// verifies that a structural action at a scrolled position does not move
+    /// the scroll offset (the caret row stays where the user sees it).
+    static func scrollCheck(
+        store: BoardStore, window: NSWindow, views: [ColumnId: ColumnView]
+    ) throws {
+        guard let view = views[.backlog],
+              let scrollView = view.editor.enclosingScrollView
+        else { fatalError("scrollCheck: no backlog scroll view") }
+        let clip = scrollView.contentView
+        let document = view.editor.frame.height - clip.bounds.height
+
+        guard case let .dispatch(commands, caretAfter, _) = splitDecision(store: store)
+        else { fatalError("scrollCheck: no split decision") }
+
+        for fraction in [0.0, 0.3, 0.6, 0.9] {
+            let target = NSPoint(x: 0, y: document * fraction)
+            clip.scroll(to: target)
+            window.contentView?.layoutSubtreeIfNeeded()
+            // Live scrolling calls this on the document view before drawing
+            // the newly exposed region (viewport layout + glyph generation).
+            view.editor.prepareContent(in: view.editor.visibleRect)
+            window.contentView?.displayIfNeeded()
+
+            if fraction == 0.6 {
+                // Structural action at a scrolled position: the user edits a
+                // visible row, dispatch rebuilds the column — the viewport
+                // must stay put (the caret row was already on screen).
+                let rowsBefore = store.snapshot(.backlog)
+                let index = splitRowIndex(in: rowsBefore)!
+                let caret = paragraphStart(index, rows: rowsBefore)
+                view.editor.scrollRangeToVisible(NSRange(location: caret, length: 0))
+                let before = clip.bounds.origin
+                try store.dispatch(commands)
+                view.editor.setCaretForProbe(caretAfter)
+                let after = clip.bounds.origin
+                let drift = abs(after.y - before.y)
+                print(
+                    "STRESS_SCROLL {\"offset_before\":\(before.y),\"offset_after\":\(after.y),\"drift\":\(String(format: "%.1f", drift))}"
+                )
+                try store.dispatch([.undo])
+                // Restore the scroll position the loop set (the undo may have
+                // kept it; a tiny drift is fine).
+                clip.scroll(to: before)
+            }
+
+            saveViewportPNG(
+                editor: view.editor, clip: clip,
+                name: "stress-scroll-\(Int(fraction * 100))"
+            )
+
+            // Fragments must exist across the viewport after viewport layout.
+            var visible = 0
+            var firstFrame: CGRect?
+            var lastFrame: CGRect?
+            if let layoutManager = view.editor.textLayoutManager {
+                let viewport = clip.bounds
+                _ = layoutManager.enumerateTextLayoutFragments(
+                    from: layoutManager.documentRange.location, options: []
+                ) { fragment in
+                    let frame = fragment.layoutFragmentFrame
+                    if firstFrame == nil { firstFrame = frame }
+                    lastFrame = frame
+                    if frame.maxY < viewport.minY { return true }
+                    if frame.minY > viewport.maxY { return false }
+                    visible += 1
+                    return true
+                }
+            }
+            print(
+                "STRESS_SCROLL {\"fraction\":\(fraction),\"visible_fragments\":\(visible),\"clip\":\"\(clip.bounds)\",\"first\":\"\(firstFrame?.minY.rounded() ?? -1)\",\"last\":\"\(lastFrame?.minY.rounded() ?? -1)\"}"
+            )
+        }
+    }
+
+    private static func splitDecision(store: BoardStore) -> Decision? {
+        let translator = EditTranslator(column: .backlog)
+        let rows = store.snapshot(.backlog)
+        let index = splitRowIndex(in: rows)!
+        let caret = paragraphStart(index, rows: rows)
+            + (rows[index].title as NSString).length / 2
+        return translator.translate(
+            rows: rows,
+            edit: Edit(range: NSRange(location: caret, length: 0), replacement: "\n"),
+            caret: caret
+        )
+    }
+
+    /// Save the visible part of the editor at @2x for the report.
+    private static func saveViewportPNG(
+        editor: NSView, clip: NSView, name: String
+    ) {
+        let size = clip.bounds.size
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2,
+            bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        rep.size = size
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        let transform = NSAffineTransform()
+        transform.translateX(by: -clip.bounds.minX, yBy: -clip.bounds.minY)
+        transform.concat()
+        editor.displayIgnoringOpacity(editor.bounds, in: context)
+        NSGraphicsContext.restoreGraphicsState()
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let url = root.appendingPathComponent("snapshots/\(name).png")
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 
     // MARK: - Measurement machinery
@@ -231,6 +373,10 @@ enum StressBenchmark {
         Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
     }
 
+    private static func elapsed(_ from: DispatchTime, until: DispatchTime) -> Double {
+        Double(until.uptimeNanoseconds - from.uptimeNanoseconds) / 1_000_000
+    }
+
     /// A middle top-level childless task: splits cleanly on Enter.
     private static func splitRowIndex(in rows: [TaskRow]) -> Int? {
         let middle = rows.count / 2
@@ -260,25 +406,41 @@ enum StressBenchmark {
     ) throws -> Timing {
         let translator = EditTranslator(column: .backlog)
         var samples: [Double] = []
+        var translateSamples: [Double] = []
+        var dispatchSamples: [Double] = []
+        var caretSamples: [Double] = []
         for _ in 0..<repeats {
             let rows = store.snapshot(.backlog)
             let index = splitRowIndex(in: rows)!
             let caret = paragraphStart(index, rows: rows)
                 + (rows[index].title as NSString).length / 2
             let edit = Edit(range: NSRange(location: caret, length: 0), replacement: "\n")
+            // The user is looking at the task they edit: bring the target
+            // row into the viewport first (unmeasured), so the measured
+            // post-dispatch caret adjustment is the app's real path.
+            editor.scrollRangeToVisible(NSRange(location: caret, length: 0))
 
             let start = DispatchTime.now()
             guard case let .dispatch(commands, caretAfter, _) =
                 translator.translate(rows: rows, edit: edit, caret: caret)
             else { fatalError("enter: expected a dispatch decision") }
+            let afterTranslate = DispatchTime.now()
             try store.dispatch(commands)
+            let afterDispatch = DispatchTime.now()
             // The app's `perform` sets the caret after dispatch; the column
             // apply itself arrives through the subscribed BoardView.
             editor.setCaretForProbe(caretAfter)
+            let afterCaret = DispatchTime.now()
             samples.append(elapsed(start))
+            translateSamples.append(elapsed(start, until: afterTranslate))
+            dispatchSamples.append(elapsed(afterTranslate, until: afterDispatch))
+            caretSamples.append(elapsed(afterDispatch, until: afterCaret))
 
             try store.dispatch([.undo])
         }
+        print(Timing(name: "enter_stage_translate", samples: translateSamples).json)
+        print(Timing(name: "enter_stage_dispatch", samples: dispatchSamples).json)
+        print(Timing(name: "enter_stage_caret", samples: caretSamples).json)
         return Timing(name: "enter_mid_task", samples: samples)
     }
 
@@ -356,6 +518,8 @@ enum StressBenchmark {
                 range: NSRange(location: caret - 1, length: 1),
                 replacement: ""
             )
+            // The user is looking at the task they backspace into.
+            editor.scrollRangeToVisible(NSRange(location: caret, length: 0))
 
             let start = DispatchTime.now()
             guard case let .dispatch(commands, caretAfter, _) =
@@ -413,6 +577,8 @@ enum StressBenchmark {
                 translator.toggleDone(rows: rows, selection: selection)
             else { fatalError("undo prep: expected a dispatch decision") }
             try store.dispatch(commands)
+            // The user just clicked the checkbox of a visible row.
+            editor.scrollRangeToVisible(selection)
 
             let start = DispatchTime.now()
             let before = store.snapshot(.backlog)
@@ -441,6 +607,8 @@ enum StressBenchmark {
         var snapshotSamples: [Double] = []
         var applySamples: [Double] = []
         var translateSamples: [Double] = []
+        var caretSamples: [Double] = []
+        var splitDispatchSamples: [Double] = []
 
         for _ in 0..<repeats {
             let rows = store.snapshot(.backlog)
@@ -448,6 +616,8 @@ enum StressBenchmark {
             let selection = NSRange(
                 location: paragraphStart(index, rows: rows), length: 0
             )
+            let caretAfter = paragraphStart(index, rows: rows)
+                + (rows[index].title as NSString).length / 2
 
             var start = DispatchTime.now()
             guard case let .dispatch(commands, _, _) =
@@ -471,6 +641,29 @@ enum StressBenchmark {
             views[.done]?.apply(snapshot: doneRows)
             applySamples.append(elapsed(start))
 
+            if let editor = views[.backlog]?.editor {
+                start = DispatchTime.now()
+                editor.setCaretForProbe(caretAfter)
+                caretSamples.append(elapsed(start))
+            }
+
+            try store.dispatch([.undo])
+
+            // Split dispatch (Enter): the structural command set may be
+            // heavier on the Rust side than toggle+move.
+            let splitIndex = splitRowIndex(in: store.snapshot(.backlog))!
+            let splitRows = store.snapshot(.backlog)
+            let splitCaret = paragraphStart(splitIndex, rows: splitRows)
+                + (splitRows[splitIndex].title as NSString).length / 2
+            let splitEdit = Edit(
+                range: NSRange(location: splitCaret, length: 0), replacement: "\n"
+            )
+            guard case let .dispatch(splitCommands, _, _) =
+                translator.translate(rows: splitRows, edit: splitEdit, caret: splitCaret)
+            else { fatalError("components: expected a split decision") }
+            start = DispatchTime.now()
+            _ = try store.core.dispatch(cmd: .batch(commands: splitCommands))
+            splitDispatchSamples.append(elapsed(start))
             try store.dispatch([.undo])
         }
 
@@ -479,6 +672,8 @@ enum StressBenchmark {
             Timing(name: "comp_core_dispatch", samples: dispatchSamples),
             Timing(name: "comp_core_snapshot", samples: snapshotSamples),
             Timing(name: "comp_view_apply", samples: applySamples),
+            Timing(name: "comp_set_caret", samples: caretSamples),
+            Timing(name: "comp_split_dispatch", samples: splitDispatchSamples),
         ] + scalingProbe(store: store, editorOf: views)
     }
 
