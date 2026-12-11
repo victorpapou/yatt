@@ -148,9 +148,11 @@ final class ColumnView: NSView {
 }
 
 /// Attributes that carry task identity through the text system. The paragraph
-/// attributes are in UTF-16 ranges; identity is the Rust `SectionId`.
+/// attributes are in UTF-16 ranges; identity is the Rust `TaskId` (owner rule,
+/// 2026-12-12: SectionId changes on cross-column moves and their undo, TaskId
+/// survives — long-lived references must be TaskId-based).
 extension NSAttributedString.Key {
-    static let yattSectionId = NSAttributedString.Key("yatt.sectionId")
+    static let yattTaskId = NSAttributedString.Key("yatt.taskId")
     static let yattDepth = NSAttributedString.Key("yatt.depth")
 }
 
@@ -202,9 +204,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     private var paragraphStarts: [Int] = [0]
 
     private var isApplyingSnapshot = false
-    private var pendingRename: (id: String, title: String)?
+    /// Task being typed in (TaskId — survives dispatches that recreate the
+    /// section, e.g. Toggle with auto-move or an undo of a cross-column move)
+    /// and the live title to commit as a debounced `Rename`.
+    private var pendingRename: (taskId: String, title: String)?
     private var renameTimer: Timer?
-    private var lastLocalSectionID: String?
+    /// Task edited locally between `shouldChangeTextIn` and `textDidChange`
+    /// (TaskId, same owner rule as `pendingRename`).
+    private var lastLocalTaskID: String?
 
     /// Tap on a task row — opens the inspector.
     var onTaskTap: (() -> Void)?
@@ -301,7 +308,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         var effective = newRows
         if let pending = pendingRename,
-           let index = newRows.firstIndex(where: { $0.id == pending.id }),
+           let index = newRows.firstIndex(where: { $0.taskId == pending.taskId }),
            let live = paragraphTitle(at: index),
            live != pending.title
         {
@@ -327,7 +334,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         refreshHeight()
         // The echo of our own `Rename` has landed: nothing left to send.
         if let pending = pendingRename,
-           let row = effective.first(where: { $0.id == pending.id }),
+           let row = effective.first(where: { $0.taskId == pending.taskId }),
            row.title == pending.title
         {
             pendingRename = nil
@@ -339,7 +346,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         if let caret {
             setCaret(caret)
         } else if let focus,
-                  let index = rows.firstIndex(where: { $0.id == focus.id })
+                  let index = rows.firstIndex(where: { $0.taskId == focus.taskId })
         {
             let titleLength = (rows[index].title as NSString).length
             setCaret(paragraphStarts[index] + min(focus.offset, titleLength))
@@ -409,13 +416,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         guard let pending = pendingRename else { return }
         pendingRename = nil
 
-        if let current = store.snapshot(column).first(where: { $0.id == pending.id }),
-           current.title == pending.title
-        {
-            return
-        }
+        // Owner rule (2026-12-12): the pending rename is stored by TaskId;
+        // the SectionId for the command is resolved on the fresh snapshot.
+        guard let row = store.snapshot(column).first(where: { $0.taskId == pending.taskId })
+        else { return }
+        if row.title == pending.title { return }
         do {
-            try store.dispatch([.rename(id: pending.id, title: pending.title)])
+            try store.dispatch([.rename(id: row.id, title: pending.title)])
         } catch {
             store.reloadAll()
         }
@@ -433,14 +440,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let current = self.store.snapshot(self.column)
-                .first(where: { $0.id == pending.id }),
-               current.title == pending.title
-            {
-                return
-            }
+            // Resolve the TaskId on the fresh snapshot inside the dispatch
+            // (owner rule 2026-12-12).
+            guard let row = self.store.snapshot(self.column)
+                .first(where: { $0.taskId == pending.taskId })
+            else { return }
+            if row.title == pending.title { return }
             do {
-                try self.store.dispatch([.rename(id: pending.id, title: pending.title)])
+                try self.store.dispatch([.rename(id: row.id, title: pending.title)])
             } catch {
                 self.store.reloadAll()
             }
@@ -467,7 +474,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             // родитель→первая подзадача и подзадача→подзадача одинаковы.
             let spacingAfter = Layout.rowSpacing
             var attributes = attributes(forDepth: Int(row.depth), spacingAfter: spacingAfter)
-            attributes[.yattSectionId] = row.id
+            attributes[.yattTaskId] = row.taskId
             attributes[.yattDepth] = Int(row.depth)
 
             if titleLength > 0 {
@@ -545,12 +552,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 
     /// Real row strides (row top → next row top) recorded from the fragments
-    /// TextKit laid out for the viewport; keyed by section id + depth
-    /// (indent changes wrapping). Cleared on width change.
+    /// TextKit laid out for the viewport; keyed by task id + depth (indent
+    /// changes wrapping; the TaskId survives moves and their undo — the cache
+    /// follows the task, not its section). Cleared on width change.
     private var strideCache: [String: CGFloat] = [:]
 
     private func strideKey(for row: TaskRow) -> String {
-        "\(row.id):\(row.depth)"
+        "\(row.taskId):\(row.depth)"
     }
 
     /// Total document height without forcing layout: the sum of the measured
@@ -713,11 +721,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let edit = Edit(range: affectedCharRange, replacement: replacement)
         let caret = affectedCharRange.location + replacement.utf16.count
         switch translator.translate(rows: liveRows(), edit: edit, caret: caret) {
-        case let .allowLocal(rename):
-            if pendingRename?.id != rename {
+        case let .allowLocal(taskId):
+            if pendingRename?.taskId != taskId {
                 flushPendingRenameSoon()
             }
-            lastLocalSectionID = rename
+            lastLocalTaskID = taskId
             return true
 
         case let .dispatch(commands, caretAfter, expectedText):
@@ -743,20 +751,19 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         refreshHeight()
         guard !hasMarkedText() else { return }
 
-        guard let id = lastLocalSectionID,
-              rows.contains(where: { $0.id == id }),
-              let index = paragraphIndex(forSection: id),
+        guard let taskId = lastLocalTaskID,
+              let index = rows.firstIndex(where: { $0.taskId == taskId }),
               let title = paragraphTitle(at: index)
         else { return }
-        scheduleRename(id: id, title: title)
+        scheduleRename(taskId: taskId, title: title)
     }
 
     func textDidEndEditing(_ notification: Notification) {
         flushPendingRename()
     }
 
-    private func scheduleRename(id: String, title: String) {
-        pendingRename = (id, title)
+    private func scheduleRename(taskId: String, title: String) {
+        pendingRename = (taskId, title)
         renameTimer?.invalidate()
         renameTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -771,16 +778,22 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         commands: [Command],
         caretAfter: Int,
         expectedText: String,
-        pendingRename pending: (id: String, title: String)?
+        pendingRename pending: (taskId: String, title: String)?
     ) {
         var all = commands
-        if let pending,
-           !all.contains(where: { command in
-               if case let .rename(id, _) = command { return id == pending.id }
-               return false
-           })
-        {
-            all.insert(.rename(id: pending.id, title: pending.title), at: 0)
+        if let pending {
+            // Owner rule (2026-12-12): the pending rename is stored by
+            // TaskId; resolve the fresh SectionId right before the dispatch.
+            let row = store.snapshot(column).first(where: { $0.taskId == pending.taskId })
+            let skip = row.map { row in
+                all.contains(where: { command in
+                    if case let .rename(id, _) = command { return id == row.id }
+                    return false
+                })
+            } ?? false
+            if let row, !skip {
+                all.insert(.rename(id: row.id, title: pending.title), at: 0)
+            }
         }
 
         do {
@@ -868,6 +881,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     private func performUndo(redo: Bool) {
         flushPendingRename()
+        // Owner rule (2026-12-12): references are TaskId-based. An undone
+        // cross-column move recreates the section with a fresh SectionId, so
+        // the row the undo brought back is matched by TaskId.
+        let focus = currentFocus()
         let before = store.snapshot(column)
         do {
             try store.dispatch([redo ? .redo : .undo])
@@ -877,7 +894,21 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             return
         }
         let after = store.snapshot(column)
-        if let changed = changedRow(before: before, after: after) {
+        // 1. The undo restored a task that was not in the column before:
+        // focus it (its TaskId survived the move and the undo).
+        let restored = after.first { row in
+            !before.contains { $0.taskId == row.taskId }
+        }
+        // 2. The task under the caret survived the undo: keep the caret (and
+        // its offset) inside that same task.
+        // 3. Positional fallback (fresh SectionId, used within this command).
+        if let restored {
+            focusTask(taskId: restored.taskId)
+        } else if let focus,
+                  after.contains(where: { $0.taskId == focus.taskId })
+        {
+            focusTask(taskId: focus.taskId, offset: focus.offset)
+        } else if let changed = changedRow(before: before, after: after) {
             focusRow(changed)
         } else {
             clampSelection()
@@ -905,14 +936,24 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         setCaret(paragraphStarts[index])
     }
 
+    /// Focus a task by `TaskId` (owner rule 2026-12-12): the section may have
+    /// been recreated by an undone move, the TaskId survives.
+    private func focusTask(taskId: String, offset: Int = 0) {
+        guard let index = rows.firstIndex(where: { $0.taskId == taskId }),
+              index < paragraphStarts.count
+        else { return }
+        let titleLength = (rows[index].title as NSString).length
+        setCaret(paragraphStarts[index] + min(offset, titleLength))
+    }
+
     // MARK: - Selection / caret
 
-    private func currentFocus() -> (id: String, offset: Int)? {
+    private func currentFocus() -> (taskId: String, offset: Int)? {
         guard window?.firstResponder === self else { return nil }
         let selection = selectedRange()
         let index = paragraphIndex(atOffset: selection.location)
         guard index < rows.count, index < paragraphStarts.count else { return nil }
-        return (rows[index].id, max(0, selection.location - paragraphStarts[index]))
+        return (rows[index].taskId, max(0, selection.location - paragraphStarts[index]))
     }
 
     private func setCaret(_ offset: Int) {
@@ -931,9 +972,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         setCaret(offset)
     }
 
-    /// Stress-probe shim: mirrors the private `focusRow` for the undo path.
-    func focusRowForProbe(_ id: String) {
-        focusRow(id)
+    /// Stress-probe shim: mirrors the private `performUndo` (⌘Z path).
+    func performUndoForProbe(redo: Bool) {
+        performUndo(redo: redo)
+    }
+
+    /// Stress-probe shim: mirrors the private `focusTask` for the undo path.
+    func focusTaskForProbe(_ taskId: String) {
+        focusTask(taskId: taskId)
     }
     #endif
 
@@ -1256,9 +1302,5 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// `lastFrame.maxY − taskLineHeight` when everything is laid out).
     private func placeholderLineTop() -> CGFloat {
         max(0, documentHeightEstimate() - Layout.rowSpacing)
-    }
-
-    private func paragraphIndex(forSection id: String) -> Int? {
-        rows.firstIndex(where: { $0.id == id })
     }
 }

@@ -336,19 +336,19 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "hello"), row("b", "world")]
         XCTAssertEqual(
             translator.translate(rows: rows, edit: edit(1, 0, "X"), caret: 1),
-            .allowLocal(rename: "a")
+            .allowLocal(taskId: "A")
         )
         XCTAssertEqual(
             translator.translate(rows: rows, edit: edit(5, 0, "X"), caret: 5),
-            .allowLocal(rename: "a")
+            .allowLocal(taskId: "A")
         )
         XCTAssertEqual(
             translator.translate(rows: rows, edit: edit(7, 1, "X"), caret: 7),
-            .allowLocal(rename: "b")
+            .allowLocal(taskId: "B")
         )
         XCTAssertEqual(
             translator.translate(rows: rows, edit: edit(7, 1, ""), caret: 7),
-            .allowLocal(rename: "b")
+            .allowLocal(taskId: "B")
         )
     }
 
@@ -356,7 +356,7 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "hello")]
         XCTAssertEqual(
             translator.translate(rows: rows, edit: edit(1, 3, "y"), caret: 1),
-            .allowLocal(rename: "a")
+            .allowLocal(taskId: "A")
         )
     }
 
@@ -436,7 +436,7 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "A")]
         XCTAssertEqual(
             review.translate(rows: rows, edit: edit(1, 0, "x"), caret: 1),
-            .allowLocal(rename: "a")
+            .allowLocal(taskId: "A")
         )
         XCTAssertEqual(
             review.translate(rows: rows, edit: edit(1, 0, "\n"), caret: 1),
@@ -672,6 +672,83 @@ final class EditTranslatorTests: XCTestCase {
                 expectedText: "AA\nBB\nCC\n"
             )
         )
+    }
+
+    // MARK: - §5: keyboard selection (Shift+↑/↓ extends, ⌘A selects all,
+    // ⌫ deletes the selection — the translator sees the resulting deletion)
+
+    func test_shift_down_selection_backspace_joins_and_deletes() {
+        // Shift+↓ from mid-«AA» to the end of «BB»: range 1..<5 of
+        // "AA\nBB\nCC\n"; ⌫ joins the remainder into A and deletes B.
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        let decision = translator.translate(rows: rows, edit: edit(1, 4, ""), caret: 1)
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.rename(id: "a", title: "A"), .delete(ids: ["b"])],
+                caretAfter: 1,
+                expectedText: "A\nCC\n"
+            )
+        )
+        assertDispatchSafe(decision)
+    }
+
+    func test_shift_up_selection_backspace_joins_and_deletes() {
+        // Shift+↑ from the start of «CC» back into «BB»: range 4..<6;
+        // ⌫ merges the selected tail of B with the untouched C.
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        let decision = translator.translate(rows: rows, edit: edit(4, 2, ""), caret: 4)
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.rename(id: "b", title: "BCC"), .delete(ids: ["c"])],
+                caretAfter: 4,
+                expectedText: "AA\nBCC\n"
+            )
+        )
+        assertDispatchSafe(decision)
+    }
+
+    func test_select_all_backspace_deletes_every_task() {
+        // ⌘A selects the whole column text including the virtual placeholder
+        // newline: "AA\nBB\nCC\n" is 9 units. ⌫ must leave an empty column,
+        // not keep the first task's title.
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        let decision = translator.translate(rows: rows, edit: edit(0, 9, ""), caret: 0)
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.delete(ids: ["a", "b", "c"])],
+                caretAfter: 0,
+                expectedText: ""
+            )
+        )
+        assertDispatchSafe(decision)
+    }
+
+    func test_select_all_backspace_deletes_the_only_task() {
+        let rows = [row("a", "AA")]
+        let decision = translator.translate(rows: rows, edit: edit(0, 3, ""), caret: 0)
+        XCTAssertEqual(
+            decision,
+            .dispatch([.delete(ids: ["a"])], caretAfter: 0, expectedText: "")
+        )
+        assertDispatchSafe(decision)
+    }
+
+    /// Undo of the ⌘A deletion is one step and restores every task with its
+    /// TaskId — the Rust test `move_across…` covers moves; here the
+    /// command list shape is what matters (one `Delete`, no renames).
+    func test_select_all_backspace_is_one_delete_without_renames() {
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        guard case let .dispatch(commands, _, _) =
+            translator.translate(rows: rows, edit: edit(0, 9, ""), caret: 0)
+        else {
+            XCTFail("expected a dispatch decision")
+            return
+        }
+        XCTAssertEqual(commands.count, 1, "one Delete command — one undo step")
+        assertBatchSafe(commands)
     }
 
     // MARK: - Batch safety

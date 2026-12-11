@@ -1595,6 +1595,72 @@ mod tests {
         assert_eq!(board.snapshot(ColumnId::Review)[0].task_id, task_id);
     }
 
+    /// Moving a parent carries the whole subtree across columns; one undo
+    /// brings every row back (owner rule: TaskId survives, SectionId is
+    /// fresh after the move and after the undo).
+    #[test]
+    fn move_across_carries_subtree_and_undos_as_one_step() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "parent");
+        create(&mut board, ColumnId::Backlog, "child");
+        // Nest "child" under "parent".
+        let rows = board.snapshot(ColumnId::Backlog);
+        let (parent, child) = (rows[0].id.clone(), rows[1].id.clone());
+        let (parent_task, child_task) = (rows[0].task_id.clone(), rows[1].task_id.clone());
+        board.dispatch(Command::Indent { id: child.clone() }).unwrap();
+
+        board
+            .dispatch(Command::Move {
+                ids: vec![parent.clone()],
+                to: ColumnId::InProgress,
+                after: None,
+            })
+            .unwrap();
+
+        let target = board.snapshot(ColumnId::InProgress);
+        assert_eq!(target.len(), 2, "parent and subtask moved together");
+        assert_eq!(target[0].task_id, parent_task);
+        assert_eq!(target[1].task_id, child_task);
+        assert_eq!(target[1].depth, 1);
+        assert!(board.snapshot(ColumnId::Backlog).is_empty());
+
+        // One undo restores both rows with their TaskIds; SectionIds are
+        // fresh (the old source ids no longer exist).
+        board.dispatch(Command::Undo).unwrap();
+        let back = board.snapshot(ColumnId::Backlog);
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].task_id, parent_task);
+        assert_eq!(back[1].task_id, child_task);
+        assert_eq!(back[1].depth, 1);
+        assert_ne!(back[0].id, parent, "section is recreated on undo");
+        assert_ne!(back[1].id, child, "section is recreated on undo");
+    }
+
+    /// Moving several rows in one command keeps their relative order in the
+    /// target column (every insert goes before the same destination anchor).
+    #[test]
+    fn move_across_keeps_order_of_multiple_rows() {
+        let (mut board, _dir) = temp_board();
+        for title in ["a", "b", "c"] {
+            create(&mut board, ColumnId::Backlog, title);
+        }
+        let rows = board.snapshot(ColumnId::Backlog);
+        let (a, b) = (rows[0].id.clone(), rows[1].id.clone());
+
+        board
+            .dispatch(Command::Move {
+                ids: vec![a, b],
+                to: ColumnId::Review,
+                after: None,
+            })
+            .unwrap();
+
+        let target = board.snapshot(ColumnId::Review);
+        assert_eq!(target.len(), 2);
+        assert_eq!(target[0].title, "a");
+        assert_eq!(target[1].title, "b");
+    }
+
     #[test]
     fn persistence_roundtrip() {
         let dir = std::env::temp_dir().join(format!("yatt-core-{}", uuid::Uuid::new_v4()));

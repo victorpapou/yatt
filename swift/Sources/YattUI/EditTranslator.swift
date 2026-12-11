@@ -16,8 +16,10 @@ public struct Edit: Equatable, Sendable {
 /// What the editor should do with a proposed edit.
 public enum Decision: Equatable, Sendable {
     /// The edit stays inside one task's title. Let AppKit apply it locally and
-    /// schedule a debounced `Rename` for the returned section id.
-    case allowLocal(rename: String)
+    /// schedule a debounced `Rename` for the returned task id (owner rule,
+    /// 2026-12-12: long-lived references are TaskId-based; the view resolves
+    /// the fresh `SectionId` right before the command is dispatched).
+    case allowLocal(taskId: String)
     /// Reject the local edit and dispatch these commands. The caller wraps a
     /// multi-command list in `Command.batch` so it is one undo step.
     /// `caretAfter` is a UTF-16 offset into the rebuilt column text.
@@ -78,6 +80,18 @@ public struct EditTranslator: Sendable {
             )
         }
 
+        // ⌘A + ⌫ (or any selection covering the whole column): delete every
+        // task at once — §5, «⌫ удаляет выделенные»; the empty Backlog shows
+        // its placeholder again. Without this the first task would survive
+        // with its title intact.
+        if edit.range.location == 0, end >= total {
+            return .dispatch(
+                [.delete(ids: rows.map(\.id))],
+                caretAfter: 0,
+                expectedText: render(titles: [])
+            )
+        }
+
         if let placeholderIndex = lines.firstIndex(where: { $0.row == nil }) {
             let placeholder = lines[placeholderIndex]
             if touchesPlaceholder(start: start, end: end, edit: edit, placeholder: placeholder) {
@@ -104,7 +118,7 @@ public struct EditTranslator: Sendable {
             // Editing inside one title stays local; crossing a line terminator
             // joins the two tasks instead.
             if startLocation.index == endLocation.index && end <= lines[startLocation.index].end {
-                return .allowLocal(rename: startRow.id)
+                return .allowLocal(taskId: startRow.taskId)
             }
             return joinDecision(
                 rows: rows,

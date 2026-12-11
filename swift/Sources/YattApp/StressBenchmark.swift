@@ -413,11 +413,13 @@ enum StressBenchmark {
                 view.editor.setCaretForProbe(caret)
             }
             if scenario.focusAfterUndo {
+                // The undone move restores the task with a fresh SectionId;
+                // focus follows the TaskId (owner rule 2026-12-12).
                 let restored = store.snapshot(.backlog).first { row in
-                    !undoBaseline.contains { $0.id == row.id && $0 == row }
+                    !undoBaseline.contains { $0.taskId == row.taskId }
                 }
                 if let restored {
-                    view.editor.focusRowForProbe(restored.id)
+                    view.editor.focusTaskForProbe(restored.taskId)
                 }
             }
             let after = rowViewportY(view, clip: clip, index: scenario.anchorIndex)
@@ -891,11 +893,12 @@ enum StressBenchmark {
             let before = store.snapshot(.backlog)
             try store.dispatch([.undo])
             let after = store.snapshot(.backlog)
-            // performUndo: focus the changed row (cache reads are free).
+            // performUndo: focus the changed row by TaskId (the undone move
+            // recreated the section; cache reads are free).
             if let changed = after.first(where: { row in
-                !before.contains { $0.id == row.id && $0 == row }
+                !before.contains { $0.taskId == row.taskId }
             }) {
-                editor.focusRowForProbe(changed.id)
+                editor.focusTaskForProbe(changed.taskId)
             }
             samples.append(elapsed(start))
         }

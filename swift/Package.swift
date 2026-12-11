@@ -31,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YattUITests",
-            dependencies: ["YattUI", "YattFFIBindings"],
+            dependencies: ["YattUI", "YattApp", "YattFFIBindings"],
             // The Rust static library needs the same frameworks as the app.
             linkerSettings: [
                 .linkedFramework("AppKit"),

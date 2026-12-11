@@ -309,10 +309,34 @@ Swift (`swift/`, SwiftPM):
   дерева — opaque-композит `separatorColor` поверх `contentBG`; корень панели прозрачный — материал
   инспектора рисует системный split item. Проверено снапшотами обеих тем,
   `swift test` 43, `cargo test` 543+25+2+1.
-- Дальше: фаза 3a (перенос между колонками: `Move` с поддеревом/`TaskId`/
-  один undo, `auto_move_done`-тесты; выделение Shift+↑/↓/⌘A/⌫ в
-  `EditTranslator` + XCTest), затем 3b (нативное меню «Задача» — после
-  подтверждения владельца), 4 (правая панель), 5 (drag&drop).
+- **Фаза 3a — перенос между колонками и идентичность по TaskId (2026-12-12):**
+  ядро: `Move` через `commit_move` сохраняет поддерево (рекурсивный `spec_of`)
+  и TaskId, один undo/redo; новые тесты `move_across_carries_subtree_and_undos_as_one_step`
+  (поддерево, свежие SectionId у родителя и подзадачи после undo) и
+  `move_across_keeps_order_of_multiple_rows`. Swift: правило владельца
+  (TaskId для всего долгоживущего) — `pendingRename`/`lastLocalTaskID`
+  хранят TaskId, `SectionId` резолвится по свежему снапшоту прямо перед
+  диспетчем; `currentFocus` возвращает `(taskId, offset)`; `strideCache`
+  ключи `taskId:depth`; атрибут параграфа `yattSectionId` → `yattTaskId`;
+  `performUndo`: приоритет — строка, которую undo вернул (по TaskId), затем
+  курсор в выжившей задаче с сохранением смещения, затем позиционная
+  эвристика. `Decision.allowLocal` отдаёт taskId (публичное API YattUI
+  изменено). `main.swift` → `@main YattMain.swift` (не для порядка — чтобы
+  тест-таргет мог `@testable import YattApp`, XCTest обязателен по AGENTS §8).
+  Тесты: `MoveUndoFocusTests` (2: перенос+⌘Z возвращает фокус/курсор в ту же
+  задачу по TaskId и свежий SectionId; undo rename/indent сохраняет курсор
+  с тем же смещением), `EditTranslatorTests` +5: Shift+↓/↑ выделения
+  (join+delete), ⌘A+⌫ удаляет все задачи одним `Delete` (было: первая
+  задача выживала с заголовком — исправлено в `translate`), один undo.
+  `swift test` 60 passed, `cargo test` 543+27+2+1, clippy чисто.
+- Дальше: фаза 3b (нативное меню «Задача»: пункты переноса между колонками —
+  после подтверждения владельца), 4 (правая панель), 5 (drag&drop).
+- **Правило идентичности (владелец, 2026-12-12):** `SectionId` меняется при
+  undo переноса и переносе между колонками, `TaskId` сохраняется. Всё
+  долгоживущее в Swift ссылается на задачу только через `TaskId` (фокус и
+  курсор после команды, выделение задач, выбранная задача для инспектора и
+  pomodoro); `SectionId` — только внутри одной команды после свежего
+  снапшота (см. AGENTS.md §2).
 
 ## Команды
 
