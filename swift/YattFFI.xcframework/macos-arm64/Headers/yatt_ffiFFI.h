@@ -250,12 +250,20 @@ typedef void (*UniffiCallbackInterfaceCoreListenerMethod0)(uint64_t, RustBuffer,
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_LISTENER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_LISTENER_METHOD1
+typedef void (*UniffiCallbackInterfaceCoreListenerMethod1)(uint64_t, RustBuffer, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CORE_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CORE_LISTENER
 typedef struct UniffiVTableCallbackInterfaceCoreListener {
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceCoreListenerMethod0 _Nonnull columnsChanged;
+    UniffiCallbackInterfaceCoreListenerMethod1 _Nonnull phaseFinished;
 } UniffiVTableCallbackInterfaceCoreListener;
 
 #endif
@@ -299,6 +307,16 @@ RustBuffer uniffi_yatt_ffi_fn_method_core_settings(uint64_t ptr, RustCallStatus 
 RustBuffer uniffi_yatt_ffi_fn_method_core_snapshot(uint64_t ptr, RustBuffer column, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_TIME
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_TIME
+RustBuffer uniffi_yatt_ffi_fn_method_core_task_time(uint64_t ptr, RustBuffer task_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TIMER_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TIMER_SNAPSHOT
+RustBuffer uniffi_yatt_ffi_fn_method_core_timer_snapshot(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_CLONE_CORELISTENER
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_CLONE_CORELISTENER
 uint64_t uniffi_yatt_ffi_fn_clone_corelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -317,6 +335,11 @@ void uniffi_yatt_ffi_fn_init_callback_vtable_corelistener(const UniffiVTableCall
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORELISTENER_COLUMNS_CHANGED
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORELISTENER_COLUMNS_CHANGED
 void uniffi_yatt_ffi_fn_method_corelistener_columns_changed(uint64_t ptr, RustBuffer columns, uint64_t version, RustBuffer origin, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORELISTENER_PHASE_FINISHED
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORELISTENER_PHASE_FINISHED
+void uniffi_yatt_ffi_fn_method_corelistener_phase_finished(uint64_t ptr, RustBuffer phase, RustBuffer next, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_YATT_FFI_RUSTBUFFER_ALLOC
@@ -609,9 +632,27 @@ uint16_t uniffi_yatt_ffi_checksum_method_core_snapshot(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TASK_TIME
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TASK_TIME
+uint16_t uniffi_yatt_ffi_checksum_method_core_task_time(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TIMER_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TIMER_SNAPSHOT
+uint16_t uniffi_yatt_ffi_checksum_method_core_timer_snapshot(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORELISTENER_COLUMNS_CHANGED
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORELISTENER_COLUMNS_CHANGED
 uint16_t uniffi_yatt_ffi_checksum_method_corelistener_columns_changed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORELISTENER_PHASE_FINISHED
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORELISTENER_PHASE_FINISHED
+uint16_t uniffi_yatt_ffi_checksum_method_corelistener_phase_finished(void
     
 );
 #endif

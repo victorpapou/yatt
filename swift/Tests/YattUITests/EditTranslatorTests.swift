@@ -34,7 +34,8 @@ final class EditTranslatorTests: XCTestCase {
             switch command {
             case .create, .rename, .toggle, .delete, .indent, .outdent, .move:
                 break
-            case .batch, .setAutoMoveDone, .undo, .redo:
+            case .batch, .setAutoMoveDone, .setWorkingColumn, .setTimerSettings,
+                .timerStartPause, .timerStopwatch, .timerStop, .timerSkip, .undo, .redo:
                 XCTFail("command not allowed inside Batch: \(command)", file: file, line: line)
             }
         }

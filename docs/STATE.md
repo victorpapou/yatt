@@ -434,6 +434,24 @@ Swift (`swift/`, SwiftPM):
   Зависимости: `jiff` (как в v1) и `serde` (derive для сериализации
   `Timer`/лога); `std::time` не хватает для «сегодня» по локальной
   границе суток.
+- **Фаза 4b — FFI-слой таймера и пересборка биндингов (2026-12-12):**
+  `yatt-ffi`: записи `TimerSettings`, `TaskTime` (total/today/pomodoros),
+  `TimerState` (mode/phase/is_running/remaining_ms), enum `Mode`, `Phase`
+  (все с `PartialEq, Eq`); `Settings` += `working_column` и `timer`;
+  `Command` += `SetWorkingColumn`, `SetTimerSettings`, `TimerStartPause`,
+  `TimerStopwatch`, `TimerStop`, `TimerSkip`; методы `Core.task_time(task_id)`
+  и `Core.timer_snapshot()` (снимок на текущих часах; remaining_ms = план −
+  прошло, ≥ 0); `CoreListener` += `phaseFinished(phase:next:)` (доставка
+  `BoardEvent.phase_finished` в `drain_events`). Тесты FFI: `ffi_timer_surface`
+  (дефолты settings, SetWorkingColumn/SetTimerSettings с clamp, старт
+  помидора → phase Work и remaining_ms ≤ план, task_time трекаемой и
+  неизвестной задачи, TimerStop, TimerStopwatch). Swift: биндинги
+  перегенерированы (uniffi-bindgen, release dylib), xcframework обновлён
+  (заголовки + статическая библиотека); `CoreListenerBridge` реализует
+  `phaseFinished` (хук `onPhaseFinished`, потребитель — 4c); в
+  `EditTranslatorTests.assertBatchSafe` новые команды отнесены к запрещённым
+  в Batch. `cargo test` workspace зелёный (yatt-ffi 2), `swift test` 69
+  passed, clippy yatt-core/yatt-ffi чисто.
 
 ## Команды
 

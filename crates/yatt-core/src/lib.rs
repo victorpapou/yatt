@@ -190,6 +190,16 @@ impl fmt::Display for CoreError {
 
 impl std::error::Error for CoreError {}
 
+/// UI snapshot of the timer at the current clock: what the status bar,
+/// the header buttons and the menus need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerSnapshot {
+    pub mode: Mode,
+    pub phase: Phase,
+    pub is_running: bool,
+    pub remaining_ms: Option<i64>,
+}
+
 /// One `columns_changed` notification, drained by the FFI layer.
 #[derive(Clone, Debug)]
 pub struct BoardEvent {
@@ -897,6 +907,20 @@ impl Board {
     /// The working column (the tracked task set's column).
     pub fn working_column(&self) -> ColumnId {
         self.settings.working_column
+    }
+
+    /// A snapshot of the timer at the current clock.
+    pub fn timer_snapshot(&self) -> TimerSnapshot {
+        let now = self.now();
+        let planned = self.timer.planned_secs();
+        let remaining_ms = planned
+            .map(|p| (p as i64 * 1000 - self.timer.elapsed_ms(now)).max(0));
+        TimerSnapshot {
+            mode: self.timer.mode,
+            phase: self.timer.phase,
+            is_running: self.timer.is_running(),
+            remaining_ms,
+        }
     }
 
     /// Total, today's time and pomodoro count for a task. Open entries count

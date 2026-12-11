@@ -6,6 +6,7 @@ import YattFFIBindings
 /// board reloads the touched columns' snapshots.
 final class CoreListenerBridge: CoreListener, @unchecked Sendable {
     var onColumnsChanged: (([ColumnId]) -> Void)?
+    var onPhaseFinished: ((Phase, Phase) -> Void)?
 
     /// Columns touched by the command(s) dispatched since `beginCapture`.
     /// Rust fires `columns_changed` synchronously on the dispatch thread
@@ -21,6 +22,10 @@ final class CoreListenerBridge: CoreListener, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             self?.onColumnsChanged?(columns)
         }
+    }
+
+    func phaseFinished(phase: Phase, next: Phase) {
+        onPhaseFinished?(phase, next)
     }
 
     /// Start collecting the touched columns of one `dispatch` call.

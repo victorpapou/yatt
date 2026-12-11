@@ -14,13 +14,16 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use yatt_core::{Board, ColumnId as CoreColumn, Command as CoreCommand, TaskRow as CoreTaskRow};
+use yatt_core::{
+    Board, ColumnId as CoreColumn, Command as CoreCommand, Mode as CoreMode,
+    Phase as CorePhase, TaskRow as CoreTaskRow, TimerSettings as CoreTimerSettings,
+};
 
 thread_local! {
     static BOARD: RefCell<Option<Board>> = const { RefCell::new(None) };
 }
 
-#[derive(uniffi::Enum, Clone, Copy, Debug)]
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnId {
     Backlog,
     InProgress,
@@ -38,6 +41,47 @@ pub struct TaskRow {
     pub done: bool,
     pub depth: u32,
     pub parent: Option<String>,
+}
+
+/// Pomodoro durations, cycle rule and the two auto-starts
+/// (mirrors `yatt_core::TimerSettings`).
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerSettings {
+    pub work_secs: u32,
+    pub short_break_secs: u32,
+    pub long_break_secs: u32,
+    pub long_break_every: u32,
+    pub auto_start_breaks: bool,
+    pub auto_start_work: bool,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Pomodoro,
+    Stopwatch,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Work,
+    ShortBreak,
+    LongBreak,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct TaskTime {
+    pub total_ms: i64,
+    pub today_ms: i64,
+    pub pomodoros: u32,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct TimerState {
+    pub mode: Mode,
+    pub phase: Phase,
+    pub is_running: bool,
+    pub remaining_ms: Option<i64>,
 }
 
 #[derive(uniffi::Enum, Clone, Debug)]
@@ -75,13 +119,25 @@ pub enum Command {
     SetAutoMoveDone {
         enabled: bool,
     },
+    SetWorkingColumn {
+        column: ColumnId,
+    },
+    SetTimerSettings {
+        settings: TimerSettings,
+    },
+    TimerStartPause,
+    TimerStopwatch,
+    TimerStop,
+    TimerSkip,
     Undo,
     Redo,
 }
 
-#[derive(uniffi::Record, Clone, Copy, Debug)]
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub auto_move_done: bool,
+    pub working_column: ColumnId,
+    pub timer: TimerSettings,
 }
 
 #[derive(uniffi::Error, Debug)]
@@ -108,6 +164,7 @@ impl std::error::Error for CoreError {}
 #[uniffi::export(with_foreign)]
 pub trait CoreListener: Send + Sync {
     fn columns_changed(&self, columns: Vec<ColumnId>, version: u64, origin: Option<u64>);
+    fn phase_finished(&self, phase: Phase, next: Phase);
 }
 
 /// Handle to the core. Holds no document state itself — the `Board` lives in
@@ -141,11 +198,65 @@ impl Core {
                     let s = board.settings();
                     Settings {
                         auto_move_done: s.auto_move_done,
+                        working_column: column_id(s.working_column),
+                        timer: TimerSettings {
+                            work_secs: s.timer.work_secs,
+                            short_break_secs: s.timer.short_break_secs,
+                            long_break_secs: s.timer.long_break_secs,
+                            long_break_every: s.timer.long_break_every,
+                            auto_start_breaks: s.timer.auto_start_breaks,
+                            auto_start_work: s.timer.auto_start_work,
+                        },
                     }
                 })
                 .unwrap_or(Settings {
                     auto_move_done: true,
+                    working_column: ColumnId::InProgress,
+                    timer: TimerSettings {
+                        work_secs: 25 * 60,
+                        short_break_secs: 5 * 60,
+                        long_break_secs: 15 * 60,
+                        long_break_every: 4,
+                        auto_start_breaks: true,
+                        auto_start_work: false,
+                    },
                 })
+        })
+    }
+
+    /// Total, today's time and pomodoro count for a task.
+    pub fn task_time(&self, task_id: String) -> TaskTime {
+        with_board(|board| {
+            let t = board.task_time(&task_id);
+            TaskTime {
+                total_ms: t.total_ms,
+                today_ms: t.today_ms,
+                pomodoros: t.pomodoros,
+            }
+        })
+        .unwrap_or(TaskTime {
+            total_ms: 0,
+            today_ms: 0,
+            pomodoros: 0,
+        })
+    }
+
+    /// A snapshot of the timer at the current clock.
+    pub fn timer_snapshot(&self) -> TimerState {
+        with_board(|board| {
+            let s = board.timer_snapshot();
+            TimerState {
+                mode: mode_from_core(s.mode),
+                phase: phase_from_core(s.phase),
+                is_running: s.is_running,
+                remaining_ms: s.remaining_ms,
+            }
+        })
+        .unwrap_or(TimerState {
+            mode: Mode::Pomodoro,
+            phase: Phase::Idle,
+            is_running: false,
+            remaining_ms: None,
         })
     }
 
@@ -196,6 +307,10 @@ impl Core {
                 event.version,
                 event.origin,
             );
+            if let Some((from, to)) = event.phase_finished {
+                self.listener
+                    .phase_finished(phase_from_core(from), phase_from_core(to));
+            }
         }
     }
 }
@@ -266,8 +381,45 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             after,
         },
         Command::SetAutoMoveDone { enabled } => CoreCommand::SetAutoMoveDone { enabled },
+        Command::SetWorkingColumn { column } => CoreCommand::SetWorkingColumn {
+            column: to_core_column(column),
+        },
+        Command::SetTimerSettings { settings } => CoreCommand::SetTimerSettings {
+            settings: to_core_timer_settings(settings),
+        },
+        Command::TimerStartPause => CoreCommand::TimerStartPause,
+        Command::TimerStopwatch => CoreCommand::TimerStopwatch,
+        Command::TimerStop => CoreCommand::TimerStop,
+        Command::TimerSkip => CoreCommand::TimerSkip,
         Command::Undo => CoreCommand::Undo,
         Command::Redo => CoreCommand::Redo,
+    }
+}
+
+fn to_core_timer_settings(settings: TimerSettings) -> CoreTimerSettings {
+    CoreTimerSettings {
+        work_secs: settings.work_secs,
+        short_break_secs: settings.short_break_secs,
+        long_break_secs: settings.long_break_secs,
+        long_break_every: settings.long_break_every,
+        auto_start_breaks: settings.auto_start_breaks,
+        auto_start_work: settings.auto_start_work,
+    }
+}
+
+fn mode_from_core(mode: CoreMode) -> Mode {
+    match mode {
+        CoreMode::Pomodoro => Mode::Pomodoro,
+        CoreMode::Stopwatch => Mode::Stopwatch,
+    }
+}
+
+fn phase_from_core(phase: CorePhase) -> Phase {
+    match phase {
+        CorePhase::Idle => Phase::Idle,
+        CorePhase::Work => Phase::Work,
+        CorePhase::ShortBreak => Phase::ShortBreak,
+        CorePhase::LongBreak => Phase::LongBreak,
     }
 }
 
@@ -292,11 +444,16 @@ mod tests {
 
     struct RecordingListener {
         calls: Mutex<Vec<ListenerCall>>,
+        phases: Mutex<Vec<(Phase, Phase)>>,
     }
 
     impl CoreListener for RecordingListener {
         fn columns_changed(&self, columns: Vec<ColumnId>, version: u64, origin: Option<u64>) {
             self.calls.lock().unwrap().push((columns, version, origin));
+        }
+
+        fn phase_finished(&self, phase: Phase, next: Phase) {
+            self.phases.lock().unwrap().push((phase, next));
         }
     }
 
@@ -307,6 +464,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yatt-ffi-test-{}", std::process::id()));
         let listener = Arc::new(RecordingListener {
             calls: Mutex::new(Vec::new()),
+            phases: Mutex::new(Vec::new()),
         });
         let core = Core::open(dir.to_string_lossy().into_owned(), listener.clone()).unwrap();
         assert!(core.settings().auto_move_done);
@@ -342,6 +500,95 @@ mod tests {
         // verify persistence through yatt-core's own roundtrip test; here we
         // only assert the file landed on disk.
         assert!(dir.join("columns/backlog.ydoc").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Phase 4b: the timer commands, `SetWorkingColumn`, `SetTimerSettings`,
+    /// the `taskTime`/`timerSnapshot` accessors and the settings surface.
+    #[test]
+    fn ffi_timer_surface() {
+        let dir = std::env::temp_dir()
+            .join(format!("yatt-ffi-timer-{}", std::process::id()));
+        let listener = Arc::new(RecordingListener {
+            calls: Mutex::new(Vec::new()),
+            phases: Mutex::new(Vec::new()),
+        });
+        let core = Core::open(dir.to_string_lossy().into_owned(), listener).unwrap();
+
+        // Settings defaults mirror the core defaults.
+        let s = core.settings();
+        assert_eq!(s.working_column, ColumnId::InProgress);
+        assert_eq!(s.timer.work_secs, 25 * 60);
+        assert_eq!(s.timer.long_break_every, 4);
+        assert!(s.timer.auto_start_breaks);
+        assert!(!s.timer.auto_start_work);
+
+        // SetWorkingColumn moves the tracked top-level tasks.
+        core.dispatch(Command::SetWorkingColumn {
+            column: ColumnId::Backlog,
+        })
+        .unwrap();
+        assert_eq!(core.settings().working_column, ColumnId::Backlog);
+
+        // SetTimerSettings with tiny (clamped) durations.
+        core
+            .dispatch(Command::SetTimerSettings {
+                settings: TimerSettings {
+                    work_secs: 1,
+                    short_break_secs: 1,
+                    long_break_secs: 1,
+                    long_break_every: 1,
+                    auto_start_breaks: true,
+                    auto_start_work: false,
+                },
+            })
+            .unwrap();
+        assert_eq!(core.settings().timer.work_secs, 60);
+        assert_eq!(core.settings().timer.long_break_every, 2);
+
+        // Create a task in the (new) working column and start the timer.
+        let _ = core
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: None,
+                title: "a".into(),
+            })
+            .unwrap();
+        let rows = core.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 1);
+        let task_id = rows[0].task_id.clone();
+        core.dispatch(Command::TimerStartPause).unwrap();
+
+        // The timer snapshot: Pomodoro, Work phase (a pomodoro starts
+        // immediately), running, with the (clamped) work duration planned.
+        let snap = core.timer_snapshot();
+        assert_eq!(snap.mode, Mode::Pomodoro);
+        assert_eq!(snap.phase, Phase::Work);
+        assert!(snap.is_running);
+        // The plan is the (clamped) work duration; the clock has already
+        // advanced a few ms since the snapshot, so only the upper bound is
+        // stable.
+        assert!(snap.remaining_ms.unwrap() <= 60_000);
+
+        // TaskTime for the tracked task: the open entry counts up to the
+        // real clock (a few ms so far); unknown task is zero.
+        let tt = core.task_time(task_id.clone());
+        assert!(tt.total_ms < 60_000, "open entry counts up to now");
+        assert_eq!(tt.pomodoros, 0);
+        assert_eq!(core.task_time("01M9KKJKNSR42KV6E7Q10X7FV3".into()).total_ms, 0);
+
+        // TimerStop pauses the run.
+        core.dispatch(Command::TimerStop).unwrap();
+        let snap = core.timer_snapshot();
+        assert!(!snap.is_running);
+        assert_eq!(snap.mode, Mode::Pomodoro);
+
+        // TimerStopwatch switches the mode.
+        core.dispatch(Command::TimerStopwatch).unwrap();
+        let snap = core.timer_snapshot();
+        assert_eq!(snap.mode, Mode::Stopwatch);
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

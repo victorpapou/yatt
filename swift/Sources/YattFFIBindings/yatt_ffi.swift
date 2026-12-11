@@ -525,6 +525,22 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
+    typealias FfiType = Int64
+    typealias SwiftType = Int64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int64, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterBool : FfiConverter {
     typealias FfiType = Int8
     typealias SwiftType = Bool
@@ -611,6 +627,16 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func settings()  -> Settings
     
     func snapshot(column: ColumnId)  -> [TaskRow]
+    
+    /**
+     * Total, today's time and pomodoro count for a task.
+     */
+    func taskTime(taskId: String)  -> TaskTime
+    
+    /**
+     * A snapshot of the timer at the current clock.
+     */
+    func timerSnapshot()  -> TimerState
     
 }
 /**
@@ -728,6 +754,31 @@ open func snapshot(column: ColumnId) -> [TaskRow]  {
 })
 }
     
+    /**
+     * Total, today's time and pomodoro count for a task.
+     */
+open func taskTime(taskId: String) -> TaskTime  {
+    return try!  FfiConverterTypeTaskTime_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_task_time(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(taskId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A snapshot of the timer at the current clock.
+     */
+open func timerSnapshot() -> TimerState  {
+    return try!  FfiConverterTypeTimerState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_timer_snapshot(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 
     
 }
@@ -781,6 +832,8 @@ public func FfiConverterTypeCore_lift(_ handle: UInt64) throws -> Core {
 public protocol CoreListener: AnyObject, Sendable {
     
     func columnsChanged(columns: [ColumnId], version: UInt64, origin: UInt64?) 
+    
+    func phaseFinished(phase: Phase, next: Phase) 
     
 }
 open class CoreListenerImpl: CoreListener, @unchecked Sendable {
@@ -847,6 +900,16 @@ open func columnsChanged(columns: [ColumnId], version: UInt64, origin: UInt64?) 
 }
 }
     
+open func phaseFinished(phase: Phase, next: Phase)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_corelistener_phase_finished(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePhase_lower(phase),
+        FfiConverterTypePhase_lower(next),uniffiCallStatus
+    )
+}
+}
+    
 
     
 }
@@ -895,6 +958,35 @@ fileprivate struct UniffiCallbackInterfaceCoreListener {
                      columns: try FfiConverterSequenceTypeColumnId.lift(columns),
                      version: try FfiConverterUInt64.lift(version),
                      origin: try FfiConverterOptionUInt64.lift(origin)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        phaseFinished: { (
+            uniffiHandle: UInt64,
+            phase: RustBuffer,
+            next: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let phase = phase
+            nonisolated(unsafe) let next = next
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeCoreListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.phaseFinished(
+                     phase: try FfiConverterTypePhase_lift(phase),
+                     next: try FfiConverterTypePhase_lift(next)
                 )
             }
 
@@ -985,11 +1077,15 @@ public func FfiConverterTypeCoreListener_lift(_ handle: UInt64) throws -> CoreLi
 
 public struct Settings: Equatable, Hashable {
     public var autoMoveDone: Bool
+    public var workingColumn: ColumnId
+    public var timer: TimerSettings
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(autoMoveDone: Bool) {
+    public init(autoMoveDone: Bool, workingColumn: ColumnId, timer: TimerSettings) {
         self.autoMoveDone = autoMoveDone
+        self.workingColumn = workingColumn
+        self.timer = timer
     }
 
     
@@ -1008,12 +1104,16 @@ public struct FfiConverterTypeSettings: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Settings {
         return
             try Settings(
-                autoMoveDone: FfiConverterBool.read(from: &buf)
+                autoMoveDone: FfiConverterBool.read(from: &buf), 
+                workingColumn: FfiConverterTypeColumnId.read(from: &buf), 
+                timer: FfiConverterTypeTimerSettings.read(from: &buf)
         )
     }
 
     public static func write(_ value: Settings, into buf: inout [UInt8]) {
         FfiConverterBool.write(value.autoMoveDone, into: &buf)
+        FfiConverterTypeColumnId.write(value.workingColumn, into: &buf)
+        FfiConverterTypeTimerSettings.write(value.timer, into: &buf)
     }
 }
 
@@ -1112,6 +1212,200 @@ public func FfiConverterTypeTaskRow_lift(_ buf: RustBuffer) throws -> TaskRow {
 #endif
 @Sendable public func FfiConverterTypeTaskRow_lower(_ value: TaskRow) -> RustBuffer {
     return FfiConverterTypeTaskRow.lower(value)
+}
+
+
+public struct TaskTime: Equatable, Hashable {
+    public var totalMs: Int64
+    public var todayMs: Int64
+    public var pomodoros: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(totalMs: Int64, todayMs: Int64, pomodoros: UInt32) {
+        self.totalMs = totalMs
+        self.todayMs = todayMs
+        self.pomodoros = pomodoros
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TaskTime: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTaskTime: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TaskTime {
+        return
+            try TaskTime(
+                totalMs: FfiConverterInt64.read(from: &buf), 
+                todayMs: FfiConverterInt64.read(from: &buf), 
+                pomodoros: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TaskTime, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.totalMs, into: &buf)
+        FfiConverterInt64.write(value.todayMs, into: &buf)
+        FfiConverterUInt32.write(value.pomodoros, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTaskTime_lift(_ buf: RustBuffer) throws -> TaskTime {
+    return try FfiConverterTypeTaskTime.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTaskTime_lower(_ value: TaskTime) -> RustBuffer {
+    return FfiConverterTypeTaskTime.lower(value)
+}
+
+
+/**
+ * Pomodoro durations, cycle rule and the two auto-starts
+ * (mirrors `yatt_core::TimerSettings`).
+ */
+public struct TimerSettings: Equatable, Hashable {
+    public var workSecs: UInt32
+    public var shortBreakSecs: UInt32
+    public var longBreakSecs: UInt32
+    public var longBreakEvery: UInt32
+    public var autoStartBreaks: Bool
+    public var autoStartWork: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workSecs: UInt32, shortBreakSecs: UInt32, longBreakSecs: UInt32, longBreakEvery: UInt32, autoStartBreaks: Bool, autoStartWork: Bool) {
+        self.workSecs = workSecs
+        self.shortBreakSecs = shortBreakSecs
+        self.longBreakSecs = longBreakSecs
+        self.longBreakEvery = longBreakEvery
+        self.autoStartBreaks = autoStartBreaks
+        self.autoStartWork = autoStartWork
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TimerSettings: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTimerSettings: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimerSettings {
+        return
+            try TimerSettings(
+                workSecs: FfiConverterUInt32.read(from: &buf), 
+                shortBreakSecs: FfiConverterUInt32.read(from: &buf), 
+                longBreakSecs: FfiConverterUInt32.read(from: &buf), 
+                longBreakEvery: FfiConverterUInt32.read(from: &buf), 
+                autoStartBreaks: FfiConverterBool.read(from: &buf), 
+                autoStartWork: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TimerSettings, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.workSecs, into: &buf)
+        FfiConverterUInt32.write(value.shortBreakSecs, into: &buf)
+        FfiConverterUInt32.write(value.longBreakSecs, into: &buf)
+        FfiConverterUInt32.write(value.longBreakEvery, into: &buf)
+        FfiConverterBool.write(value.autoStartBreaks, into: &buf)
+        FfiConverterBool.write(value.autoStartWork, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTimerSettings_lift(_ buf: RustBuffer) throws -> TimerSettings {
+    return try FfiConverterTypeTimerSettings.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTimerSettings_lower(_ value: TimerSettings) -> RustBuffer {
+    return FfiConverterTypeTimerSettings.lower(value)
+}
+
+
+public struct TimerState: Equatable, Hashable {
+    public var mode: Mode
+    public var phase: Phase
+    public var isRunning: Bool
+    public var remainingMs: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mode: Mode, phase: Phase, isRunning: Bool, remainingMs: Int64?) {
+        self.mode = mode
+        self.phase = phase
+        self.isRunning = isRunning
+        self.remainingMs = remainingMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TimerState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTimerState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimerState {
+        return
+            try TimerState(
+                mode: FfiConverterTypeMode.read(from: &buf), 
+                phase: FfiConverterTypePhase.read(from: &buf), 
+                isRunning: FfiConverterBool.read(from: &buf), 
+                remainingMs: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TimerState, into buf: inout [UInt8]) {
+        FfiConverterTypeMode.write(value.mode, into: &buf)
+        FfiConverterTypePhase.write(value.phase, into: &buf)
+        FfiConverterBool.write(value.isRunning, into: &buf)
+        FfiConverterOptionInt64.write(value.remainingMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTimerState_lift(_ buf: RustBuffer) throws -> TimerState {
+    return try FfiConverterTypeTimerState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTimerState_lower(_ value: TimerState) -> RustBuffer {
+    return FfiConverterTypeTimerState.lower(value)
 }
 
 
@@ -1216,6 +1510,14 @@ public indirect enum Command: Equatable, Hashable {
     )
     case setAutoMoveDone(enabled: Bool
     )
+    case setWorkingColumn(column: ColumnId
+    )
+    case setTimerSettings(settings: TimerSettings
+    )
+    case timerStartPause
+    case timerStopwatch
+    case timerStop
+    case timerSkip
     case undo
     case redo
 
@@ -1266,9 +1568,23 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         case 9: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 10: return .undo
+        case 10: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
+        )
         
-        case 11: return .redo
+        case 11: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        )
+        
+        case 12: return .timerStartPause
+        
+        case 13: return .timerStopwatch
+        
+        case 14: return .timerStop
+        
+        case 15: return .timerSkip
+        
+        case 16: return .undo
+        
+        case 17: return .redo
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1329,12 +1645,38 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             FfiConverterBool.write(enabled, into: &buf)
             
         
-        case .undo:
+        case let .setWorkingColumn(column):
             writeInt(&buf, Int32(10))
+            FfiConverterTypeColumnId.write(column, into: &buf)
+            
+        
+        case let .setTimerSettings(settings):
+            writeInt(&buf, Int32(11))
+            FfiConverterTypeTimerSettings.write(settings, into: &buf)
+            
+        
+        case .timerStartPause:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .timerStopwatch:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .timerStop:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .timerSkip:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .undo:
+            writeInt(&buf, Int32(16))
         
         
         case .redo:
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(17))
         
         }
     }
@@ -1449,6 +1791,152 @@ public func FfiConverterTypeCoreError_lift(_ buf: RustBuffer) throws -> CoreErro
     return FfiConverterTypeCoreError.lower(value)
 }
 
+
+
+public enum Mode: Equatable, Hashable {
+    
+    case pomodoro
+    case stopwatch
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Mode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMode: FfiConverterRustBuffer {
+    typealias SwiftType = Mode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Mode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pomodoro
+        
+        case 2: return .stopwatch
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Mode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pomodoro:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .stopwatch:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMode_lift(_ buf: RustBuffer) throws -> Mode {
+    return try FfiConverterTypeMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMode_lower(_ value: Mode) -> RustBuffer {
+    return FfiConverterTypeMode.lower(value)
+}
+
+
+
+
+public enum Phase: Equatable, Hashable {
+    
+    case idle
+    case work
+    case shortBreak
+    case longBreak
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Phase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePhase: FfiConverterRustBuffer {
+    typealias SwiftType = Phase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Phase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .idle
+        
+        case 2: return .work
+        
+        case 3: return .shortBreak
+        
+        case 4: return .longBreak
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Phase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .work:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .shortBreak:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .longBreak:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePhase_lift(_ buf: RustBuffer) throws -> Phase {
+    return try FfiConverterTypePhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePhase_lower(_ value: Phase) -> RustBuffer {
+    return FfiConverterTypePhase.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -1468,6 +1956,30 @@ fileprivate struct FfiConverterOptionUInt64: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterUInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
+    typealias SwiftType = Int64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterInt64.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -1627,7 +2139,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yatt_ffi_checksum_method_core_snapshot() != 13971) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_yatt_ffi_checksum_method_core_task_time() != 50883) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_core_timer_snapshot() != 51154) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_yatt_ffi_checksum_method_corelistener_columns_changed() != 44956) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_corelistener_phase_finished() != 37525) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_constructor_core_open() != 19124) {
