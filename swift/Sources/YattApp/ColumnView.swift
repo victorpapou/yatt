@@ -21,7 +21,12 @@ final class ColumnView: NSView {
     private let header = NSView()
     private let scrollView = NSScrollView()
     let editor: ColumnTextView
-    private let iconField = glyphLabel("", size: 15, color: Palette.textSecondary)
+    private let iconField = glyphLabel(
+        "",
+        size: Typography.columnIconSize,
+        lineHeight: Typography.columnIconLineHeight,
+        color: Palette.textSecondary
+    )
     private let titleField = designLabel("", size: 1, lineHeight: 1, color: Palette.textSecondary)
 
     init(column: ColumnId, store: BoardStore) {
@@ -34,14 +39,22 @@ final class ColumnView: NSView {
         header.wantsLayer = true
         addSubview(header)
 
-        // Design glyph (PUA code point, tokens.md §2); «Готово» keeps an
-        // empty 16 × 16 slot — DESIGN-TODO: иконка «Готово».
+        // Design glyph (PUA code point, tokens.md §2): fontSize 15, lh 22 —
+        // как в Sketch (Title, 5E3A2AAF и др.). «Готово» keeps an empty
+        // 16 × 16 slot — DESIGN-TODO: иконка «Готово».
         if let glyph = column.glyph {
             iconField.attributedStringValue = NSAttributedString(
                 string: glyph,
                 attributes: [
                     .font: NSFont.systemFont(ofSize: Typography.columnIconSize),
                     .foregroundColor: Palette.textSecondary.nsColor,
+                    .paragraphStyle: {
+                        let p = NSMutableParagraphStyle()
+                        p.minimumLineHeight = Typography.columnIconLineHeight
+                        p.maximumLineHeight = Typography.columnIconLineHeight
+                        p.lineSpacing = 0
+                        return p
+                    }(),
                 ]
             )
         }

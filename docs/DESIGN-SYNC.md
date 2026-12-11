@@ -142,7 +142,7 @@ shared text style библиотеки «Apple iOS 27 UI Kit»). Определ�
 | Frame (24,18,16×16) | иконка 16×16 | `columnHeaderPadX` 24 / `columnIconBox` 16 ✓ |
 | Title Copy (48,16,w×20) | отступ от иконки 8 | `Layout.columnIconGap` = 8 ✓ |
 | Title Copy (F4499DA3) | lh 20, `#ffffff40`, left, 15 pt | `columnTitleLineHeight` 20 / `textSecondary` 0.25 / `columnTitleSize` **15** ✓ |
-| Title (глифы 5E3A2AAF 20×20, 7DD3DFDB 22×22, 6E28BB56 21×22, в box 16×16 по центру) | U+100223 / U+100644 / U+1009A7 | `columnIconSize` = **21** (point size не читается; принято среднее рамок 20/22/21; позиционирование — центр box) |
+| Title (глифы 5E3A2AAF, 7DD3DFDB, 6E28BB56; текстовый слой box 16×16) | U+100223 / U+100644 / U+1009A7; **fontSize 15, lineHeight 22** (значения владельца от 2026-12-11 — через API fontSize не читается); глиф по центру box | `columnIconSize` = **15** / `columnIconLineHeight` = **22** ✓ |
 | Stack 4/5/6 | ширина 300, x=0/300/600, «Готово» в фрейме **нет** | `columnMinWidth` 300 ✓; колонки в коде тянутся (решение владельца); иконка «Готово» — DESIGN-TODO |
 
 ### Задачи «В работе» (Stack 5; Scroll View (0,52) → Stack 2 (12,0); ряды y=8/100/192)
@@ -220,8 +220,9 @@ shared text style библиотеки «Apple iOS 27 UI Kit»). Определ�
    (`checkboxBorderWidth`, `checkboxInactiveBorder`).
 6. Глиф чекбокса: point size 14, поле (1,1,14×14) — применено
    (`checkmarkSize` = 14).
-7. Глифы шапки: point size 21 (рамки 20/22/21), центр box 16×16 — применено
-   (`columnIconSize` = 21).
+7. Глифы шапки: fontSize 15 / lineHeight 22 (значения владельца; рамки
+   слоёв 20–22 — только позиционирование, по центру box 16×16) — применено
+   (`columnIconSize` = 15, `columnIconLineHeight` = 22).
 8. Отступ подзадачи +10 — применено (`Layout.subtaskGap`).
 9. Линия дерева x=20 от края ряда, 1 px — применено (`treeLineXFromRow`,
    `treeLineWidth`).

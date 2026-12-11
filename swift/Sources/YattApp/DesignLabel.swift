@@ -53,8 +53,15 @@ enum Glyph {
 }
 
 /// A design glyph as a text label: system font, exact size, exact color.
+/// With `lineHeight` the glyph lays out on the fixed line height from the
+/// design (Sketch text layer box).
 @MainActor
-func glyphLabel(_ glyph: String, size: CGFloat, color: RGBA) -> NSTextField {
+func glyphLabel(
+    _ glyph: String,
+    size: CGFloat,
+    lineHeight: CGFloat? = nil,
+    color: RGBA
+) -> NSTextField {
     let field = NSTextField(labelWithString: glyph)
     field.font = .systemFont(ofSize: size)
     field.textColor = color.nsColor
@@ -64,6 +71,20 @@ func glyphLabel(_ glyph: String, size: CGFloat, color: RGBA) -> NSTextField {
     field.drawsBackground = false
     field.isEditable = false
     field.isSelectable = false
+    if let lineHeight {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        paragraph.lineSpacing = 0
+        field.attributedStringValue = NSAttributedString(
+            string: glyph,
+            attributes: [
+                .font: field.font!,
+                .foregroundColor: field.textColor!,
+                .paragraphStyle: paragraph,
+            ]
+        )
+    }
     return field
 }
 

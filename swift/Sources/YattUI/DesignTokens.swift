@@ -210,9 +210,11 @@ public enum Typography {
     /// Point size в Sketch не читается (наследуется); принят 14 — при 14 pt
     /// чернила глифа ≈ 14.5×14.3. Рамка — только для позиционирования.
     public static let checkmarkSize: CGFloat = 14
-    /// Глифы иконок шапки: 5E3A2AAF 20×20, 7DD3DFDB 22×22, 6E28BB56 21×22
-    /// в box 16×16, по центру. Point size не читается; принят 21 (среднее).
-    public static let columnIconSize: CGFloat = 21
+    /// Глифы иконок шапки (Title, 5E3A2AAF / 7DD3DFDB / 6E28BB56):
+    /// fontSize 15, lineHeight 22 — как в Sketch (значения владельца от
+    /// 2026-12-11; fontSize через API не читается — наследуется).
+    public static let columnIconSize: CGFloat = 15
+    public static let columnIconLineHeight: CGFloat = 22
     public static let buttonIconSize: CGFloat = 13
     public static let chevronSize: CGFloat = 8
     public static let pomodoroSize: CGFloat = 15
