@@ -197,7 +197,7 @@ final class MainWindowFactory {
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: Layout.windowMinWidth, height: Layout.windowMinHeight)
         window.isOpaque = true
-        window.backgroundColor = Palette.windowBG.nsColor
+        window.backgroundColor = Palette.windowBG
 
         let split = NSSplitViewController()
         split.splitView.isVertical = true

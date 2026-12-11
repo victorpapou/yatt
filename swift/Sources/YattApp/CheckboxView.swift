@@ -23,18 +23,20 @@ final class CheckboxView: NSView {
         layer?.cornerRadius = Layout.checkboxRadius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        switch state {
-        case .unchecked:
-            layer?.backgroundColor = Palette.checkboxOffBG.nsColor.cgColor
-        case .checked:
-            layer?.backgroundColor = Palette.checkboxOn.nsColor.cgColor
-        case .placeholder:
-            layer?.backgroundColor = nil
-        }
+        applyTheme()
+        // The fill lives on a CALayer (static cgColor): re-resolve it when
+        // the theme or the system colors (e.g. accent) change.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(systemColorsChanged),
+            name: NSColor.systemColorsDidChangeNotification,
+            object: nil
+        )
 
         if state == .checked {
-            // Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F).
-            let glyph = glyphLabel(Glyph.checkmark, size: Typography.checkmarkSize, color: Palette.textPrimary)
+            // Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F). Цвет — как в
+            // системном чекбоксе (белый в обеих темах).
+            let glyph = glyphLabel(Glyph.checkmark, size: Typography.checkmarkSize, color: Palette.checkmark)
             let fit = glyph.fittingSize
             let field = CGRect(
                 x: 1,
@@ -55,6 +57,28 @@ final class CheckboxView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The layer fill is a static cgColor; re-resolve it per appearance.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTheme()
+    }
+
+    @objc private func systemColorsChanged() {
+        applyTheme()
+        needsDisplay = true
+    }
+
+    private func applyTheme() {
+        switch state {
+        case .unchecked:
+            layer?.backgroundColor = Palette.checkboxOffBG.cgColor
+        case .checked:
+            layer?.backgroundColor = Palette.checkboxOn.cgColor
+        case .placeholder:
+            layer?.backgroundColor = nil
+        }
+    }
+
     // CUSTOM-VIEW: existing Phase-1 checkbox. AGENTS §6.1 schedules the
     // rewrite on a native `NSButton` as a separate task.
     override func draw(_ dirtyRect: NSRect) {
@@ -71,19 +95,19 @@ final class CheckboxView: NSView {
 
         switch state {
         case .placeholder:
-            Palette.checkboxInactiveBorder.nsColor.setStroke()
+            Palette.checkboxInactiveBorder.setStroke()
             path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         case .unchecked:
-            Palette.checkboxOffBorder.nsColor.setStroke()
+            Palette.checkboxOffBorder.setStroke()
             path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         case .checked:
             // Fill lives on the layer (continuous corners); draw the 5 %
             // white highlight and the border on top.
-            Palette.checkboxOnHighlight.nsColor.setFill()
+            Palette.checkboxOnHighlight.setFill()
             path.fill()
-            Palette.checkboxOn.nsColor.setStroke()
+            Palette.checkboxOn.setStroke()
             path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         }

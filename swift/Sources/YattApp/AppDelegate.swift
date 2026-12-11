@@ -14,9 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var flushTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // The mock is a dark window; the board paints its own colors, but the
-        // native inspector glass, glass buttons and menus must be dark too.
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        // Light and dark themes follow the system (owner decision 2026-12-11,
+        // part 3); every color is a semantic system color, no forced look.
         installMainMenu()
 
         let support = FileManager.default.urls(

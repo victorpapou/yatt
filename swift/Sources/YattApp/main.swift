@@ -26,8 +26,17 @@ if CommandLine.arguments.contains("--snapshot") {
 
     let application = NSApplication.shared
     application.setActivationPolicy(.prohibited)
-    // Match the dark mock for native materials (inspector glass, buttons).
-    application.appearance = NSAppearance(named: .darkAqua)
+    // Snapshot theme: `--appearance light|dark` (default dark — the mock
+    // baseline). Light colors come from the system, part 3.
+    let appearanceName: NSAppearance.Name
+    if let index = CommandLine.arguments.firstIndex(of: "--appearance"),
+       CommandLine.arguments.indices.contains(index + 1),
+       CommandLine.arguments[index + 1] == "light" {
+        appearanceName = .aqua
+    } else {
+        appearanceName = .darkAqua
+    }
+    application.appearance = NSAppearance(named: appearanceName)
 
     // A throwaway core seeded through the real commands, so the snapshot
     // exercises the same snapshot -> text path as the app.

@@ -1,83 +1,39 @@
 import AppKit
-import SwiftUI
 
-/// One design colour. Components are sRGB, exactly as in `design/tokens.md`.
-public struct RGBA: Sendable {
-    public let red: Double
-    public let green: Double
-    public let blue: Double
-    public let alpha: Double
-
-    public init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
-        self.red = red
-        self.green = green
-        self.blue = blue
-        self.alpha = alpha
-    }
-
-    /// `RRGGBB` or `RRGGBBAA`, with an optional extra alpha multiplier.
-    public init(hex: UInt32, alpha: Double = 1) {
-        if hex > 0xFFFFFF {
-            self.red = Double((hex >> 24) & 0xFF) / 255
-            self.green = Double((hex >> 16) & 0xFF) / 255
-            self.blue = Double((hex >> 8) & 0xFF) / 255
-            self.alpha = Double(hex & 0xFF) / 255 * alpha
-        } else {
-            self.red = Double((hex >> 16) & 0xFF) / 255
-            self.green = Double((hex >> 8) & 0xFF) / 255
-            self.blue = Double(hex & 0xFF) / 255
-            self.alpha = alpha
-        }
-    }
-
-    public var color: Color {
-        Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
-    }
-
-    public var nsColor: NSColor {
-        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
-    }
-
-    /// The same colour at another opacity.
-    public func opacity(_ value: Double) -> RGBA {
-        RGBA(red: red, green: green, blue: blue, alpha: alpha * value)
-    }
-}
-
-/// Palette from `design/tokens.md` §1.
+/// Palette — semantic system colors of macOS (decision of the owner from
+/// 2026-12-11, AGENTS.md §6 p.10): light and dark themes are taken from the
+/// system, there are no own hex values. Correspondence "token → system color"
+/// and difference from Sketch — docs/DESIGN-SYNC.md (part 3).
 public enum Palette {
-    public static let windowBG = RGBA(hex: 0x121212)
-    public static let contentBG = RGBA(hex: 0x1E1E1E)
-    public static let windowBorder = RGBA(hex: 0xFFFFFF, alpha: 0.20)
-    public static let paneBorder = RGBA(hex: 0xFFFFFF, alpha: 0.10)
-    public static let divider = RGBA(hex: 0xFFFFFF, alpha: 0.05)
-    public static let dividerStrong = RGBA(hex: 0xFFFFFF, alpha: 0.10)
-    public static let textPrimary = RGBA(hex: 0xFFFFFF, alpha: 0.96)
-    public static let textTitle = RGBA(hex: 0xFFFFFF)
-    public static let textSecondary = RGBA(hex: 0xFFFFFF, alpha: 0.25)
-    /// Sketch: плейсхолдер «Type new task» (7C85A125-183E-4843-A3AC-F6C68C4737CD,
-    /// Stack 4 «Бэклог»), `#8a8a8aff`.
-    public static let textPlaceholder = RGBA(hex: 0x8A8A8A)
-    public static let handle = RGBA(hex: 0x4D4D4D)
-    public static let treeLine = RGBA(hex: 0x262626)
-    public static let checkboxOn = RGBA(hex: 0x0091FF)
-    public static let checkboxOnHighlight = RGBA(hex: 0xFFFFFF, alpha: 0.05)
-    public static let checkboxOffBG = RGBA(hex: 0x121212)
-    public static let checkboxOffBorder = RGBA(hex: 0x4D4D4D)
-    /// Sketch: рамка Inactive/False (DC7F33F1, группа Checkbox 59B7EB84) —
-    /// та же `#4d4d4d`, что у Active/False (BB52AB61-6D1E-4D70-B24B-C72F15ADDABB).
-    public static let checkboxInactiveBorder = RGBA(hex: 0x4D4D4D)
-    public static let dragCardBG = RGBA(hex: 0x1E1E1E)
-    public static let dragCardBorder = RGBA(hex: 0xFFFFFF, alpha: 0.10)
-    public static let dropPreviewBG = RGBA(hex: 0xFFFFFF, alpha: 0.02)
-    /// Measured fill of the round header buttons in `board@2x.png` (§1 note:
-    /// «#333333 over #1e1e1e»). Flat fill — user decision: no glass here.
-    public static let capsuleFill = RGBA(hex: 0x333333)
-
-    /// `text_primary` at 60 %: the glyphs inside the glass capsules.
-    public static let glyphPrimary60 = RGBA(hex: 0xFFFFFF, alpha: 0.96 * 0.60)
-    /// `text_primary` at 30 %: the pomodoro chevron.
-    public static let glyphPrimary30 = RGBA(hex: 0xFFFFFF, alpha: 0.96 * 0.30)
+    public static let windowBG = NSColor.windowBackgroundColor
+    public static let contentBG = NSColor.controlBackgroundColor
+    public static let paneBorder = NSColor.separatorColor
+    public static let divider = NSColor.separatorColor
+    public static let dividerStrong = NSColor.separatorColor
+    public static let textPrimary = NSColor.labelColor
+    public static let textTitle = NSColor.labelColor
+    public static let textSecondary = NSColor.tertiaryLabelColor
+    /// Sketch: placeholder "Type new task" (7C85A125, `#8a8a8a`).
+    public static let textPlaceholder = NSColor.placeholderTextColor
+    public static let handle = NSColor.tertiaryLabelColor
+    public static let treeLine = NSColor.separatorColor
+    public static let checkboxOn = NSColor.controlAccentColor
+    /// Checkmark on a filled checkbox — as in the system checkbox (white).
+    public static let checkmark = NSColor.alternateSelectedControlTextColor
+    public static let checkboxOnHighlight = NSColor.quaternarySystemFill
+    public static let checkboxOffBG = NSColor.controlBackgroundColor
+    public static let checkboxOffBorder = NSColor.tertiaryLabelColor
+    /// Sketch: Inactive/False checkbox (DC7F33F1) — owner decision.
+    public static let checkboxInactiveBorder = NSColor.tertiaryLabelColor
+    public static let dragCardBG = NSColor.controlBackgroundColor
+    public static let dragCardBorder = NSColor.separatorColor
+    public static let dropPreviewBG = NSColor.quaternarySystemFill
+    /// Flat fill of round header buttons (Sketch `#333333` ≈ systemFill in dark).
+    public static let capsuleFill = NSColor.systemFill
+    /// Glyphs inside the glass capsules (Sketch: text_primary @ 60 %).
+    public static let glyphPrimary60 = NSColor.secondaryLabelColor
+    /// The pomodoro chevron (Sketch: text_primary @ 30 %).
+    public static let glyphPrimary30 = NSColor.tertiaryLabelColor
 }
 
 /// Geometry from `design/tokens.md` §3–§6.

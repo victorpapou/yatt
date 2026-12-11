@@ -47,7 +47,7 @@ final class ColumnView: NSView {
                 string: glyph,
                 attributes: [
                     .font: NSFont.systemFont(ofSize: Typography.columnIconSize),
-                    .foregroundColor: Palette.textSecondary.nsColor,
+                    .foregroundColor: Palette.textSecondary,
                     .paragraphStyle: {
                         let p = NSMutableParagraphStyle()
                         p.minimumLineHeight = Typography.columnIconLineHeight
@@ -66,7 +66,7 @@ final class ColumnView: NSView {
             string: column.title,
             attributes: [
                 .font: NSFont.systemFont(ofSize: Typography.columnTitleSize),
-                .foregroundColor: Palette.textSecondary.nsColor,
+                .foregroundColor: Palette.textSecondary,
                 .paragraphStyle: {
                     let p = NSMutableParagraphStyle()
                     p.minimumLineHeight = Typography.columnTitleLineHeight
@@ -226,9 +226,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         isAutomaticLinkDetectionEnabled = false
         isAutomaticDataDetectionEnabled = false
         drawsBackground = false
-        insertionPointColor = Palette.textPrimary.nsColor
+        insertionPointColor = Palette.textPrimary
         font = .systemFont(ofSize: Typography.taskSize)
-        textColor = Palette.textPrimary.nsColor
+        textColor = Palette.textPrimary
         // listPadY 8 + rowPadY 8 (Sketch: Scroll View 0,52 → Stack 2 12,0 →
         // Basic 6C325A2F y=8 → Stack 3 y=8 → текст): первая строка на 16 pt
         // ниже шапки. По горизонтали listPadX 12 + listInnerPadX 4.
@@ -417,7 +417,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         return [
             .font: NSFont.systemFont(ofSize: Typography.taskSize),
-            .foregroundColor: Palette.textPrimary.nsColor,
+            .foregroundColor: Palette.textPrimary,
             .paragraphStyle: paragraph,
         ]
     }
@@ -868,7 +868,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         guard centerY - startY > radius else { return }
 
         context.saveGState()
-        context.setStrokeColor(Palette.treeLine.nsColor.cgColor)
+        context.setStrokeColor(Palette.treeLine.cgColor)
         context.setLineWidth(Layout.treeLineWidth)
         context.setLineCap(.round)
         context.move(to: CGPoint(x: parentX, y: startY))
@@ -931,20 +931,20 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         context.saveGState()
         switch state {
         case .unchecked:
-            context.setFillColor(Palette.checkboxOffBG.nsColor.cgColor)
+            context.setFillColor(Palette.checkboxOffBG.cgColor)
             context.addPath(path)
             context.fillPath()
-            context.setStrokeColor(Palette.checkboxOffBorder.nsColor.cgColor)
+            context.setStrokeColor(Palette.checkboxOffBorder.cgColor)
         case .checked:
-            context.setFillColor(Palette.checkboxOn.nsColor.cgColor)
+            context.setFillColor(Palette.checkboxOn.cgColor)
             context.addPath(path)
             context.fillPath()
-            context.setFillColor(Palette.checkboxOnHighlight.nsColor.cgColor)
+            context.setFillColor(Palette.checkboxOnHighlight.cgColor)
             context.addPath(path)
             context.fillPath()
-            context.setStrokeColor(Palette.checkboxOn.nsColor.cgColor)
+            context.setStrokeColor(Palette.checkboxOn.cgColor)
         case .placeholder:
-            context.setStrokeColor(Palette.checkboxInactiveBorder.nsColor.cgColor)
+            context.setStrokeColor(Palette.checkboxInactiveBorder.cgColor)
         }
         context.setLineWidth(Layout.checkboxBorderWidth)
         context.addPath(border)
@@ -957,13 +957,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 
     /// Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F) — рисуем по центру
-    /// этого поля, размер шрифта `Typography.checkmarkSize`.
+    /// этого поля, размер шрифта `Typography.checkmarkSize`. Цвет — как в
+    /// системном чекбоксе (белый в обеих темах).
     private func drawCheckmark(in rect: CGRect, context: CGContext) {
         let glyph = NSAttributedString(
             string: Glyph.checkmark,
             attributes: [
                 .font: NSFont.systemFont(ofSize: Typography.checkmarkSize),
-                .foregroundColor: Palette.textPrimary.nsColor,
+                .foregroundColor: Palette.checkmark,
             ]
         )
         let size = glyph.size()
@@ -1042,7 +1043,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             string: Strings.placeholder,
             attributes: [
                 .font: font,
-                .foregroundColor: Palette.textPlaceholder.nsColor,
+                .foregroundColor: Palette.textPlaceholder,
             ]
         )
         label.draw(at: CGPoint(x: origin.x + textLead, y: baseline - font.ascender))

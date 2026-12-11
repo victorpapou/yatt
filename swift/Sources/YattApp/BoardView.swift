@@ -86,12 +86,49 @@ final class BoardView: NSView {
         fatalError("use init(store:)")
     }
 
+    /// Layer fills and cgColor snapshots do not follow appearance changes.
+    /// Also re-resolves the window background (NSWindow keeps a resolved one).
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTheme()
+        window?.backgroundColor = Palette.windowBG
+    }
+
+    /// Accent and other system color changes do not invalidate views: the
+    /// board redraws its whole subtree, decorations re-resolve at draw time.
+    @objc private func systemColorsChanged() {
+        applyTheme()
+        invalidateDisplayRecursively()
+    }
+
+    private func invalidateDisplayRecursively() {
+        for view in subviews { invalidateTree(view) }
+        needsDisplay = true
+    }
+
+    private func invalidateTree(_ view: NSView) {
+        view.needsDisplay = true
+        for sub in view.subviews { invalidateTree(sub) }
+    }
+
+    private func applyTheme() {
+        layer?.backgroundColor = Palette.contentBG.cgColor
+    }
+
     init(store: BoardStore) {
         self.store = store
         self.columnsContainer = ColumnsContainerView(store: store)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Palette.contentBG.nsColor.cgColor
+        applyTheme()
+        // Layer fills and cgColor-based decorations do not re-resolve dynamic
+        // colors on their own: re-apply on theme and system color changes.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(systemColorsChanged),
+            name: NSColor.systemColorsDidChangeNotification,
+            object: nil
+        )
 
         configureTitlebarRow()
         configureHeaderRow()
@@ -304,7 +341,7 @@ private final class ColumnsContainerView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         // Header divider: 1 px `divider` under the 52 pt column headers.
-        Palette.divider.nsColor.setFill()
+        Palette.divider.setFill()
         NSRect(
             x: 0,
             y: Layout.columnHeaderHeight - Layout.divider / 2,

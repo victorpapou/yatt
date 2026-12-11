@@ -8,12 +8,12 @@ func designLabel(
     size: CGFloat,
     lineHeight: CGFloat,
     weight: NSFont.Weight = .regular,
-    color: RGBA,
+    color: NSColor,
     alignment: NSTextAlignment = .left
 ) -> NSTextField {
     let field = NSTextField(labelWithString: text)
     field.font = .systemFont(ofSize: size, weight: weight)
-    field.textColor = color.nsColor
+    field.textColor = color
     field.alignment = alignment
     field.lineBreakMode = .byWordWrapping
     field.isBezeled = false
@@ -30,7 +30,7 @@ func designLabel(
         string: text,
         attributes: [
             .font: NSFont.systemFont(ofSize: size, weight: weight),
-            .foregroundColor: color.nsColor,
+            .foregroundColor: color,
             .paragraphStyle: paragraph,
         ]
     )
@@ -60,11 +60,11 @@ func glyphLabel(
     _ glyph: String,
     size: CGFloat,
     lineHeight: CGFloat? = nil,
-    color: RGBA
+    color: NSColor
 ) -> NSTextField {
     let field = NSTextField(labelWithString: glyph)
     field.font = .systemFont(ofSize: size)
-    field.textColor = color.nsColor
+    field.textColor = color
     field.alignment = .center
     field.lineBreakMode = .byClipping
     field.isBezeled = false

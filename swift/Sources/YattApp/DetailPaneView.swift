@@ -79,9 +79,9 @@ private final class PaneSubtaskRow: NSView {
 
 /// 1 px horizontal dashed divider for the detail pane «Подзадачи» header.
 private final class DashedDividerView: NSView {
-    private let color: RGBA
+    private let color: NSColor
 
-    init(color: RGBA) {
+    init(color: NSColor) {
         self.color = color
         super.init(frame: .zero)
         wantsLayer = true
@@ -99,7 +99,7 @@ private final class DashedDividerView: NSView {
         path.line(to: NSPoint(x: bounds.width, y: y))
         path.lineWidth = bounds.height
         path.setLineDash([4, 4], count: 2, phase: 0)
-        color.nsColor.setStroke()
+        color.setStroke()
         path.stroke()
     }
 }

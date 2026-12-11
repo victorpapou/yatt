@@ -9,7 +9,7 @@ public struct DesignText: NSViewRepresentable {
     public var size: CGFloat
     public var lineHeight: CGFloat
     public var weight: NSFont.Weight
-    public var color: RGBA
+    public var color: NSColor
     /// 0 means unlimited.
     public var maximumLines: Int
     public var wraps: Bool
@@ -20,7 +20,7 @@ public struct DesignText: NSViewRepresentable {
         size: CGFloat,
         lineHeight: CGFloat,
         weight: NSFont.Weight = .regular,
-        color: RGBA,
+        color: NSColor,
         maximumLines: Int = 0,
         wraps: Bool = true,
         alignment: NSTextAlignment = .left
@@ -64,7 +64,7 @@ public struct DesignText: NSViewRepresentable {
             string: text,
             attributes: [
                 .font: NSFont.systemFont(ofSize: size, weight: weight),
-                .foregroundColor: color.nsColor,
+                .foregroundColor: color,
                 .paragraphStyle: paragraph,
                 .kern: 0,
             ]

@@ -194,62 +194,84 @@ shared text style библиотеки «Apple iOS 27 UI Kit»). Определ�
   используется. Своих цветов (`NSColor(name:dynamicProvider:)`, hex) нет,
   пока владелец явно не разрешит их для конкретного токена.
 
-## Часть 3: подбор системных цветов (проект, НЕ применён — ждёт владельца)
+## Часть 3: системные цвета — ПРИМЕНЕНО (решения владельца от 2026-12-11)
 
 Системные цвета измерены в `darkAqua` (SDK macOS, resolved в sRGB);
 полупрозрачные скомпозированы поверх реального фона токена. «Δavg» —
-средняя разница каналов 0…255: ≤10 — визуально совпадает, 10–15 — порог,
->15 — заметная.
+средняя разница каналов 0…255 к hex из Sketch. В коде hex нет совсем:
+`Palette` — только семантические `NSColor` (AGENTS.md §6 п.10).
 
-| Токен | Sketch (тёмн.) | Системный цвет | Dark | Δavg |
+| Токен | Sketch (тёмн.) | Системный цвет (решение) | Dark | Δavg |
 |---|---|---|---|---|
-| windowBG | `#121212` | `windowBackgroundColor` | `#1E1E1E` | **12** |
+| windowBG | `#121212` | `windowBackgroundColor` | `#1E1E1E` | 12 |
 | contentBG | `#1E1E1E` | `controlBackgroundColor` | `#1E1E1E` | 0 |
-| windowBorder | `#FFFFFF` @ 20 % | `separatorColor` @ 12 % | `#2E2E2E` | **19** |
-| paneBorder | `#FFFFFF` @ 10 % | `separatorColor` @ 12 % | `#2E2E2E` | 4 |
-| divider | `#FFFFFF` @ 5 % | `separatorColor` @ 12 % | `#393939` | **16** |
-| dividerStrong | `#FFFFFF` @ 10 % | `separatorColor` @ 12 % | `#393939` | 5 |
-| textPrimary | `#FFFFFF` @ 96 % | `labelColor` (`#FFFFFF` @ 85 %) | `#DDDDDD` | **25** |
-| textTitle | `#FFFFFF` | `labelColor` (`#FFFFFF` @ 85 %) | `#DBDBDB` | **36** |
-| textSecondary | `#FFFFFF` @ 25 % | `tertiaryLabelColor` @ 25 % | `#565656` | 0 |
-| textPlaceholder | `#8A8A8A` | `placeholderTextColor` | `#949494` | 10 |
-| handle | `#4D4D4D` | `tertiaryLabelColor` @ 25 % | `#565656` | 9 |
-| treeLine | `#262626` | `separatorColor` @ 12 % | `#393939` | **19** |
-| checkboxOn | `#0091FF` | `controlAccentColor` | `#007AFF` | **8, другой оттенок** |
-| checkboxOnHighlight | `#FFFFFF` @ 5 % | `quaternarySystemFill` @ 3 % | — | 2 |
-| checkboxOffBG | `#121212` | `controlBackgroundColor` | `#1E1E1E` | **12** |
-| checkboxOffBorder | `#4D4D4D` | `separatorColor` @ 12 % | `#2E2E2E` | **31** |
-| checkboxInactiveBorder | `#4D4D4D` | `separatorColor` @ 12 % | `#2E2E2E` | **31** |
+| checkboxOffBG | `#121212` | `controlBackgroundColor` | `#1E1E1E` | 12 |
 | dragCardBG | `#1E1E1E` | `controlBackgroundColor` | `#1E1E1E` | 0 |
-| dragCardBorder | `#FFFFFF` @ 10 % | `separatorColor` @ 12 % | `#393939` | 5 |
-| dropPreviewBG | `#FFFFFF` @ 2 % | `quaternarySystemFill` @ 3 % | — | 3 |
-| capsuleFill | `#333333` | `systemFill` @ 10 % | `#343434` | 1 |
-| glyphPrimary60 | `#FFFFFF` @ 57.6 % | `secondaryLabelColor` @ 55 % | `#9A9A9A` | 6 |
-| glyphPrimary30 | `#FFFFFF` @ 28.8 % | `tertiaryLabelColor` @ 25 % | `#565656` | 9 |
+| windowBorder | `#FFFFFF` @ 20 % | **токен удалён** — рамку окна рисует система | — | — |
+| paneBorder | `#FFFFFF` @ 10 % | `separatorColor` | `#2E2E2E` | 4 |
+| divider | `#FFFFFF` @ 5 % | `separatorColor` | `#393939` | 16 |
+| dividerStrong | `#FFFFFF` @ 10 % | `separatorColor` | `#393939` | 5 |
+| dragCardBorder | `#FFFFFF` @ 10 % | `separatorColor` | `#393939` | 5 |
+| treeLine | `#262626` | `separatorColor` | `#393939` | 19 |
+| textPrimary | `#FFFFFF` @ 96 % | `labelColor` | `#DDDDDD` | 25 |
+| textTitle | `#FFFFFF` | `labelColor` | `#DBDBDB` | 36 |
+| textSecondary | `#FFFFFF` @ 25 % | `tertiaryLabelColor` | `#565656` | 0 |
+| textPlaceholder | `#8A8A8A` | `placeholderTextColor` | `#949494` | 10 |
+| handle | `#4D4D4D` | `tertiaryLabelColor` | `#565656` | 9 |
+| checkboxOn | `#0091FF` | `controlAccentColor` | `#007AFF` | 8 |
+| галочка чекбокса | `#FFFFFF` @ 96 % | `alternateSelectedControlTextColor` | `#FFFFFF` | 4 |
+| checkboxOnHighlight | `#FFFFFF` @ 5 % | `quaternarySystemFill` | — | 2 |
+| checkboxOffBorder | `#4D4D4D` | `tertiaryLabelColor` | `#565656` | 9 |
+| checkboxInactiveBorder | `#4D4D4D` | `tertiaryLabelColor` | `#565656` | 9 |
+| dropPreviewBG | `#FFFFFF` @ 2 % | `quaternarySystemFill` | — | 3 |
+| capsuleFill | `#333333` | `systemFill` | `#343434` | 1 |
+| glyphPrimary60 | `#FFFFFF` @ 57.6 % | `secondaryLabelColor` | `#9A9A9A` | 6 |
+| glyphPrimary30 | `#FFFFFF` @ 28.8 % | `tertiaryLabelColor` | `#565656` | 9 |
 
-Примечания:
+Решения владельца по спорным токенам (2026-12-11): «используем системные
+везде» — textTitle/textPrimary → `labelColor`; рамки чекбокса →
+`tertiaryLabelColor`; фоны → `windowBackgroundColor`/`controlBackgroundColor`;
+чекбокс → `controlAccentColor`, галочка → `alternateSelectedControlTextColor`
+(в системном чекбоксе она белая); линии/рамки → `separatorColor`;
+`windowBorder` удалён.
 
-- `controlAccentColor` зависит от выбранного пользователем акцента
-  (измерено на дефолтном синем `#007AFF`); Sketch фиксирует `#0091FF`.
-- `labelColor` в тёмной теме — белый @ 85 % (не 100 %) — системный
-  стандарт macOS.
-- Кандидат для windowBG-альтернативы: `underPageBackgroundColor`
-  `#282828` — светлее Sketch, тоже с заметной разницей.
+### Реактивность темы
 
-### Заметная разница — решение владельца (поправить Sketch или оставить своим)
+- Слой-фоны (`CALayer.cgColor`) переразрешаются в
+  `viewDidChangeEffectiveAppearance` (`BoardView`, `CheckboxView`; фон окна —
+  через `BoardView`, т.к. `NSWindow` не обновляет динамический
+  `backgroundColor` сам) и по `NSColor.systemColorsDidChangeNotification`
+  (смена акцента) с каскадом `needsDisplay` по поддереву доски.
+- Цвета в `draw(_:)` и атрибутах текста — динамические `NSColor`,
+  резолвятся на момент отрисовки.
 
-1. **textTitle** (Δ36) и **textPrimary** (Δ25): в Sketch текст ярче
-   системного `labelColor` (85 % vs 96–100 %).
-2. **checkboxOffBorder / checkboxInactiveBorder** (Δ31): рамка чекбокса
-   в Sketch `#4D4D4D` заметно ярче `separatorColor` (композит `#2E2E2E`);
-   системного цвета на ~30 % белого нет.
-3. **windowBG / checkboxOffBG** (Δ12): фон окна в Sketch темнее
-   системного (`#121212` vs `#1E1E1E`); системного аналога темнее нет.
-4. **checkboxOn** (Δ8, оттенок): системный акцент `#007AFF` vs
-   `#0091FF`; акцент ещё и меняется с настройкой пользователя.
-5. **windowBorder** (Δ19), **treeLine** (Δ19), **divider** (Δ16): в Sketch
-   линии/рамки ярче или тусклее, чем `separatorColor` @ 12 % (Sketch:
-   20 % / `#262626` / 5 %).
+### Наблюдение (артефакт снапшота, не бага UI)
+
+Оффскрин-рендер `cacheDisplay` (`--snapshot`) композитит полупрозрачные
+текстовые цвета `NSTextFieldCell` **дважды** (α²: `tertiaryLabelColor`
+выглядит как 43.75 % вместо 25 %, `secondaryLabelColor` как 79.75 % вместо
+55 %). Проверено скриншотом живого окна (`screencapture -l`): на экране
+рендер одиночный, как у системных приложений. Артефакт только в снапшотах
+и был раньше (старые RGBA-альфы шли тем же путём). Цвета, рисуемые через
+CoreText (текст задач в `NSTextView`), не затронуты.
+
+### Sketch: Color Variables
+
+Созданы 11 свотчей `macOS/<имя>` с тёмными значениями из таблицы
+(`labelColor`, `secondaryLabelColor`, `tertiaryLabelColor`,
+`placeholderTextColor`, `separatorColor`, `systemFill`,
+`quaternarySystemFill`, `windowBackgroundColor`, `controlBackgroundColor`,
+`controlAccentColor`, `alternateSelectedControlTextColor`). Слои не
+привязаны, документ не сохранён — перепривязку делает владелец.
+
+### Что не проверено снапшотом
+
+Другой акцент (графит/розовый) и Increase Contrast программно не
+включаются — код покрывает их через `systemColorsDidChangeNotification`
+(акцент) и семантические цвета (контраст). Проверить вручную: смена
+акцента в Системных настройках перекрашивает чекбоксы без перезапуска;
+в light режиме нет белого текста на белом (снапшот `snapshots/board-light.png`
+проверен: заголовки, глифы, рамки — контрастные).
 
 - **Колонки:** по ТЗ — тянутся с минимумом 300 (фикс. 300 в Sketch — не брать).
 - **Окно:** по ТЗ — 1280 × 800, минимум 800 × 600 («пох, не критично»).

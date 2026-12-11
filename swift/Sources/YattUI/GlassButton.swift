@@ -17,10 +17,10 @@ public final class GlassButton: NSView {
     public struct Glyph {
         public var content: GlyphContent
         public var size: CGFloat
-        public var color: RGBA
+        public var color: NSColor
         public var frame: CGRect
 
-        public init(content: GlyphContent, size: CGFloat, color: RGBA, frame: CGRect) {
+        public init(content: GlyphContent, size: CGFloat, color: NSColor, frame: CGRect) {
             self.content = content
             self.size = size
             self.color = color
@@ -32,7 +32,7 @@ public final class GlassButton: NSView {
     /// capsules (user decision — the mock's `#333` look, no glass).
     public enum Style {
         case glass
-        case flat(RGBA)
+        case flat(NSColor)
     }
 
     private var glyphs: [Glyph] = []
@@ -143,7 +143,7 @@ public final class GlassButton: NSView {
         switch glyph.content {
         case .symbol(let name):
             let imageView = NSImageView(frame: .zero)
-            let configuration = NSImage.SymbolConfiguration(paletteColors: [glyph.color.nsColor])
+            let configuration = NSImage.SymbolConfiguration(paletteColors: [glyph.color])
             imageView.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(configuration)
             imageView.imageScaling = .scaleProportionallyUpOrDown
@@ -152,7 +152,7 @@ public final class GlassButton: NSView {
         case .text(let text):
             let field = NSTextField(labelWithString: text)
             field.font = .systemFont(ofSize: glyph.size)
-            field.textColor = glyph.color.nsColor
+            field.textColor = glyph.color
             field.alignment = .center
             field.lineBreakMode = .byClipping
             return field
@@ -165,14 +165,14 @@ public final class GlassButton: NSView {
         case .symbol(let name): content = "s:\(name)"
         case .text(let text): content = "t:\(text)"
         }
-        return "\(content)|\(glyph.size)|\(glyph.color.red),\(glyph.color.green),\(glyph.color.blue),\(glyph.color.alpha)|\(glyph.frame)"
+        return "\(content)|\(glyph.size)|\(glyph.color.description)|\(glyph.frame)"
     }
 
     private static func makeSurface(radius: CGFloat, style: Style) -> NSView {
         if case .flat(let fill) = style {
             let view = NSView(frame: .zero)
             view.wantsLayer = true
-            view.layer?.backgroundColor = fill.nsColor.cgColor
+            view.layer?.backgroundColor = fill.cgColor
             view.layer?.cornerRadius = radius
             view.layer?.masksToBounds = true
             return view

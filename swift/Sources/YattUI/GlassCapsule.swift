@@ -18,13 +18,13 @@ public struct GlassCapsule: NSViewRepresentable {
     public struct Glyph {
         public var content: GlyphContent
         public var size: CGFloat
-        public var color: RGBA
+        public var color: NSColor
         public var frame: CGRect
 
         public init(
             content: GlyphContent,
             size: CGFloat,
-            color: RGBA,
+            color: NSColor,
             frame: CGRect
         ) {
             self.content = content
@@ -169,7 +169,7 @@ private final class GlassHostView: NSView {
         case .symbol(let name):
             let imageView = NSImageView(frame: .zero)
             let configuration = NSImage.SymbolConfiguration(
-                paletteColors: [glyph.color.nsColor]
+                paletteColors: [glyph.color]
             )
             let image = NSImage(
                 systemSymbolName: name,
@@ -182,7 +182,7 @@ private final class GlassHostView: NSView {
         case .text(let text):
             let field = NSTextField(labelWithString: text)
             field.font = .systemFont(ofSize: glyph.size)
-            field.textColor = glyph.color.nsColor
+            field.textColor = glyph.color
             field.alignment = .center
             field.lineBreakMode = .byClipping
             field.isEditable = false
@@ -199,7 +199,7 @@ private final class GlassHostView: NSView {
         case .symbol(let name): content = "s:\(name)"
         case .text(let text): content = "t:\(text)"
         }
-        return "\(content)|\(glyph.size)|\(glyph.color.red),\(glyph.color.green),\(glyph.color.blue),\(glyph.color.alpha)|\(glyph.frame)"
+        return "\(content)|\(glyph.size)|\(glyph.color.description)|\(glyph.frame)"
     }
 
     private func matches(_ lhs: GlassCapsule.Glyph, _ rhs: GlassCapsule.Glyph) -> Bool {
