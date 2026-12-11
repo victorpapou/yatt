@@ -38,9 +38,12 @@ public enum Decision: Equatable, Sendable {
 public struct EditTranslator: Sendable {
     /// Column these edits belong to; needed for `Create`.
     public let column: ColumnId
+    /// The column's one UI rule besides title and icon.
+    private let showsPlaceholder: Bool
 
     public init(column: ColumnId) {
         self.column = column
+        self.showsPlaceholder = column.presentation.showsPlaceholder
     }
 
     /// The one entry point for text edits: typing, pasting, Enter (a `"\n"`),
@@ -51,7 +54,7 @@ public struct EditTranslator: Sendable {
         let lines = makeLines(rows)
 
         if rows.isEmpty {
-            if column == .backlog {
+            if showsPlaceholder {
                 return placeholderDecision(
                     rows: rows,
                     placeholder: lines[0],
@@ -397,7 +400,7 @@ public struct EditTranslator: Sendable {
     private func render(titles: [String]) -> String {
         guard !titles.isEmpty else { return "" }
         let base = titles.joined(separator: "\n")
-        return column == .backlog ? base + "\n" : base
+        return showsPlaceholder ? base + "\n" : base
     }
 
     private struct Line {
@@ -411,14 +414,14 @@ public struct EditTranslator: Sendable {
 
     private func makeLines(_ rows: [TaskRow]) -> [Line] {
         var lines: [Line] = []
-        lines.reserveCapacity(rows.count + (column == .backlog ? 1 : 0))
+        lines.reserveCapacity(rows.count + (showsPlaceholder ? 1 : 0))
         var offset = 0
         for row in rows {
             let length = row.title.utf16.count
             lines.append(Line(row: row, start: offset, end: offset + length))
             offset += length + 1
         }
-        if column == .backlog {
+        if showsPlaceholder {
             let start = rows.isEmpty ? 0 : offset
             lines.append(Line(row: nil, start: start, end: start))
         }

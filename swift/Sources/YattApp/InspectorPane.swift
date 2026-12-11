@@ -3,10 +3,13 @@ import YattUI
 
 /// The task pane, hosted in an `NSSplitViewItem(inspectorWithViewController:)`.
 ///
-/// The pane is deliberately thin: AppKit owns the glass, the safe area, the
-/// window-corner clipping and the collapse animation. This controller draws
-/// nothing of its own — it places the pane's titlebar buttons and the detail
-/// content with Auto Layout.
+/// AppKit owns the safe area, the collapse animation, the window-corner
+/// clipping and, importantly, the pane's material: an inspector split item
+/// supplies it itself (verified against a SwiftUI `.inspector` on the same
+/// backdrop — dark `#1C1C1C` over `#1E1E1E`, light `#FBFBFB`). When this
+/// controller filled the pane with an opaque color, the material disappeared;
+/// the root is therefore deliberately transparent. This controller places
+/// the pane's titlebar buttons and the detail content with Auto Layout.
 ///
 /// The titlebar buttons sit in the same 52 pt strip as the board's search and
 /// avatar (mock §3): pane toggle at the leading edge, close at the trailing
@@ -22,8 +25,8 @@ final class InspectorViewController: NSViewController {
         frame: .zero,
         glyphs: [
             .init(
-                content: .text(Glyph.paneToggle),
-                size: Typography.buttonIconSize,
+                content: .symbol(SymbolName.sidebar),
+                size: Typography.toolbarPaneIconSize,
                 color: Palette.glyphPrimary60,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
@@ -34,8 +37,8 @@ final class InspectorViewController: NSViewController {
         frame: .zero,
         glyphs: [
             .init(
-                content: .text(Glyph.xmark),
-                size: Typography.buttonIconSize,
+                content: .symbol(SymbolName.xmark),
+                size: Typography.toolbarCloseIconSize,
                 color: Palette.glyphPrimary60,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
@@ -45,7 +48,11 @@ final class InspectorViewController: NSViewController {
     private let content = DetailPaneView()
 
     override func loadView() {
-        // No background: the system inspector supplies the glass.
+        // The system inspector item paints its own material behind this view;
+        // painting a background here would hide it. The mock's pane is an
+        // opaque `#121212`, the native material is translucent — the owner
+        // chose the native material (2026-12-11: «у сайдбара должен быть
+        // материал .inspector»).
         let root = NSView()
         view = root
 

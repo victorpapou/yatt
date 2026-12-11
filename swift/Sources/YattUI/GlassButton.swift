@@ -10,21 +10,32 @@ public final class GlassButton: NSView {
     public enum GlyphContent {
         case symbol(String)
         case text(String)
+        /// A bitmap (e.g. the account avatar) inside the capsule.
+        case image(NSImage)
     }
 
     /// One glyph inside the capsule. `frame` is top-left based, local to the
-    /// capsule, exactly as the Sketch frames read.
+    /// capsule, exactly as the Sketch frames read. `weight` applies to
+    /// `.symbol` content only (owner 2026-12-12: chevron — semibold).
     public struct Glyph {
         public var content: GlyphContent
         public var size: CGFloat
         public var color: NSColor
         public var frame: CGRect
+        public var weight: NSFont.Weight
 
-        public init(content: GlyphContent, size: CGFloat, color: NSColor, frame: CGRect) {
+        public init(
+            content: GlyphContent,
+            size: CGFloat,
+            color: NSColor,
+            frame: CGRect,
+            weight: NSFont.Weight = .regular
+        ) {
             self.content = content
             self.size = size
             self.color = color
             self.frame = frame
+            self.weight = weight
         }
     }
 
@@ -128,6 +139,17 @@ public final class GlassButton: NSView {
                     width: w,
                     height: h
                 )
+            } else if case .symbol = glyph.content {
+                // A symbol is drawn at its configured point size, never
+                // stretched into the design frame: stretching would thicken
+                // the strokes away from the native toolbar weight.
+                let fit = view.fittingSize
+                view.frame = CGRect(
+                    x: centerX - fit.width / 2,
+                    y: centerY - fit.height / 2,
+                    width: fit.width,
+                    height: fit.height
+                )
             } else {
                 view.frame = CGRect(
                     x: glyph.frame.origin.x,
@@ -143,9 +165,21 @@ public final class GlassButton: NSView {
         switch glyph.content {
         case .symbol(let name):
             let imageView = NSImageView(frame: .zero)
-            let configuration = NSImage.SymbolConfiguration(paletteColors: [glyph.color])
+            // Point size + the glyph's weight = the native toolbar stroke.
+            // The PUA text glyphs draw the same symbols with the text-style
+            // (heavier) design, so native toolbar icons come from here.
+            let configuration = NSImage.SymbolConfiguration(
+                pointSize: glyph.size,
+                weight: glyph.weight
+            ).applying(NSImage.SymbolConfiguration(paletteColors: [glyph.color]))
             imageView.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(configuration)
+            imageView.imageScaling = .scaleProportionallyUpOrDown
+            return imageView
+
+        case .image(let image):
+            let imageView = NSImageView(frame: .zero)
+            imageView.image = image
             imageView.imageScaling = .scaleProportionallyUpOrDown
             return imageView
 
@@ -163,6 +197,7 @@ public final class GlassButton: NSView {
         let content: String
         switch glyph.content {
         case .symbol(let name): content = "s:\(name)"
+        case .image(let image): content = "i:\(image.name() ?? String(describing: image.size))"
         case .text(let text): content = "t:\(text)"
         }
         return "\(content)|\(glyph.size)|\(glyph.color.description)|\(glyph.frame)"

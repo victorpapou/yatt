@@ -18,20 +18,28 @@ final class ColumnView: NSView {
     }
 
     private let store: BoardStore
+    private let presentation: ColumnPresentation
     private let header = NSView()
-    private let scrollView = NSScrollView()
+    private let scrollView = ColumnScrollView()
     let editor: ColumnTextView
-    private let iconField = glyphLabel(
+    /// The icon's 16 × 16 container, the same box as the checkbox. The native
+    /// SF Symbol inside is centred on the container and may overflow it —
+    /// the container is a slot, it does not clip. (Owner 2026-12-12: all
+    /// icons are native SF Symbols, no PUA code points.)
+    private let iconSlot = NSView()
+    private let iconView = NSImageView()
+    private let titleField = designLabel(
         "",
-        size: Typography.columnIconSize,
-        lineHeight: Typography.columnIconLineHeight,
-        color: Palette.textSecondary
+        size: 1,
+        lineHeight: 1,
+        color: Palette.textSecondary,
+        dropsCellPadding: true
     )
-    private let titleField = designLabel("", size: 1, lineHeight: 1, color: Palette.textSecondary)
 
     init(column: ColumnId, store: BoardStore) {
         self.column = column
         self.store = store
+        self.presentation = column.presentation
         self.editor = ColumnTextView(column: column, store: store)
         super.init(frame: .zero)
         wantsLayer = true
@@ -39,31 +47,25 @@ final class ColumnView: NSView {
         header.wantsLayer = true
         addSubview(header)
 
-        // Design glyph (PUA code point, tokens.md §2): fontSize 15, lh 22 —
-        // как в Sketch (Title, 5E3A2AAF и др.). «Готово» keeps an empty
-        // 16 × 16 slot — DESIGN-TODO: иконка «Готово».
-        if let glyph = column.glyph {
-            iconField.attributedStringValue = NSAttributedString(
-                string: glyph,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: Typography.columnIconSize),
-                    .foregroundColor: Palette.textSecondary,
-                    .paragraphStyle: {
-                        let p = NSMutableParagraphStyle()
-                        p.minimumLineHeight = Typography.columnIconLineHeight
-                        p.maximumLineHeight = Typography.columnIconLineHeight
-                        p.lineSpacing = 0
-                        return p
-                    }(),
-                ]
-            )
-        }
-        iconField.alignment = .center
-        iconField.lineBreakMode = .byClipping
-        header.addSubview(iconField)
+        // One template for every column: the header is built from the
+        // presentation only, so icon/title changes never touch layout.
+        // Native SF Symbol (tokens.md §2): point size 15 (tokens.md §2),
+        // weight regular — из имени shared-стиля «08 Subheadline/1 Default».
+        // Цвет — contentTintColor семантическим системным цветом.
+        let iconConfiguration = NSImage.SymbolConfiguration(
+            pointSize: Typography.columnIconSymbolSize,
+            weight: .regular
+        )
+        iconView.image = NSImage(
+            systemSymbolName: presentation.symbol,
+            accessibilityDescription: presentation.title
+        )?.withSymbolConfiguration(iconConfiguration)
+        iconView.contentTintColor = Palette.textSecondary
+        iconSlot.addSubview(iconView)
+        header.addSubview(iconSlot)
 
         titleField.attributedStringValue = NSAttributedString(
-            string: column.title,
+            string: presentation.title,
             attributes: [
                 .font: NSFont.systemFont(ofSize: Typography.columnTitleSize),
                 .foregroundColor: Palette.textSecondary,
@@ -111,19 +113,31 @@ final class ColumnView: NSView {
             height: bounds.height - Layout.columnHeaderHeight
         )
 
+        // The mock's 16 × 16 icon container, for every column — the same box
+        // as the checkbox (owner 2026-12-11). The symbol image is centred on
+        // it and may overflow it: the container is a slot, not a clip
+        // (owner 2026-12-11: «иконка не должна быть обрезана контейнером,
+        // быть центрирована»).
         let iconSize = Layout.columnIconBox
-        let iconFit = iconField.fittingSize
-        let iconW = max(iconSize, iconFit.width)
-        let iconH = max(iconSize, iconFit.height)
-        iconField.frame = CGRect(
-            x: Layout.columnHeaderPadX + (iconSize - iconW) / 2,
-            y: 18 + (iconSize - iconH) / 2,
-            width: iconW,
-            height: iconH
+        iconSlot.frame = CGRect(
+            x: Layout.columnHeaderPadX,
+            y: 18,
+            width: iconSize,
+            height: iconSize
         )
+        let iconImageSize = iconView.image?.size ?? .zero
+        iconView.frame = CGRect(
+            x: (iconSize - iconImageSize.width) / 2,
+            y: (iconSize - iconImageSize.height) / 2,
+            width: iconImageSize.width,
+            height: iconImageSize.height
+        )
+        // The icon's ink centre is the header centre; lift the title by the
+        // one shared token so its ink lands on the same centre line.
         titleField.frame = CGRect(
             x: Layout.columnHeaderPadX + iconSize + Layout.columnIconGap,
-            y: 16,
+            y: (Layout.columnHeaderHeight - Typography.columnTitleLineHeight) / 2
+                + Typography.columnTitleInkLift,
             width: bounds.width - 48,
             height: Typography.columnTitleLineHeight
         )
@@ -159,6 +173,23 @@ private final class CenteredTextLayoutFragment: NSTextLayoutFragment {
 /// The column text editor. A native `NSTextView` backed by TextKit 2; the
 /// only custom drawing is the per-paragraph checkbox and subtask tree line,
 /// which AppKit has no control for (they are part of a text line, not a view).
+/// The column itself never scrolls sideways (the text wraps to its width),
+/// but a plain `NSScrollView` swallows horizontal wheel deltas and they never
+/// reach the board's outer scroll view — so with the inspector open (board
+/// wider than the main area) the columns did not scroll. Forward
+/// horizontal-dominant gestures up the responder chain.
+private final class ColumnScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        let dx = abs(event.scrollingDeltaX)
+        let dy = abs(event.scrollingDeltaY)
+        if event.scrollingDeltaX != 0, dx >= dy {
+            nextResponder?.scrollWheel(with: event)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerDelegate {
     let column: ColumnId
     private let store: BoardStore
@@ -183,6 +214,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // checkbox x = 8 + 24·depth, task text x = 32 + 24·depth.
     private let checkboxLead: CGFloat = 8
     private let textLead: CGFloat = 32
+
+    /// The column's one UI rule besides title and icon (see `ColumnPresentation`).
+    private var showsPlaceholder: Bool {
+        column.presentation.showsPlaceholder
+    }
 
     init(column: ColumnId, store: BoardStore) {
         self.column = column
@@ -358,7 +394,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     private func render(_ rows: [TaskRow]) -> String {
         let joined = rows.map(\.title).joined(separator: "\n")
-        guard column == .backlog else { return joined }
+        guard showsPlaceholder else { return joined }
         // The virtual «Type new task…» line is always the last paragraph.
         return rows.isEmpty ? "" : joined + "\n"
     }
@@ -369,15 +405,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let length = (text as NSString).length
         var start = 0
 
-        for (index, row) in rows.enumerated() {
+        for row in rows {
             let titleLength = (row.title as NSString).length
-            // Sketch: подзадача идёт через 10 pt после текста родителя
-            // (Stack 6 13719F41 на y=82 при тексте 07134F0B h=72), соседние
-            // карточки — через rowSpacing.
-            let spacingAfter: CGFloat =
-                index + 1 < rows.count && rows[index + 1].depth > row.depth
-                    ? Layout.subtaskGap
-                    : Layout.rowSpacing
+            // Один зазор между всеми соседними строками (владелец
+            // 2026-12-12: «между всеми 8»): карточка→карточка,
+            // родитель→первая подзадача и подзадача→подзадача одинаковы.
+            let spacingAfter = Layout.rowSpacing
             var attributes = attributes(forDepth: Int(row.depth), spacingAfter: spacingAfter)
             attributes[.yattSectionId] = row.id
             attributes[.yattDepth] = Int(row.depth)
@@ -520,7 +553,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 return row
             }
         }
-        if column == .backlog, count == rows.count + 1 {
+        if showsPlaceholder, count == rows.count + 1 {
             return rows.enumerated().map { index, row in
                 var row = row
                 row.title = paragraphTitle(at: index) ?? row.title
@@ -788,7 +821,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         let hitTask = paragraphIndex(at: point).map { $0 < rows.count } ?? false
         super.mouseDown(with: event)
-        if hitTask, event.clickCount == 1 {
+        // The inspector opens on double-click or ⌘-click only (owner decision);
+        // a single click places the cursor, a checkbox click toggles (above).
+        if hitTask, (event.clickCount >= 2 || event.modifierFlags.contains(.command)) {
             onTaskTap?()
         }
     }
@@ -821,7 +856,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// `origin` is the paragraph's fragment origin in view coordinates.
     func drawTaskDecoration(paragraph index: Int, origin: CGPoint, in context: CGContext) {
         // A non-Backlog empty column has a single empty paragraph but no row.
-        guard index < rows.count || column == .backlog else { return }
+        guard index < rows.count || showsPlaceholder else { return }
 
         let isPlaceholder = index >= rows.count
         let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[index].depth)
@@ -860,15 +895,22 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // Path AB20B530: y=2.5 в Stack 2 (0,24) — 26.5 от верха текста
         // родителя, т.е. на 2.5 ниже низа первой строки.
         let treeLineTopOffset: CGFloat = 2.5
+        // Same spacing rule as the attributed text: один зазор между всеми
+        // строками (Layout.rowSpacing).
+        let parentSpacing = Layout.rowSpacing
         let startY = parentFirstLineTop(of: index)
             .map { $0 + Typography.taskLineHeight + treeLineTopOffset }
-            ?? (centerY - Layout.subtaskGap - Typography.taskLineHeight / 2
+            ?? (centerY - parentSpacing - Typography.taskLineHeight / 2
                 + treeLineTopOffset)
         let radius: CGFloat = 4
         guard centerY - startY > radius else { return }
 
+        var lineColor = Palette.treeLine
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            lineColor = Palette.opaqueTreeLine()
+        }
         context.saveGState()
-        context.setStrokeColor(Palette.treeLine.cgColor)
+        context.setStrokeColor(lineColor.cgColor)
         context.setLineWidth(Layout.treeLineWidth)
         context.setLineCap(.round)
         context.move(to: CGPoint(x: parentX, y: startY))
@@ -939,9 +981,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             context.setFillColor(Palette.checkboxOn.cgColor)
             context.addPath(path)
             context.fillPath()
-            context.setFillColor(Palette.checkboxOnHighlight.cgColor)
-            context.addPath(path)
-            context.fillPath()
+            // Live Sketch (2026-12-11): one fill, no separate 5 % highlight.
             context.setStrokeColor(Palette.checkboxOn.cgColor)
         case .placeholder:
             context.setStrokeColor(Palette.checkboxInactiveBorder.cgColor)
@@ -956,27 +996,35 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
     }
 
-    /// Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F) — рисуем по центру
-    /// этого поля, размер шрифта `Typography.checkmarkSize`. Цвет — как в
-    /// системном чекбоксе (белый в обеих темах).
+    /// Sketch: глиф в поле 14×14 в (1,1) у 16×16 (7596990F). Теперь нативный
+    /// SF Symbol `checkmark` (owner 2026-12-12: все иконки — SF Symbols),
+    /// point size `Typography.checkmarkSymbolSize` (11 — чернила 9.5×9.4 как
+    /// у прежнего PUA-рендера и в допуске 1 px @2x к Sketch), weight medium
+    /// (решение владельца). Цвет — как в системном чекбоксе (белый в обеих
+    /// темах); template-изображение красится рендер-цветом.
     private func drawCheckmark(in rect: CGRect, context: CGContext) {
-        let glyph = NSAttributedString(
-            string: Glyph.checkmark,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: Typography.checkmarkSize),
-                .foregroundColor: Palette.checkmark,
-            ]
-        )
-        let size = glyph.size()
+        let configuration = NSImage.SymbolConfiguration(
+            pointSize: Typography.checkmarkSymbolSize,
+            weight: .medium
+        ).applying(NSImage.SymbolConfiguration(paletteColors: [Palette.checkmark]))
+        guard
+            let image = NSImage(
+                systemSymbolName: SymbolName.checkmark,
+                accessibilityDescription: nil
+            )?.withSymbolConfiguration(configuration)
+        else { return }
+        let size = image.size
         let field = rect.insetBy(dx: 1, dy: 1)
-        let point = CGPoint(
+        let target = CGRect(
             x: field.midX - size.width / 2,
-            y: field.midY - size.height / 2
+            y: field.midY - size.height / 2,
+            width: size.width,
+            height: size.height
         )
         let graphics = NSGraphicsContext(cgContext: context, flipped: true)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = graphics
-        glyph.draw(at: point)
+        image.draw(in: target)
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -1022,7 +1070,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 
     private func drawPlaceholder(context: CGContext) {
-        guard column == .backlog else { return }
+        guard showsPlaceholder else { return }
 
         let origin = textContainerOrigin
         let viewTop = origin.y + placeholderLineTop()

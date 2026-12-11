@@ -30,8 +30,8 @@ final class BoardView: NSView {
         frame: .zero,
         glyphs: [
             .init(
-                content: .text(Glyph.playFill),
-                size: Typography.buttonIconSize,
+                content: .symbol(SymbolName.playFill),
+                size: Typography.toolbarPlayIconSize,
                 color: Palette.glyphPrimary60,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
@@ -48,10 +48,11 @@ final class BoardView: NSView {
                 frame: CGRect(x: 10, y: 5.5, width: 20, height: 25)
             ),
             .init(
-                content: .text(Glyph.chevronDown),
+                content: .symbol(SymbolName.chevronDown),
                 size: Typography.chevronSize,
                 color: Palette.glyphPrimary30,
-                frame: CGRect(x: 36, y: 13, width: 12, height: 10)
+                frame: CGRect(x: 36, y: 13, width: 12, height: 10),
+                weight: .semibold
             ),
         ],
         style: .flat(Palette.capsuleFill)
@@ -60,15 +61,33 @@ final class BoardView: NSView {
         frame: .zero,
         glyphs: [
             .init(
-                content: .text(Glyph.magnifyingGlass),
-                size: Typography.buttonIconSize,
+                content: .symbol(SymbolName.magnifyingglass),
+                size: Typography.toolbarSearchIconSize,
                 color: Palette.glyphPrimary60,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
         ],
         style: .glass
     )
-    private let avatarView = AvatarDiscView(frame: .zero)
+    private let avatarView = GlassButton(
+        frame: .zero,
+        glyphs: [
+            .init(
+                content: .image(BoardView.loadAvatarImage()),
+                size: Layout.titlebarItemSize,
+                color: Palette.textPrimary,
+                // The mock (§3): the picture fills the 36 × 36 disc edge to
+                // edge, opacity 0.9 (set after init).
+                frame: CGRect(
+                    x: 0,
+                    y: 0,
+                    width: Layout.titlebarItemSize,
+                    height: Layout.titlebarItemSize
+                )
+            ),
+        ],
+        style: .glass
+    )
 
     private let titlebarRow = NSStackView()
     private let headerRow = NSStackView()
@@ -87,11 +106,20 @@ final class BoardView: NSView {
     }
 
     /// Layer fills and cgColor snapshots do not follow appearance changes.
+    /// Re-resolve explicitly against the view's NEW effective appearance: a
+    /// bare `dynamic.cgColor` resolves in the stale `NSAppearance.current`.
     /// Also re-resolves the window background (NSWindow keeps a resolved one).
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyTheme()
-        window?.backgroundColor = Palette.windowBG
+        invalidateDisplayRecursively()
+        // The window keeps a resolved background; re-resolve it in the new
+        // appearance (a dynamic color would draw with a stale context).
+        var bg: NSColor?
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            bg = Palette.windowBG
+        }
+        window?.backgroundColor = bg ?? Palette.windowBG
     }
 
     /// Accent and other system color changes do not invalidate views: the
@@ -112,7 +140,13 @@ final class BoardView: NSView {
     }
 
     private func applyTheme() {
-        layer?.backgroundColor = Palette.contentBG.cgColor
+        // Resolve in the view's effective appearance: inside a bare
+        // `dynamic.cgColor` the current appearance may be stale.
+        var bg: CGColor?
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            bg = Palette.contentBG.cgColor
+        }
+        layer?.backgroundColor = bg ?? Palette.contentBG.cgColor
     }
 
     init(store: BoardStore) {
@@ -140,9 +174,8 @@ final class BoardView: NSView {
         applySnapshots()
 
         searchButton.setAction { [weak self] in self?.onSearch?() }
-        avatarView.addGestureRecognizer(
-            NSClickGestureRecognizer(target: self, action: #selector(handleAvatarClick))
-        )
+        avatarView.setAction { [weak self] in self?.onAvatar?() }
+        avatarView.alphaValue = 0.9
         playButton.setAction { [weak self] in self?.onPlay?() }
         pomodoroButton.setAction { [weak self] in self?.onPomodoro?() }
     }
@@ -238,6 +271,9 @@ final class BoardView: NSView {
         columnsScroll.hasVerticalScroller = false
         columnsScroll.hasHorizontalScroller = true
         columnsScroll.autohidesScrollers = true
+        // The board either fits (nothing to reveal sideways — no bounce) or
+        // overflows under the inspector (rigid edges are fine for columns).
+        columnsScroll.horizontalScrollElasticity = .none
         columnsScroll.drawsBackground = false
         columnsScroll.borderType = .noBorder
         columnsScroll.documentView = columnsContainer
@@ -262,12 +298,12 @@ final class BoardView: NSView {
         guard viewport.width > 0, viewport.height > 0 else { return }
 
         // Equal share of the main area, never below 300 pt. Below that the
-        // document stays 4 × 300 and the scroll view scrolls sideways.
-        let columnWidth = max(
-            viewport.width / CGFloat(Layout.columnCount),
-            Layout.columnMinWidth
-        )
-        let containerWidth = columnWidth * CGFloat(Layout.columnCount)
+        // document keeps every column at 300 and the scroll view scrolls
+        // sideways. The count comes from the column list, not a token, so a
+        // new column joins the loop without layout changes.
+        let columnCount = CGFloat(ColumnId.all.count)
+        let columnWidth = max(viewport.width / columnCount, Layout.columnMinWidth)
+        let containerWidth = columnWidth * columnCount
         let containerFrame = NSRect(
             x: 0,
             y: 0,
@@ -280,8 +316,19 @@ final class BoardView: NSView {
         columnsContainer.layoutColumns(width: columnWidth, height: viewport.height)
     }
 
-    @objc private func handleAvatarClick() {
-        onAvatar?()
+    /// The account avatar picture for the toolbar button (mock §3).
+    private static func loadAvatarImage() -> NSImage {
+        if let url = Bundle.main.url(forResource: "avatar@2x", withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // YattApp
+            .deletingLastPathComponent() // Sources
+            .deletingLastPathComponent() // swift
+            .deletingLastPathComponent() // repo root
+        let url = repoRoot.appendingPathComponent("design/images/avatar@2x.png")
+        return NSImage(contentsOf: url) ?? NSImage()
     }
 }
 
@@ -352,8 +399,9 @@ private final class ColumnsContainerView: NSView {
         // Column dividers: 0.67 px between columns and after the last one,
         // below the header (tokens §4: x = 299, 599, 899, 1199).
         let hairline = Layout.hairline
-        for index in 1...Layout.columnCount {
-            let x = CGFloat(index) * (bounds.width / CGFloat(Layout.columnCount)) - hairline / 2
+        let count = CGFloat(columnViews.count)
+        for index in 1...columnViews.count {
+            let x = CGFloat(index) * (bounds.width / count) - hairline / 2
             NSRect(
                 x: x,
                 y: Layout.columnHeaderHeight,

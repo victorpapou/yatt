@@ -6,7 +6,10 @@
 `HANDOFF.md` — архив, не инструкция (см. «Расхождения» внизу).
 
 Обновлено: 2026-12-11 (часть 2.5 `5fc92bf` + уточнение глифов шапки 15/22
-`72948c4` + часть 3 — системные цвета).
+`72948c4` + часть 3 — системные цвета, часть 3-фикс — правки владельца после
+демо: тема, токены чекбоксов из Sketch, нативные размеры иконок тулбара,
+шаблон колонок и центрирование иконок 16×16, непрозрачная линия дерева,
+материал инспектора).
 
 ## Архитектура
 
@@ -77,8 +80,9 @@ Swift (`swift/`, SwiftPM):
 - `Sources/YattApp/CoreListenerBridge.swift` — мост `CoreListener` → reload.
 - `Sources/YattApp/InspectorPane.swift`, `DetailPaneView.swift` — правая
   панель (системный инспектор): титлбар, заголовок задачи, «Подзадачи».
-- `Sources/YattApp/CheckboxView.swift`, `AvatarDiscView.swift`,
-  `DesignLabel.swift` — чекбокс по токенам §4, стеклянный аватар, лейбл.
+- `Sources/YattApp/CheckboxView.swift`, `DesignLabel.swift` — чекбокс по
+  токенам §4, лейбл. Аватар — `GlassButton` (`BoardView.loadAvatarImage`),
+  отдельного `AvatarDiscView` больше нет.
 
 Прочее: `design/` — только экспорты владельца, **не редактировать**.
 `snapshots/` — git-ignored, снапшоты для сравнения. `docs/sketch/` — дампы
@@ -153,10 +157,11 @@ Swift (`swift/`, SwiftPM):
   на y=8), рамка чекбокса 1.5 Inside, inactive `#4D4D4D`, глиф чекбокса 14
   в поле (1,1,14×14), глифы шапки fontSize 15 / lineHeight 22
   (уточнение владельца; сначала ошибочно взяли 21 по рамкам слоёв),
-  `subtaskGap` 10,
-  `treeLineXFromRow` 20 / `treeLineWidth` 1, интервалы: между карточками 20
-  (`rowSpacing` = padY+gap+padY), родитель→подзадача 10. Вертикаль текста —
-  по формуле Sketch (центр строки) через свой `NSTextLayoutFragment`.
+  `treeLineXFromRow` 20 / `treeLineWidth` 1, интервалы: между всеми
+  строками единый зазор 12 (владелец 2026-12-12, после пробы 8;
+  в Sketch между карточками 20 = padY+gap+padY — отклонение по решению
+  владельца). Вертикаль текста — по формуле Sketch
+  (центр строки) через свой `NSTextLayoutFragment` (см. ниже).
   Инспектор 350…600 (решение владельца; AGENTS.md §1 обновлён). В
   technical-spec удалено устаревшее «14 pt по PNG», правило: источник правды
   — живой Sketch.
@@ -167,9 +172,13 @@ Swift (`swift/`, SwiftPM):
   нативных, иначе кастомный тулбар (отдельная задача). В AGENTS.md §6
   добавлено правило 9: вёрстка по Sketch, расхождение с ТЗ — стоп и спросить;
   подтверждённые исключения — 4 колонки и решения выше.
-- Дизайн: `design/` не редактируется, снапшоты в `snapshots/`, глифы —
-  PUA-кодпоинты из `design/tokens.md` §2 системным шрифтом,🍅 в pomodoro —
-  единственный emoji (`ea94131`, `3fcb8b8`).
+- Дизайн: `design/` не редактируется, снапшоты в `snapshots/`. ВСЕ иконки
+  — нативные SF Symbols через `NSImage(systemSymbolName:)` (владелец
+  2026-12-12, раунд 5: PUA-кодпоинты удалены — «кодпоинты зависят от
+  установленного шрифта»); веса: шапки/search — regular (из shared-стилей
+  Sketch), шеврон помодоро — semibold, галочка чекбокса — medium
+  (задал владелец — слои без shared-стиля); 🍅 в pomodoro — единственный
+  emoji (`ea94131`, `3fcb8b8`).
 - Отклонения от `tokens.md`: `text_title` #ffffff; traffic lights x=18/41/64,
   ⌀14, центр y=26 (technical-spec, «Отклонения от tokens.md»; «14 pt по PNG»
   удалено 2026-12-11 — источник правды живой Sketch).
@@ -200,6 +209,31 @@ Swift (`swift/`, SwiftPM):
   `snapshots/board-light.png`). Наблюдение: оффскрин-снапшот дважды
   композитит полупрозрачные текстовые цвета `NSTextFieldCell` (на экране —
   одиночный, см. DESIGN-SYNC «Часть 3»).
+- **Часть 3, правки после демо (2026-12-11):** смена темы перекрашивает окно
+  и доску (резолв слоёв через `performAsCurrentDrawingAppearance` в новом
+  `effectiveAppearance`); токены чекбоксов сверены с живым Sketch
+  (Active/False `#121212` + рамка `#4D4D4D`; Inactive/False — рамка
+  `#4D4D4D`; Active/True — одна заливка `#0091FF` без highlight-слоя);
+  владелец выбрал системный маппинг «ближе к макету»: заливка unchecked —
+  `windowBackgroundColor`, рамки — `tertiaryLabelColor`, checked —
+  `controlAccentColor`; иконки тулбара — нативные SF Symbols
+  (`NSImage(systemSymbolName:)`, regular weight) с чернилами 16.5×16.5
+  (search), 14.6×16.4 (play), 20×15.5 (sidebar), 13.6×13.6 (close);
+  шапки колонок собраны одним шаблоном (`ColumnPresentation`: id, title,
+  symbol, placeholder), иконки — нативные SF Symbols (`NSImageView`,
+  point 15, regular — вес из имени shared-стиля «08 Subheadline/1
+  Default») в контейнере 16×16, картинка центрируется и слот не клипует;
+  заголовок
+  поднят на ту же центральную линию (`columnTitleInkLift` 2.5; «Готово» —
+  `checkmark.circle` U+100062), ячейка заголовка без внутренней padding,
+  поэтому зазор «иконка→заголовок» визуально равен «чекбокс→текст» (9 pt
+  по чернилам в обоих случаях); число колонок — `ColumnId.all.count`;
+  единый межстрочный зазор 12 между всеми строками (владелец 2026-12-12:
+  сначала 8, после демо «давай 12 везде да» — отклонение от Sketch-20,
+  `rowSpacing` = 12, `subtaskGap` удалён); линия
+  дерева — opaque-композит `separatorColor` поверх `contentBG`; корень панели прозрачный — материал
+  инспектора рисует системный split item. Проверено снапшотами обеих тем,
+  `swift test` 43, `cargo test` 543+25+2+1.
 - Дальше: фаза 3 (операции), 4 (правая панель), 5 (drag&drop).
 
 ## Команды
@@ -226,12 +260,17 @@ uniffi-bindgen generate --library target/aarch64-apple-darwin/release/libyatt_ff
 
 ## Известные проблемы и DESIGN-TODO
 
-- `MainWindowFactory.swift:15` — системное стекло инспектора светлее
-  макетного непрозрачного `#121212` (решение владельца: нативный инспектор).
+- `MainWindowFactory.swift:15` — у системного инспектора нет публичного
+  материала `.inspector`: `NSSplitViewItem(inspectorWithViewController:)`
+  рисует свой материал, если вью-контроллер не заливает фон. Корень панели
+  прозрачный (решение владельца 2026-12-11). Макетный непрозрачный `#121212`
+  не совпадает с материалом — зафиксировано в DESIGN-SYNC. Собственная
+  плашка со скруглениями — отдельная задача (AGENTS §1).
 - `BoardView.swift:188` — fullscreen без титлбара: хедер прижимается к краю
   экрана; состояния fullscreen в макете нет.
-- `ColumnView.swift:38` и `DesignTokens.swift:204` — иконка «Готово» в
-  макете отсутствует: пустой слот 16×16.
+- `ColumnView.swift:38` — иконка «Готово» в макете отсутствует: с 2026-12-11
+  временный глиф `checkmark.circle` U+100062 (15 pt, тот же путь, что у
+  остальных колонок); заменить, когда появится глиф в Sketch.
 - `DesignTokens.swift:84` — минимальный размер окна в макете не задан
   (используем решение владельца 800×600).
 - Инспектор: hover-подсветка ряда (Frame `#ffffff0d` в макете, opacity 0) —

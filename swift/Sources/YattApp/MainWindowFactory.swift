@@ -10,10 +10,9 @@ import YattUI
 ///   background runs under the titlebar and under the inspector's glass.
 /// - item 2 — task pane: `NSSplitViewItem(inspectorWithViewController:)`.
 ///   Glass, safe area, corner clipping and the collapse animation are
-///   AppKit's (macOS 26); the app draws no material of its own under the pane.
-///
-/// DESIGN-TODO: the system inspector glass is lighter than the mock's opaque
-/// `#121212` pane (owner decision: native inspector over a custom panel).
+///   AppKit's (macOS 26); the pane's own material is AppKit's too — the
+///   inspector view controller keeps its root transparent (see
+///   `InspectorViewController`).
 ///
 /// The content item opts into `automaticallyAdjustsSafeAreaInsets`, which is
 /// what tells AppKit the inspector may float over it; the board then stops its

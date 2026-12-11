@@ -34,23 +34,36 @@ final class CheckboxView: NSView {
         )
 
         if state == .checked {
-            // Sketch: глиф 􀆅 14×14 в (1,1) у 16×16 (7596990F). Цвет — как в
-            // системном чекбоксе (белый в обеих темах).
-            let glyph = glyphLabel(Glyph.checkmark, size: Typography.checkmarkSize, color: Palette.checkmark)
-            let fit = glyph.fittingSize
+            // Sketch: глиф в поле 14×14 в (1,1) у 16×16 (7596990F), чернила
+            // 10×9.5 pt. Нативный SF Symbol `checkmark` (owner 2026-12-12:
+            // все иконки — SF Symbols), point size
+            // `Typography.checkmarkSymbolSize` — 11, чернила 9.5×9.4, в
+            // допуске 1 px @2x к Sketch; weight medium — решение владельца.
+            // Цвет — как в системном чекбоксе (белый в обеих темах).
+            let configuration = NSImage.SymbolConfiguration(
+                pointSize: Typography.checkmarkSymbolSize,
+                weight: .medium
+            )
+            let imageView = NSImageView()
+            imageView.image = NSImage(
+                systemSymbolName: SymbolName.checkmark,
+                accessibilityDescription: nil
+            )?.withSymbolConfiguration(configuration)
+            imageView.contentTintColor = Palette.checkmark
             let field = CGRect(
                 x: 1,
                 y: 1,
                 width: Layout.checkboxSize - 2,
                 height: Layout.checkboxSize - 2
             )
-            glyph.frame = CGRect(
-                x: field.midX - fit.width / 2,
-                y: field.midY - fit.height / 2,
-                width: fit.width,
-                height: fit.height
+            let size = imageView.image?.size ?? .zero
+            imageView.frame = CGRect(
+                x: field.midX - size.width / 2,
+                y: field.midY - size.height / 2,
+                width: size.width,
+                height: size.height
             )
-            addSubview(glyph)
+            addSubview(imageView)
         }
     }
 
@@ -69,11 +82,20 @@ final class CheckboxView: NSView {
     }
 
     private func applyTheme() {
+        // Resolve in the view's effective appearance: a bare
+        // `dynamic.cgColor` may resolve in a stale NSAppearance.current.
+        func resolved(_ color: NSColor) -> CGColor {
+            var cg: CGColor?
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                cg = color.cgColor
+            }
+            return cg ?? color.cgColor
+        }
         switch state {
         case .unchecked:
-            layer?.backgroundColor = Palette.checkboxOffBG.cgColor
+            layer?.backgroundColor = resolved(Palette.checkboxOffBG)
         case .checked:
-            layer?.backgroundColor = Palette.checkboxOn.cgColor
+            layer?.backgroundColor = resolved(Palette.checkboxOn)
         case .placeholder:
             layer?.backgroundColor = nil
         }
@@ -103,13 +125,10 @@ final class CheckboxView: NSView {
             path.lineWidth = Layout.checkboxBorderWidth
             path.stroke()
         case .checked:
-            // Fill lives on the layer (continuous corners); draw the 5 %
-            // white highlight and the border on top.
-            Palette.checkboxOnHighlight.setFill()
-            path.fill()
-            Palette.checkboxOn.setStroke()
-            path.lineWidth = Layout.checkboxBorderWidth
-            path.stroke()
+            // Live Sketch (2026-12-11): Active/True has a single fill layer
+            // and no separate 5 % highlight anymore; the fill lives on the
+            // layer, the glyph is the only subview.
+            break
         }
     }
 }

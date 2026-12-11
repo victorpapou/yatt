@@ -9,9 +9,14 @@ func designLabel(
     lineHeight: CGFloat,
     weight: NSFont.Weight = .regular,
     color: NSColor,
-    alignment: NSTextAlignment = .left
+    alignment: NSTextAlignment = .left,
+    dropsCellPadding: Bool = false
 ) -> NSTextField {
     let field = NSTextField(labelWithString: text)
+    if dropsCellPadding {
+        let cell = UnpaddedFieldCell(textCell: text)
+        field.cell = cell
+    }
     field.font = .systemFont(ofSize: size, weight: weight)
     field.textColor = color
     field.alignment = alignment
@@ -37,55 +42,19 @@ func designLabel(
     return field
 }
 
-/// Design glyphs are private-use code points rendered as text with the
-/// system font, exactly as `design/tokens.md` §2 specifies. Emoji are allowed
-/// only when present in the Sketch mock (pomodoro `🍅`).
-enum Glyph {
-    static let tray = "\u{100223}"
-    static let hammer = "\u{100644}"
-    static let eyes = "\u{1009A7}"
-    static let magnifyingGlass = "\u{1002AB}"
-    static let playFill = "\u{100284}"
-    static let chevronDown = "\u{100188}"
-    static let checkmark = "\u{100185}"
-    static let xmark = "\u{100184}"
-    static let paneToggle = "\u{102817}"
-}
-
-/// A design glyph as a text label: system font, exact size, exact color.
-/// With `lineHeight` the glyph lays out on the fixed line height from the
-/// design (Sketch text layer box).
-@MainActor
-func glyphLabel(
-    _ glyph: String,
-    size: CGFloat,
-    lineHeight: CGFloat? = nil,
-    color: NSColor
-) -> NSTextField {
-    let field = NSTextField(labelWithString: glyph)
-    field.font = .systemFont(ofSize: size)
-    field.textColor = color
-    field.alignment = .center
-    field.lineBreakMode = .byClipping
-    field.isBezeled = false
-    field.drawsBackground = false
-    field.isEditable = false
-    field.isSelectable = false
-    if let lineHeight {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = lineHeight
-        paragraph.maximumLineHeight = lineHeight
-        paragraph.lineSpacing = 0
-        field.attributedStringValue = NSAttributedString(
-            string: glyph,
-            attributes: [
-                .font: field.font!,
-                .foregroundColor: field.textColor!,
-                .paragraphStyle: paragraph,
-            ]
-        )
+/// NSTextFieldCell reserves ~2 pt of horizontal padding on each side of the
+/// label. The column header positions its title by the *text origin* — the
+/// same 48 pt line the task text uses after the checkbox — so the title cell
+/// drops the padding; without it the title ink sits ~2 pt further right and
+/// the icon→title gap looks wider than the checkbox→text gap. Left-aligned
+/// labels only.
+private final class UnpaddedFieldCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        var rect = super.drawingRect(forBounds: rect)
+        rect.origin.x -= 2
+        rect.size.width += 4
+        return rect
     }
-    return field
 }
 
 /// Height of `text` wrapped at `width`, snapped to whole design lines.

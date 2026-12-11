@@ -16,14 +16,41 @@ public enum Palette {
     /// Sketch: placeholder "Type new task" (7C85A125, `#8a8a8a`).
     public static let textPlaceholder = NSColor.placeholderTextColor
     public static let handle = NSColor.tertiaryLabelColor
+    /// Nesting connector: the system separator (Sketch `#262626` in dark).
+    /// It is translucent, and consecutive child connectors share their
+    /// vertical segment, so drawn as-is they double-darken (owner
+    /// 2026-12-11: «сделай непрозрачной, некрасиво наслаивается»). Draw it
+    /// through `opaqueTreeLine(over:)`, which composites it with the board
+    /// background once and returns an opaque color.
     public static let treeLine = NSColor.separatorColor
+
+    /// `treeLine` composited over `background` in the current appearance.
+    /// Call inside `performAsCurrentDrawingAppearance` (a drawing method) so
+    /// the dynamic system colors resolve for the right theme.
+    public static func opaqueTreeLine(over background: NSColor = contentBG) -> NSColor {
+        guard let foreground = treeLine.usingColorSpace(.sRGB),
+              let backdrop = background.usingColorSpace(.sRGB)
+        else { return treeLine }
+        let alpha = foreground.alphaComponent
+        return NSColor(
+            srgbRed: foreground.redComponent * alpha + backdrop.redComponent * (1 - alpha),
+            green: foreground.greenComponent * alpha + backdrop.greenComponent * (1 - alpha),
+            blue: foreground.blueComponent * alpha + backdrop.blueComponent * (1 - alpha),
+            alpha: 1
+        )
+    }
     public static let checkboxOn = NSColor.controlAccentColor
     /// Checkmark on a filled checkbox — as in the system checkbox (white).
     public static let checkmark = NSColor.alternateSelectedControlTextColor
-    public static let checkboxOnHighlight = NSColor.quaternarySystemFill
-    public static let checkboxOffBG = NSColor.controlBackgroundColor
+    /// Interior of an unchecked checkbox. Live Sketch (2026-12-11):
+    /// `#121212`, i.e. the same value as `window_bg`; mapped to the window
+    /// background (dark `#1E1E1E`) — the nearest semantic system color
+    /// (owner decision 2026-12-11: «системные, ближе к макету»).
+    /// `Type new task`'s placeholder stays fill-less.
+    public static let checkboxOffBG = NSColor.windowBackgroundColor
+    /// Live Sketch: both Active/False and Inactive/False use `#4D4D4D`
+    /// (1.5 Inside), so both borders map to the same system color.
     public static let checkboxOffBorder = NSColor.tertiaryLabelColor
-    /// Sketch: Inactive/False checkbox (DC7F33F1) — owner decision.
     public static let checkboxInactiveBorder = NSColor.tertiaryLabelColor
     public static let dragCardBG = NSColor.controlBackgroundColor
     public static let dragCardBorder = NSColor.separatorColor
@@ -50,7 +77,6 @@ public enum Layout {
     public static let headerHeight: CGFloat = 44
     public static let columnHeaderHeight: CGFloat = 52
     public static let columnMinWidth: CGFloat = 300
-    public static let columnCount: Int = 4
     public static let paneWidth: CGFloat = 400
     /// Owner decision (2026-12-11): the pane drags between 350 and 600 pt
     /// (владелец: «минимум 350, максимум 600»); AGENTS.md §1.
@@ -99,12 +125,13 @@ public enum Layout {
     public static let checkboxBorderWidth: CGFloat = 1.5
     public static let rowTextGap: CGFloat = 8
     public static let nestingStep: CGFloat = 24
-    /// Sketch: подзадача на 10 pt ниже текста родителя (Nested 07F1A3E6:
-    /// текст 07134F0B высотой 72, Stack 6 13719F41 на y=82).
-    public static let subtaskGap: CGFloat = 10
-    /// Межстрочный интервал между соседними карточками. Карточки не
-    /// рисуются, поэтому в тексте это rowPadY + rowGap + rowPadY = 20.
-    public static let rowSpacing: CGFloat = rowPadY + rowGap + rowPadY
+    /// Единый зазор между всеми соседними строками списка: карточка→карточка,
+    /// родитель→первая подзадача, подзадача→подзадача — одинаковый (владелец
+    /// 2026-12-12: «давай 8 попробуем», затем «между основными тоже нужно
+    /// делать 8. между всеми», после просмотра демо — «давай 12 везде да»).
+    /// Отклонение от Sketch: в макете между карточками rowPadY 8 + rowGap 4
+    /// + rowPadY 8 = 20; решение владельца перекрывает макет.
+    public static let rowSpacing: CGFloat = 12
     /// Sketch: линия дерева на x=20 от края ряда (Path AB20B530: x=7.5+0.5
     /// в контейнере на x=12) — центр чекбокса родительского уровня.
     public static let treeLineXFromRow: CGFloat = 20
@@ -147,7 +174,7 @@ public enum Typography {
 
     /// Sketch: Title Copy (F4499DA3) 15 pt / lh 20, `#ffffff40`.
     public static let columnTitleSize: CGFloat = 15
-    public static let columnTitleLineHeight: CGFloat = 20
+    public static let columnTitleLineHeight: CGFloat = 24
 
     /// Sketch: плейсхолдер «Type new task» (7C85A125) 15 pt / lh 24.
     public static let placeholderSize: CGFloat = 15
@@ -162,24 +189,53 @@ public enum Typography {
     public static let detailTaskSize: CGFloat = 15
     public static let detailTaskLineHeight: CGFloat = 22
 
-    /// Глиф чекбокса 􀆅 U+100185 (7596990F, рамка 14×14 в (1,1) у 16×16).
-    /// Point size в Sketch не читается (наследуется); принят 14 — при 14 pt
-    /// чернила глифа ≈ 14.5×14.3. Рамка — только для позиционирования.
-    public static let checkmarkSize: CGFloat = 14
-    /// Глифы иконок шапки (Title, 5E3A2AAF / 7DD3DFDB / 6E28BB56):
-    /// fontSize 15, lineHeight 22 — как в Sketch (значения владельца от
-    /// 2026-12-11; fontSize через API не читается — наследуется).
-    public static let columnIconSize: CGFloat = 15
-    public static let columnIconLineHeight: CGFloat = 22
-    public static let buttonIconSize: CGFloat = 13
+    /// Глиф чекбокса — нативный SF Symbol `checkmark` (`tokens.md` §2,
+    /// рамка 14×14 в (1,1) у 16×16). Sketch: чернила глифа 10×9.5 pt;
+    /// weight **medium** задал владелец (2026-12-12 — в Sketch вес слоя не
+    /// читается). Point size 11 даёт чернила 9.5×9.4 — как прежний PUA-рендер
+    /// и в пределах 1 px @2x от Sketch (12 pt давало бы 10.4×10.25).
+    public static let checkmarkSymbolSize: CGFloat = 11
+    /// Native toolbar icons for the 36 × 36 glass capsules: the same SF
+    /// Symbols as the PUA code points in `tokens.md` §2, drawn through
+    /// `NSImage(systemSymbolName:)` at regular weight. Measured on macOS 27
+    /// (Reminders titlebar, same 36 pt glass circles: magnifier ink
+    /// 16 × 16.5, sidebar 19.5 × 15; play in an NSToolbar item 14.5 × 16.5).
+    /// The point sizes below reproduce those ink boxes. PUA *text* glyphs
+    /// carry the heavier text-style design (owner 2026-12-11: «иконки в
+    /// тулбаре жирнее чем нативные»), so the toolbar takes the native path.
+    public static let toolbarSearchIconSize: CGFloat = 17
+    public static let toolbarPlayIconSize: CGFloat = 20
+    public static let toolbarPaneIconSize: CGFloat = 17
+    public static let toolbarCloseIconSize: CGFloat = 17.5
+    /// The mock's 8 pt `chevron.down`, now the native SF Symbol
+    /// (`NSImage(systemSymbolName:)`). Weight **semibold** задал владелец
+    /// (2026-12-12 — в Sketch вес слоя не читается). Чернила 7×4.1 pt —
+    /// в пределах 1 px @2x от прежних PUA (6.5×3.7) и системного шеврона.
     public static let chevronSize: CGFloat = 8
     public static let pomodoroSize: CGFloat = 15
+    /// Column header icons: native SF Symbols (`tokens.md` §2: tray, hammer,
+    /// eyes; «Готово» — `checkmark.circle`, решение владельца) instead of
+    /// PUA text (owner 2026-12-12: «Переведи все иконки с PUA-кодпоинтов на
+    /// нативные SF Symbols»). Point size 15 — из `tokens.md` §2; weight
+    /// **regular** — из имени shared-стиля слоёв «08 Subheadline/1 Default»
+    /// (вариант Default = Regular; fontWeight через Sketch API не читается).
+    /// Чернила @15 regular: tray 17.25×12.5, hammer 18×18.5, eyes 17.9×14,
+    /// circle 15×15 — против прежних PUA 17×12.5 / 18.5×17.5 / 17×13
+    /// (hammer/eyes выше на 1 pt — отклонение зафиксировано в отчёте).
+    public static let columnIconSymbolSize: CGFloat = 15
+    /// Every header icon is a 15 pt glyph in a 16 × 16 box. The label's ink
+    /// sits below the line box centre (AppKit pins single-line text low), so
+    /// the title is lifted by this one amount to share the icon's centre line
+    /// (owner 2026-12-11: «лейбл колонки сдвинут ниже центра, центрируй его
+    /// с иконкой по Y»). The header is a plain (unflipped) `NSView`, so a
+    /// larger frame y moves the title up.
+    public static let columnTitleInkLift: CGFloat = 2.5
 }
 
-/// Interface strings, verbatim from the Sketch mock.
+/// Interface strings, verbatim from the Sketch mock. Column titles live in
+/// `ColumnId.presentations` — the column template — not here.
 public enum Strings {
     public static let appTitle = "Мои задачи"
-    public static let columnTitles = ["Бэклог", "В работе", "На ревью", "Готово"]
     /// Sketch: «Type new task» (7C85A125) — без многоточия.
     public static let placeholder = "Type new task"
     public static let subtasks = "Подзадачи"
@@ -190,8 +246,11 @@ public enum SymbolName {
     public static let tray = "tray"
     public static let hammer = "hammer"
     public static let eyes = "eyes"
-    /// DESIGN-TODO: the fourth column icon is not in the sketch.
     public static let checkmark = "checkmark"
+    /// DESIGN-TODO: the fourth column icon is not in the sketch; the owner
+    /// chose «чекбокс в кружке» (2026-12-11) and confirmed the
+    /// `checkmark.circle` name in the conversion task (2026-12-12).
+    public static let checkmarkCircle = "checkmark.circle"
     public static let magnifyingglass = "magnifyingglass"
     public static let playFill = "play.fill"
     public static let chevronDown = "chevron.down"
