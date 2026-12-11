@@ -183,6 +183,74 @@ shared text style библиотеки «Apple iOS 27 UI Kit»). Определ�
 
 ## Решения владельца от 2026-12-11 (проверка «Sketch ↔ ТЗ»)
 
+- **Цвета — только семантические системные macOS** (AGENTS.md §6 п.10):
+  `NSColor.labelColor`, `secondaryLabelColor`, `tertiaryLabelColor`,
+  `quaternaryLabelColor`, `placeholderTextColor`, `separatorColor`,
+  `windowBackgroundColor`, `controlBackgroundColor`,
+  `underPageBackgroundColor`, `controlAccentColor`,
+  `selectedContentBackgroundColor`, `systemFill`-семейство и т.д. Светлая и
+  тёмная тема — из системы, свои светлые значения не придумывать. Hex из
+  Sketch — только для выбора подходящего системного цвета, в коде hex не
+  используется. Своих цветов (`NSColor(name:dynamicProvider:)`, hex) нет,
+  пока владелец явно не разрешит их для конкретного токена.
+
+## Часть 3: подбор системных цветов (проект, НЕ применён — ждёт владельца)
+
+Системные цвета измерены в `darkAqua` (SDK macOS, resolved в sRGB);
+полупрозрачные скомпозированы поверх реального фона токена. «Δavg» —
+средняя разница каналов 0…255: ≤10 — визуально совпадает, 10–15 — порог,
+>15 — заметная.
+
+| Токен | Sketch (тёмн.) | Системный цвет | Dark | Δavg |
+|---|---|---|---|---|
+| windowBG | `#121212` | `windowBackgroundColor` | `#1E1E1E` | **12** |
+| contentBG | `#1E1E1E` | `controlBackgroundColor` | `#1E1E1E` | 0 |
+| windowBorder | `#FFFFFF` @ 20 % | `separatorColor` @ 12 % | `#2E2E2E` | **19** |
+| paneBorder | `#FFFFFF` @ 10 % | `separatorColor` @ 12 % | `#2E2E2E` | 4 |
+| divider | `#FFFFFF` @ 5 % | `separatorColor` @ 12 % | `#393939` | **16** |
+| dividerStrong | `#FFFFFF` @ 10 % | `separatorColor` @ 12 % | `#393939` | 5 |
+| textPrimary | `#FFFFFF` @ 96 % | `labelColor` (`#FFFFFF` @ 85 %) | `#DDDDDD` | **25** |
+| textTitle | `#FFFFFF` | `labelColor` (`#FFFFFF` @ 85 %) | `#DBDBDB` | **36** |
+| textSecondary | `#FFFFFF` @ 25 % | `tertiaryLabelColor` @ 25 % | `#565656` | 0 |
+| textPlaceholder | `#8A8A8A` | `placeholderTextColor` | `#949494` | 10 |
+| handle | `#4D4D4D` | `tertiaryLabelColor` @ 25 % | `#565656` | 9 |
+| treeLine | `#262626` | `separatorColor` @ 12 % | `#393939` | **19** |
+| checkboxOn | `#0091FF` | `controlAccentColor` | `#007AFF` | **8, другой оттенок** |
+| checkboxOnHighlight | `#FFFFFF` @ 5 % | `quaternarySystemFill` @ 3 % | — | 2 |
+| checkboxOffBG | `#121212` | `controlBackgroundColor` | `#1E1E1E` | **12** |
+| checkboxOffBorder | `#4D4D4D` | `separatorColor` @ 12 % | `#2E2E2E` | **31** |
+| checkboxInactiveBorder | `#4D4D4D` | `separatorColor` @ 12 % | `#2E2E2E` | **31** |
+| dragCardBG | `#1E1E1E` | `controlBackgroundColor` | `#1E1E1E` | 0 |
+| dragCardBorder | `#FFFFFF` @ 10 % | `separatorColor` @ 12 % | `#393939` | 5 |
+| dropPreviewBG | `#FFFFFF` @ 2 % | `quaternarySystemFill` @ 3 % | — | 3 |
+| capsuleFill | `#333333` | `systemFill` @ 10 % | `#343434` | 1 |
+| glyphPrimary60 | `#FFFFFF` @ 57.6 % | `secondaryLabelColor` @ 55 % | `#9A9A9A` | 6 |
+| glyphPrimary30 | `#FFFFFF` @ 28.8 % | `tertiaryLabelColor` @ 25 % | `#565656` | 9 |
+
+Примечания:
+
+- `controlAccentColor` зависит от выбранного пользователем акцента
+  (измерено на дефолтном синем `#007AFF`); Sketch фиксирует `#0091FF`.
+- `labelColor` в тёмной теме — белый @ 85 % (не 100 %) — системный
+  стандарт macOS.
+- Кандидат для windowBG-альтернативы: `underPageBackgroundColor`
+  `#282828` — светлее Sketch, тоже с заметной разницей.
+
+### Заметная разница — решение владельца (поправить Sketch или оставить своим)
+
+1. **textTitle** (Δ36) и **textPrimary** (Δ25): в Sketch текст ярче
+   системного `labelColor` (85 % vs 96–100 %).
+2. **checkboxOffBorder / checkboxInactiveBorder** (Δ31): рамка чекбокса
+   в Sketch `#4D4D4D` заметно ярче `separatorColor` (композит `#2E2E2E`);
+   системного цвета на ~30 % белого нет.
+3. **windowBG / checkboxOffBG** (Δ12): фон окна в Sketch темнее
+   системного (`#121212` vs `#1E1E1E`); системного аналога темнее нет.
+4. **checkboxOn** (Δ8, оттенок): системный акцент `#007AFF` vs
+   `#0091FF`; акцент ещё и меняется с настройкой пользователя.
+5. **windowBorder** (Δ19), **treeLine** (Δ19), **divider** (Δ16): в Sketch
+   линии/рамки ярче или тусклее, чем `separatorColor` @ 12 % (Sketch:
+   20 % / `#262626` / 5 %).
+
 - **Колонки:** по ТЗ — тянутся с минимумом 300 (фикс. 300 в Sketch — не брать).
 - **Окно:** по ТЗ — 1280 × 800, минимум 800 × 600 («пох, не критично»).
 - **Правая панель:** ширина **350…600**; дальше — кастомная панель со
