@@ -317,7 +317,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         isApplyingSnapshot = true
         if !unchanged {
-            textStorage?.setAttributedString(attributed)
+            // Step A: edit only the changed paragraphs so TextKit 2 keeps
+            // the layout of untouched rows; rebuild when the diff is too
+            // coarse or impossible.
+            applyDiffed(effective, fullText: attributed)
         }
         rows = effective
         paragraphStarts = computeParagraphStarts(text)
@@ -345,6 +348,44 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
 
         needsDisplay = true
+    }
+
+    /// Apply a snapshot with point edits (`ColumnTextDiff`): each edit
+    /// replaces its old range with the corresponding slice of the fully
+    /// attributed new text, so paragraph attributes come out exactly as a
+    /// full rebuild would produce them. All edits run inside one
+    /// `beginEditing`/`endEditing` group, highest range first — the ranges
+    /// are disjoint, so earlier (lower) offsets stay valid.
+    private func applyDiffed(_ newRows: [TaskRow], fullText attributed: NSAttributedString) {
+        guard let storage = textStorage else { return }
+        let placeholderVisible = showsPlaceholder
+        guard let edits = ColumnTextDiff.edits(
+            old: rows,
+            new: newRows,
+            placeholderVisible: placeholderVisible
+        ) else {
+            storage.setAttributedString(attributed)
+            return
+        }
+
+        // Defence in depth: the diff must be consistent with what is in the
+        // storage right now; otherwise rebuild.
+        if storage.string != render(rows) {
+            storage.setAttributedString(attributed)
+            return
+        }
+
+        storage.beginEditing()
+        for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+            let replacement: NSAttributedString
+            if edit.newRange.length == 0 {
+                replacement = NSAttributedString()
+            } else {
+                replacement = attributed.attributedSubstring(from: edit.newRange)
+            }
+            storage.replaceCharacters(in: edit.range, with: replacement)
+        }
+        storage.endEditing()
     }
 
     func flushPendingRename() {
