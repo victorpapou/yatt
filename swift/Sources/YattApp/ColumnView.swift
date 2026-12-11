@@ -296,7 +296,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// Replace the editor content with the column's authoritative snapshot.
     /// The focused paragraph keeps its live text while a `Rename` is pending,
     /// so an echo from another command cannot erase typing in progress.
-    func apply(rows newRows: [TaskRow], caret: Int? = nil) {
+    func apply(rows newRows: [TaskRow], caret: Int? = nil, forceFullRebuild: Bool = false) {
         guard !isApplyingSnapshot else { return }
 
         var effective = newRows
@@ -313,14 +313,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let attributed = attributedText(effective)
         // Attributes carry the checkbox state, so compare the whole attributed
         // string: a `Toggle` keeps the text but must repaint the box.
-        let unchanged = textStorage?.isEqual(to: attributed) ?? false
+        let unchanged = !forceFullRebuild && (textStorage?.isEqual(to: attributed) ?? false)
 
         isApplyingSnapshot = true
         if !unchanged {
             // Step A: edit only the changed paragraphs so TextKit 2 keeps
             // the layout of untouched rows; rebuild when the diff is too
             // coarse or impossible.
-            applyDiffed(effective, fullText: attributed)
+            applyDiffed(effective, fullText: attributed, forceFullRebuild: forceFullRebuild)
         }
         rows = effective
         paragraphStarts = computeParagraphStarts(text)
@@ -356,9 +356,23 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// full rebuild would produce them. All edits run inside one
     /// `beginEditing`/`endEditing` group, highest range first — the ranges
     /// are disjoint, so earlier (lower) offsets stay valid.
-    private func applyDiffed(_ newRows: [TaskRow], fullText attributed: NSAttributedString) {
+    private func applyDiffed(
+        _ newRows: [TaskRow], fullText attributed: NSAttributedString,
+        forceFullRebuild: Bool = false
+    ) {
         guard let storage = textStorage else { return }
         let placeholderVisible = showsPlaceholder
+        // Stress probes: `YATT_FULL_REBUILD` runs the whole harness on the
+        // pre-step-A replacement path; the `forceFullRebuild` argument forces
+        // one same-state application for the pixel comparison.
+        #if DEBUG
+            if forceFullRebuild
+                || ProcessInfo.processInfo.environment["YATT_FULL_REBUILD"] != nil
+            {
+                storage.setAttributedString(attributed)
+                return
+            }
+        #endif
         guard let edits = ColumnTextDiff.edits(
             old: rows,
             new: newRows,

@@ -217,11 +217,11 @@ enum StressBenchmark {
         return result
     }
 
-    // MARK: - Scroll / caret stability check (step B)
+    // MARK: - Scroll / caret stability check (step B + owner follow-up)
 
     /// Scrolls the backlog column to several offsets, saves viewport PNGs and
-    /// verifies that a structural action at a scrolled position does not move
-    /// the scroll offset (the caret row stays where the user sees it).
+    /// verifies that structural actions at a scrolled position do not move
+    /// the row under the caret by more than one row height.
     static func scrollCheck(
         store: BoardStore, window: NSWindow, views: [ColumnId: ColumnView]
     ) throws {
@@ -230,9 +230,6 @@ enum StressBenchmark {
         else { fatalError("scrollCheck: no backlog scroll view") }
         let clip = scrollView.contentView
         let document = view.editor.frame.height - clip.bounds.height
-
-        guard case let .dispatch(commands, caretAfter, _) = splitDecision(store: store)
-        else { fatalError("scrollCheck: no split decision") }
 
         for fraction in [0.0, 0.3, 0.6, 0.9] {
             let target = NSPoint(x: 0, y: document * fraction)
@@ -244,25 +241,16 @@ enum StressBenchmark {
             window.contentView?.displayIfNeeded()
 
             if fraction == 0.6 {
-                // Structural action at a scrolled position: the user edits a
-                // visible row, dispatch rebuilds the column — the viewport
-                // must stay put (the caret row was already on screen).
-                let rowsBefore = store.snapshot(.backlog)
-                let index = splitRowIndex(in: rowsBefore)!
-                let caret = paragraphStart(index, rows: rowsBefore)
-                view.editor.scrollRangeToVisible(NSRange(location: caret, length: 0))
-                let before = clip.bounds.origin
-                try store.dispatch(commands)
-                view.editor.setCaretForProbe(caretAfter)
-                let after = clip.bounds.origin
-                let drift = abs(after.y - before.y)
-                print(
-                    "STRESS_SCROLL {\"offset_before\":\(before.y),\"offset_after\":\(after.y),\"drift\":\(String(format: "%.1f", drift))}"
-                )
-                try store.dispatch([.undo])
-                // Restore the scroll position the loop set (the undo may have
-                // kept it; a tiny drift is fine).
-                clip.scroll(to: before)
+                // Structural actions at a scrolled position: the user edits a
+                // visible row; the viewport must not jump.
+                try scrollStabilityScenarios(store: store, window: window, view: view, clip: clip)
+            }
+            if fraction == 0.0 {
+                // Same-state pixel comparison at the very top of the document:
+                // geometry is anchored at y=0 with no estimated heights above,
+                // so the point-edited view and the full rebuild are directly
+                // comparable pixel-wise.
+                try pixelComparisonAtTop(store: store, window: window, view: view, clip: clip)
             }
 
             saveViewportPNG(
@@ -294,17 +282,336 @@ enum StressBenchmark {
         }
     }
 
-    private static func splitDecision(store: BoardStore) -> Decision? {
+    /// One structural action at a scrolled position, with the viewport
+    /// position of a stable row measured before and after.
+    private struct ScrollScenario {
+        let name: String
+        let commands: [Command]
+        /// Offset to bring into the viewport before the action (the row the
+        /// user is editing).
+        let visibleCaret: Int
+        /// The app's post-action caret adjustment (nil when the action leaves
+        /// no caret row — checkbox moves the row away).
+        let caretAfter: Int?
+        /// The app's post-undo focus adjustment (⌘Z scenario only): focus the
+        /// row that came back, found by diffing snapshots like `performUndo`
+        /// does — the undone move restores the task with a fresh SectionId
+        /// (sections are recreated across columns; the TaskId survives).
+        let focusAfterUndo: Bool
+        /// Pre-action dispatch (the ⌘Z scenario toggles first). Computed on
+        /// a fresh snapshot: section ids change whenever a move is undone.
+        let prep: (BoardStore) throws -> Void
+        /// The row whose viewport position is tracked (the row directly above
+        /// the edited one — its content never changes).
+        let anchorIndex: Int
+    }
+
+    private static func scrollScenarios(store: BoardStore) -> [ScrollScenario] {
         let translator = EditTranslator(column: .backlog)
         let rows = store.snapshot(.backlog)
         let index = splitRowIndex(in: rows)!
-        let caret = paragraphStart(index, rows: rows)
-            + (rows[index].title as NSString).length / 2
-        return translator.translate(
-            rows: rows,
-            edit: Edit(range: NSRange(location: caret, length: 0), replacement: "\n"),
-            caret: caret
+        let rowStart = paragraphStart(index, rows: rows)
+        let anchor = index - 1
+
+        // Enter: split the middle row in half.
+        let midCaret = rowStart + (rows[index].title as NSString).length / 2
+        let enterEdit = Edit(range: NSRange(location: midCaret, length: 0), replacement: "\n")
+
+        // Backspace at the row start: merge it into the previous row.
+        let backspaceEdit = Edit(range: NSRange(location: rowStart - 1, length: 1), replacement: "")
+
+        // Checkbox with auto_move_done: the row moves to «Готово».
+        let toggleSelection = NSRange(location: rowStart, length: 0)
+
+        var scenarios: [ScrollScenario] = []
+        if case let .dispatch(enterCommands, enterCaret, _) =
+            translator.translate(rows: rows, edit: enterEdit, caret: midCaret)
+        {
+            scenarios.append(
+                ScrollScenario(
+                    name: "enter_split", commands: enterCommands,
+                    visibleCaret: midCaret, caretAfter: enterCaret,
+                    focusAfterUndo: false, prep: { _ in }, anchorIndex: anchor
+                )
+            )
+        }
+        if case let .dispatch(backCommands, backCaret, _) =
+            translator.translate(rows: rows, edit: backspaceEdit, caret: rowStart)
+        {
+            scenarios.append(
+                ScrollScenario(
+                    name: "backspace_merge", commands: backCommands,
+                    visibleCaret: rowStart, caretAfter: backCaret,
+                    focusAfterUndo: false, prep: { _ in }, anchorIndex: anchor
+                )
+            )
+        }
+        if case let .dispatch(toggleCommands, _, _) =
+            translator.toggleDone(rows: rows, selection: toggleSelection)
+        {
+            scenarios.append(
+                ScrollScenario(
+                    name: "checkbox_toggle", commands: toggleCommands,
+                    visibleCaret: rowStart, caretAfter: nil,
+                    focusAfterUndo: false, prep: { _ in }, anchorIndex: anchor
+                )
+            )
+            // ⌘Z of the toggle: the row (and its subtree) returns; the app
+            // focuses the restored row (found by diffing snapshots — the
+            // SectionId is fresh after an undone move).
+            scenarios.append(
+                ScrollScenario(
+                    name: "cmd_z_undo_move", commands: [.undo],
+                    visibleCaret: rowStart, caretAfter: nil,
+                    focusAfterUndo: true,
+                    prep: { store in
+                        let current = store.snapshot(.backlog)
+                        guard case let .dispatch(prepCommands, _, _) =
+                            translator.toggleDone(
+                                rows: current,
+                                selection: NSRange(
+                                    location: paragraphStart(index, rows: current), length: 0
+                                )
+                            )
+                        else { return }
+                        try store.dispatch(prepCommands)
+                    },
+                    anchorIndex: anchor
+                )
+            )
+        }
+        return scenarios
+    }
+
+    /// Runs every scenario at the current scroll offset and reports the
+    /// viewport shift of the anchor row (the row above the edited one). The
+    /// pass bar is one row slot: the anchor fragment's height plus the row
+    /// gap.
+    private static func scrollStabilityScenarios(
+        store: BoardStore, window: NSWindow, view: ColumnView, clip: NSClipView
+    ) throws {
+        // The full-rebuild probe (YATT_FULL_REBUILD) writes its PNGs under a
+        // different prefix so the point-edit path can be compared against it.
+        let pngPrefix = ProcessInfo.processInfo.environment["YATT_FULL_REBUILD"] != nil
+            ? "stress-full" : "stress-live"
+        for scenario in scrollScenarios(store: store) {
+            try scenario.prep(store)
+            // For the ⌘Z scenario the diff baseline is the post-prep state
+            // (the row is away); `performUndo` focuses the row that returns.
+            let undoBaseline = scenario.focusAfterUndo ? store.snapshot(.backlog) : []
+            view.editor.scrollRangeToVisible(
+                NSRange(location: scenario.visibleCaret, length: 0)
+            )
+            let before = rowViewportY(view, clip: clip, index: scenario.anchorIndex)
+            let offsetBefore = clip.bounds.origin
+            saveViewportPNG(
+                editor: view.editor, clip: clip, name: "\(pngPrefix)-\(scenario.name)-before"
+            )
+
+            try store.dispatch(scenario.commands)
+            if let caret = scenario.caretAfter {
+                view.editor.setCaretForProbe(caret)
+            }
+            if scenario.focusAfterUndo {
+                let restored = store.snapshot(.backlog).first { row in
+                    !undoBaseline.contains { $0.id == row.id && $0 == row }
+                }
+                if let restored {
+                    view.editor.focusRowForProbe(restored.id)
+                }
+            }
+            let after = rowViewportY(view, clip: clip, index: scenario.anchorIndex)
+            let offsetAfter = clip.bounds.origin
+
+            let shift = (before != nil && after != nil) ? abs(after! - before!) : -1
+            let slot = rowSlot(view, index: scenario.anchorIndex)
+            let pass = shift >= 0 && shift <= slot + 0.5
+            print(
+                "STRESS_SCROLL_ACTION {\"action\":\"\(scenario.name)\",\"offset_drift\":\(String(format: "%.1f", abs(offsetAfter.y - offsetBefore.y))),\"row_before\":\(String(format: "%.1f", before ?? -1)),\"row_after\":\(String(format: "%.1f", after ?? -1)),\"row_shift\":\(String(format: "%.1f", shift)),\"row_slot\":\(String(format: "%.1f", slot)),\"pass\":\(pass)}"
+            )
+            saveViewportPNG(
+                editor: view.editor, clip: clip, name: "\(pngPrefix)-\(scenario.name)-after"
+            )
+
+            // Restore: the undo scenario already ends in the original state;
+            // the others need one undo.
+            if scenario.name != "cmd_z_undo_move" {
+                try store.dispatch([.undo])
+            }
+            clip.scroll(to: offsetBefore)
+        }
+    }
+
+    /// Viewport y of the row `index`'s layout fragment (document y minus the
+    /// clip origin; the constant container origin cancels in the difference).
+    private static func rowViewportY(
+        _ view: ColumnView, clip: NSView, index: Int
+    ) -> CGFloat? {
+        fragmentDocY(view, index: index).map { $0 - clip.bounds.origin.y }
+    }
+
+    /// Document y of the row `index`'s layout fragment.
+    private static func fragmentDocY(
+        _ view: ColumnView, index: Int
+    ) -> CGFloat? {
+        guard let manager = view.editor.textLayoutManager else { return nil }
+        var result: CGFloat?
+        _ = manager.enumerateTextLayoutFragments(
+            from: manager.documentRange.location, options: []
+        ) { fragment in
+            guard let row = view.editor.paragraphIndex(for: fragment.rangeInElement.location)
+            else { return true }
+            if row == index {
+                result = fragment.layoutFragmentFrame.minY
+                return false
+            }
+            return true
+        }
+        return result
+    }
+
+    /// The four structural actions applied to a row near the top of the
+    /// document (the viewport is anchored at y=0, everything visible is laid
+    /// out with real heights). After each action the point-edited view is
+    /// captured, then the identical snapshot is re-applied through the
+    /// full-replacement path and captured again: `stress-live-top-<action>`
+    /// vs `stress-fullrebuild-top-<action>`. The pairs must be
+    /// pixel-identical — step A's point edits must render exactly what a
+    /// full rebuild renders.
+    private static func pixelComparisonAtTop(
+        store: BoardStore, window: NSWindow, view: ColumnView, clip: NSClipView
+    ) throws {
+        let translator = EditTranslator(column: .backlog)
+        let rows = store.snapshot(.backlog)
+        // A top-level row with a non-empty title, preceded and followed by
+        // top-level rows (enter/backspace need clean neighbors).
+        guard let index = rows.indices.first(where: { i in
+            i > 1 && i + 1 < rows.count
+                && rows[i].depth == 0 && !rows[i].title.isEmpty
+                && rows[i - 1].depth == 0 && rows[i + 1].depth == 0
+        }) else {
+            print("PIXEL_PROBE: no suitable top row")
+            return
+        }
+        let rowStart = paragraphStart(index, rows: rows)
+        let midCaret = rowStart + (rows[index].title as NSString).length / 2
+
+        let actions: [(String, [Command], Int?, Bool)] = try buildTopActions(
+            store: store, translator: translator, rows: rows, index: index,
+            rowStart: rowStart, midCaret: midCaret
         )
+
+        for (name, commands, caretAfter, needsUndo) in actions {
+            var commands = commands
+            if name == "cmd_z_undo_move" {
+                // The undone toggle recreated the section with a fresh
+                // SectionId (TaskId survives): rebuild the toggle decision on
+                // the current snapshot, same row index (the undone move
+                // restores the row at its original anchor).
+                let current = store.snapshot(.backlog)
+                guard case let .dispatch(freshToggle, _, _) = translator.toggleDone(
+                    rows: current,
+                    selection: NSRange(
+                        location: paragraphStart(index, rows: current), length: 0
+                    )
+                ) else { break }
+                commands = freshToggle
+            }
+            try store.dispatch(commands)
+            if name == "cmd_z_undo_move" {
+                // The measured action is ⌘Z: undo the toggle, then let the
+                // app's path settle (the row is visible; no focus scroll).
+                try store.dispatch([.undo])
+            }
+            if let caret = caretAfter {
+                view.editor.setCaretForProbe(caret)
+            }
+            // Normalize both captures: scroll anchored at the document top
+            // and the viewport's glyphs prepared, so the bitmap render has a
+            // fully drawn region (TextKit 2 generates glyphs on demand).
+            clip.scroll(to: .zero)
+            window.contentView?.layoutSubtreeIfNeeded()
+            view.editor.prepareContent(in: view.editor.visibleRect)
+            // TextKit 2's viewport pass needs two draws after point edits
+            // when rendering offscreen (the first bitmap comes out empty);
+            // the first capture is the warm-up, the second is compared.
+            saveViewportPNG(
+                editor: view.editor, clip: clip, name: "stress-live-top-\(name)-warmup"
+            )
+            saveViewportPNG(
+                editor: view.editor, clip: clip, name: "stress-live-top-\(name)"
+            )
+            // The identical state through the pre-step-A replacement path.
+            view.editor.apply(rows: store.snapshot(.backlog), forceFullRebuild: true)
+            clip.scroll(to: .zero)
+            window.contentView?.layoutSubtreeIfNeeded()
+            view.editor.prepareContent(in: view.editor.visibleRect)
+            saveViewportPNG(
+                editor: view.editor, clip: clip, name: "stress-fullrebuild-top-\(name)"
+            )
+            if needsUndo {
+                try store.dispatch([.undo])
+            }
+        }
+        print("PIXEL_PROBE done at top row \(index)")
+    }
+
+    /// Command lists for the top-row pixel comparison (one entry per action:
+    /// name, commands, post-action caret, whether the action must be undone
+    /// afterwards). The ⌘Z entry carries the toggle; the loop performs the
+    /// undo itself.
+    private static func buildTopActions(
+        store: BoardStore,
+        translator: EditTranslator,
+        rows: [TaskRow],
+        index: Int,
+        rowStart: Int,
+        midCaret: Int
+    ) throws -> [(String, [Command], Int?, Bool)] {
+        var actions: [(String, [Command], Int?, Bool)] = []
+
+        if case let .dispatch(enter, enterCaret, _) = translator.translate(
+            rows: rows,
+            edit: Edit(range: NSRange(location: midCaret, length: 0), replacement: "\n"),
+            caret: midCaret
+        ) {
+            actions.append(("enter_split", enter, enterCaret, true))
+        }
+        if case let .dispatch(back, backCaret, _) = translator.translate(
+            rows: rows,
+            edit: Edit(range: NSRange(location: rowStart - 1, length: 1), replacement: ""),
+            caret: rowStart
+        ) {
+            actions.append(("backspace_merge", back, backCaret, true))
+        }
+        if case let .dispatch(toggle, _, _) = translator.toggleDone(
+            rows: rows, selection: NSRange(location: rowStart, length: 0)
+        ) {
+            actions.append(("checkbox_toggle", toggle, nil, true))
+            actions.append(("cmd_z_undo_move", toggle, nil, false))
+        }
+        return actions
+    }
+
+    /// One row slot at `index`: the fragment's height plus the row gap (the
+    /// allowance the owner set: the tracked row may move by at most one row).
+    private static func rowSlot(_ view: ColumnView, index: Int) -> CGFloat {
+        guard let manager = view.editor.textLayoutManager else {
+            return Layout.rowSpacing + Typography.taskLineHeight
+        }
+        var height: CGFloat?
+        _ = manager.enumerateTextLayoutFragments(
+            from: manager.documentRange.location, options: []
+        ) { fragment in
+            guard let row = view.editor.paragraphIndex(for: fragment.rangeInElement.location)
+            else { return true }
+            if row == index {
+                height = fragment.layoutFragmentFrame.height
+                return false
+            }
+            return true
+        }
+        return (height ?? Typography.taskLineHeight) + Layout.rowSpacing
     }
 
     /// Save the visible part of the editor at @2x for the report.
