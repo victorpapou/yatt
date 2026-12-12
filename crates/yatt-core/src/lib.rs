@@ -107,6 +107,8 @@ pub struct TaskRow {
     pub depth: u32,
     /// Nearest ancestor task's `SectionId`, if any.
     pub parent: Option<String>,
+    /// First line of the task's description; empty when there is none.
+    pub note: String,
 }
 
 #[derive(Clone, Debug)]
@@ -1909,6 +1911,14 @@ fn task_rows(document: &Document) -> Vec<TaskRow> {
             done,
             depth,
             parent,
+            note: sections
+                .iter()
+                .find(|child| {
+                    matches!(child.kind, SectionKind::Text)
+                        && child.parent.as_deref() == Some(section.id.as_str())
+                })
+                .map(|child| child.content.plain_text().lines().next().unwrap_or("").to_owned())
+                .unwrap_or_default(),
         });
     }
     rows

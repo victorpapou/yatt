@@ -41,6 +41,8 @@ pub struct TaskRow {
     pub done: bool,
     pub depth: u32,
     pub parent: Option<String>,
+    /// First line of the task's description; empty when there is none.
+    pub note: String,
 }
 
 /// Pomodoro durations, cycle rule and the two auto-starts
@@ -316,6 +318,11 @@ impl Core {
         with_board(|board| board.can_redo()).unwrap_or(false)
     }
 
+    /// The task's whole description text (empty when there is none).
+    pub fn description(&self, id: String) -> String {
+        with_board(|board| board.description(&id)).unwrap_or_default()
+    }
+
     pub fn children(&self, id: String) -> Vec<TaskRow> {
         with_board(|board| {
             board
@@ -396,6 +403,7 @@ fn task_row(row: CoreTaskRow) -> TaskRow {
         done: row.done,
         depth: row.depth,
         parent: row.parent,
+        note: row.note,
     }
 }
 
