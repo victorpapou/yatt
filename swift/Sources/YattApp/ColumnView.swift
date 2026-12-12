@@ -163,12 +163,28 @@ extension NSAttributedString.Key {
 /// целиком: геометрия строк, переносы и интервалы не меняются.
 private final class CenteredTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at renderingOrigin: CGPoint, in context: CGContext) {
+        // Shift by where TextKit actually put the baseline, not by a formula
+        // of what it should have done: the formula left the text ~0.7 pt
+        // below the Sketch position (owner 2026-12-12, TextCenteringTests).
         let font = NSFont.systemFont(ofSize: Typography.taskSize)
-        let shift = (Typography.taskLineHeight - (font.ascender - font.descender)) / 2
+        var shift: CGFloat = 0
+        if let line = textLineFragments.first {
+            let actual = line.typographicBounds.minY + line.glyphOrigin.y
+            // Cap height centred on the line (and so on the checkbox): the
+            // ascender/descender box rule put the caps ~0.4 pt low.
+            let wanted = line.typographicBounds.minY
+                + Typography.taskLineHeight / 2 + font.capHeight / 2
+            shift = actual - wanted
+        }
+        // No font smoothing: with it AppKit thickens the stems and regular
+        // text reads as medium (owner 2026-12-12: «текст жирнее»).
+        context.saveGState()
+        context.setShouldSmoothFonts(false)
         super.draw(
             at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - shift),
             in: context
         )
+        context.restoreGState()
     }
 }
 
