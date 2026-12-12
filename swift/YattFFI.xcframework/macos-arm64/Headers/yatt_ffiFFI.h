@@ -307,6 +307,11 @@ uint64_t uniffi_yatt_ffi_fn_method_core_dispatch(uint64_t ptr, RustBuffer cmd, R
 void uniffi_yatt_ffi_fn_method_core_flush(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_PAGE
+RustBuffer uniffi_yatt_ffi_fn_method_core_page(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SETTINGS
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SETTINGS
 RustBuffer uniffi_yatt_ffi_fn_method_core_settings(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -317,9 +322,19 @@ RustBuffer uniffi_yatt_ffi_fn_method_core_settings(uint64_t ptr, RustCallStatus 
 RustBuffer uniffi_yatt_ffi_fn_method_core_snapshot(uint64_t ptr, RustBuffer column, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SUBTREE
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SUBTREE
+RustBuffer uniffi_yatt_ffi_fn_method_core_subtree(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SYSTEM_SLEEP
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_SYSTEM_SLEEP
 void uniffi_yatt_ffi_fn_method_core_system_sleep(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_MARKDOWN
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_MARKDOWN
+RustBuffer uniffi_yatt_ffi_fn_method_core_task_markdown(uint64_t ptr, RustBuffer id, int8_t with_ids, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_TASK_TIME
@@ -652,6 +667,12 @@ uint16_t uniffi_yatt_ffi_checksum_method_core_flush(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_PAGE
+uint16_t uniffi_yatt_ffi_checksum_method_core_page(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SETTINGS
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SETTINGS
 uint16_t uniffi_yatt_ffi_checksum_method_core_settings(void
@@ -664,9 +685,21 @@ uint16_t uniffi_yatt_ffi_checksum_method_core_snapshot(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SUBTREE
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SUBTREE
+uint16_t uniffi_yatt_ffi_checksum_method_core_subtree(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SYSTEM_SLEEP
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_SYSTEM_SLEEP
 uint16_t uniffi_yatt_ffi_checksum_method_core_system_sleep(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TASK_MARKDOWN
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_TASK_MARKDOWN
+uint16_t uniffi_yatt_ffi_checksum_method_core_task_markdown(void
     
 );
 #endif

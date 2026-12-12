@@ -634,15 +634,27 @@ public protocol CoreProtocol: AnyObject, Sendable {
     
     func flush() throws 
     
+    /**
+     * The blocks of the task's page.
+     */
+    func page(id: String)  -> [PageBlock]
+    
     func settings()  -> Settings
     
     func snapshot(column: ColumnId)  -> [TaskRow]
+    
+    /**
+     * The task `id` and its descendants.
+     */
+    func subtree(id: String)  -> [TaskRow]
     
     /**
      * The Mac is going to sleep (or the screen locked): finish what ended
      * before now, then pause there.
      */
     func systemSleep() 
+    
+    func taskMarkdown(id: String, withIds: Bool)  -> String?
     
     /**
      * Total, today's time and pomodoro count for a task.
@@ -782,6 +794,19 @@ open func flush()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift)
 }
 }
     
+    /**
+     * The blocks of the task's page.
+     */
+open func page(id: String) -> [PageBlock]  {
+    return try!  FfiConverterSequenceTypePageBlock.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_page(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
 open func settings() -> Settings  {
     return try!  FfiConverterTypeSettings_lift(try! rustCall() {
         uniffiCallStatus in
@@ -802,6 +827,19 @@ open func snapshot(column: ColumnId) -> [TaskRow]  {
 }
     
     /**
+     * The task `id` and its descendants.
+     */
+open func subtree(id: String) -> [TaskRow]  {
+    return try!  FfiConverterSequenceTypeTaskRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_subtree(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The Mac is going to sleep (or the screen locked): finish what ended
      * before now, then pause there.
      */
@@ -811,6 +849,17 @@ open func systemSleep()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+open func taskMarkdown(id: String, withIds: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_task_markdown(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(withIds),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -1146,6 +1195,75 @@ public func FfiConverterTypeCoreListener_lift(_ handle: UInt64) throws -> CoreLi
 }
 
 
+
+
+/**
+ * One block of a task page (mirrors `yatt_core::PageBlock`).
+ */
+public struct PageBlock: Equatable, Hashable {
+    public var id: String
+    public var kind: String
+    public var assetId: String
+    public var name: String
+    public var path: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, kind: String, assetId: String, name: String, path: String) {
+        self.id = id
+        self.kind = kind
+        self.assetId = assetId
+        self.name = name
+        self.path = path
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PageBlock: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePageBlock: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PageBlock {
+        return
+            try PageBlock(
+                id: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterString.read(from: &buf), 
+                assetId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PageBlock, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterString.write(value.assetId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageBlock_lift(_ buf: RustBuffer) throws -> PageBlock {
+    return try FfiConverterTypePageBlock.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePageBlock_lower(_ value: PageBlock) -> RustBuffer {
+    return FfiConverterTypePageBlock.lower(value)
+}
 
 
 public struct Settings: Equatable, Hashable {
@@ -1605,6 +1723,13 @@ public func FfiConverterTypeColumnId_lift(_ buf: RustBuffer) throws -> ColumnId 
 
 public indirect enum Command: Equatable, Hashable {
     
+    /**
+     * Reorder a page block of task `id`: before `before`, or last.
+     */
+    case moveBlock(id: String, block: String, before: String?
+    )
+    case setDone(id: String, done: Bool
+    )
     case batch(commands: [Command]
     )
     case create(column: ColumnId, after: String?, parent: String?, title: String
@@ -1661,56 +1786,62 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .batch(commands: try FfiConverterSequenceTypeCommand.read(from: &buf)
+        case 1: return .moveBlock(id: try FfiConverterString.read(from: &buf), block: try FfiConverterString.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 2: return .create(column: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf), parent: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 2: return .setDone(id: try FfiConverterString.read(from: &buf), done: try FfiConverterBool.read(from: &buf)
         )
         
-        case 3: return .addImage(id: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf)
+        case 3: return .batch(commands: try FfiConverterSequenceTypeCommand.read(from: &buf)
         )
         
-        case 4: return .removeImage(id: try FfiConverterString.read(from: &buf), assetId: try FfiConverterString.read(from: &buf)
+        case 4: return .create(column: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf), parent: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .rename(id: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 5: return .addImage(id: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .toggle(id: try FfiConverterString.read(from: &buf)
+        case 6: return .removeImage(id: try FfiConverterString.read(from: &buf), assetId: try FfiConverterString.read(from: &buf)
         )
         
-        case 7: return .delete(ids: try FfiConverterSequenceString.read(from: &buf)
+        case 7: return .rename(id: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .indent(id: try FfiConverterString.read(from: &buf)
+        case 8: return .toggle(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .outdent(id: try FfiConverterString.read(from: &buf)
+        case 9: return .delete(ids: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 10: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
+        case 10: return .indent(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
+        case 11: return .outdent(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
+        case 12: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 13: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        case 13: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 14: return .timerStartPause
+        case 14: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
+        )
         
-        case 15: return .timerStopwatch
+        case 15: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        )
         
-        case 16: return .timerStop
+        case 16: return .timerStartPause
         
-        case 17: return .timerSkip
+        case 17: return .timerStopwatch
         
-        case 18: return .undo
+        case 18: return .timerStop
         
-        case 19: return .redo
+        case 19: return .timerSkip
+        
+        case 20: return .undo
+        
+        case 21: return .redo
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1720,13 +1851,26 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .batch(commands):
+        case let .moveBlock(id,block,before):
             writeInt(&buf, Int32(1))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterString.write(block, into: &buf)
+            FfiConverterOptionString.write(before, into: &buf)
+            
+        
+        case let .setDone(id,done):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterBool.write(done, into: &buf)
+            
+        
+        case let .batch(commands):
+            writeInt(&buf, Int32(3))
             FfiConverterSequenceTypeCommand.write(commands, into: &buf)
             
         
         case let .create(column,after,parent,title):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(4))
             FfiConverterTypeColumnId.write(column, into: &buf)
             FfiConverterOptionString.write(after, into: &buf)
             FfiConverterOptionString.write(parent, into: &buf)
@@ -1734,87 +1878,87 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             
         
         case let .addImage(id,path):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(path, into: &buf)
             
         
         case let .removeImage(id,assetId):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(assetId, into: &buf)
             
         
         case let .rename(id,title):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(7))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .toggle(id):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(id, into: &buf)
-            
-        
-        case let .delete(ids):
-            writeInt(&buf, Int32(7))
-            FfiConverterSequenceString.write(ids, into: &buf)
-            
-        
-        case let .indent(id):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .outdent(id):
+        case let .delete(ids):
             writeInt(&buf, Int32(9))
+            FfiConverterSequenceString.write(ids, into: &buf)
+            
+        
+        case let .indent(id):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .outdent(id):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .move(ids,to,after):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(12))
             FfiConverterSequenceString.write(ids, into: &buf)
             FfiConverterTypeColumnId.write(to, into: &buf)
             FfiConverterOptionString.write(after, into: &buf)
             
         
         case let .setAutoMoveDone(enabled):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(13))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setWorkingColumn(column):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(14))
             FfiConverterTypeColumnId.write(column, into: &buf)
             
         
         case let .setTimerSettings(settings):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(15))
             FfiConverterTypeTimerSettings.write(settings, into: &buf)
             
         
         case .timerStartPause:
-            writeInt(&buf, Int32(14))
-        
-        
-        case .timerStopwatch:
-            writeInt(&buf, Int32(15))
-        
-        
-        case .timerStop:
             writeInt(&buf, Int32(16))
         
         
-        case .timerSkip:
+        case .timerStopwatch:
             writeInt(&buf, Int32(17))
         
         
-        case .undo:
+        case .timerStop:
             writeInt(&buf, Int32(18))
         
         
-        case .redo:
+        case .timerSkip:
             writeInt(&buf, Int32(19))
+        
+        
+        case .undo:
+            writeInt(&buf, Int32(20))
+        
+        
+        case .redo:
+            writeInt(&buf, Int32(21))
         
         }
     }
@@ -2175,6 +2319,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePageBlock: FfiConverterRustBuffer {
+    typealias SwiftType = [PageBlock]
+
+    public static func write(_ value: [PageBlock], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePageBlock.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PageBlock] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PageBlock]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePageBlock.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTaskRow: FfiConverterRustBuffer {
     typealias SwiftType = [TaskRow]
 
@@ -2277,13 +2446,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yatt_ffi_checksum_method_core_flush() != 34401) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_yatt_ffi_checksum_method_core_page() != 19275) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_yatt_ffi_checksum_method_core_settings() != 43589) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_method_core_snapshot() != 13971) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_yatt_ffi_checksum_method_core_subtree() != 48877) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_yatt_ffi_checksum_method_core_system_sleep() != 41586) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_core_task_markdown() != 25768) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_method_core_task_time() != 50883) {

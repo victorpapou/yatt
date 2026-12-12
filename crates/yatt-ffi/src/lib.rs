@@ -92,8 +92,28 @@ pub struct TimerState {
     pub active_task_ids: Vec<String>,
 }
 
+/// One block of a task page (mirrors `yatt_core::PageBlock`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct PageBlock {
+    pub id: String,
+    pub kind: String,
+    pub asset_id: String,
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum Command {
+    /// Reorder a page block of task `id`: before `before`, or last.
+    MoveBlock {
+        id: String,
+        block: String,
+        before: Option<String>,
+    },
+    SetDone {
+        id: String,
+        done: bool,
+    },
     Batch {
         commands: Vec<Command>,
     },
@@ -334,6 +354,34 @@ impl Core {
         .unwrap_or_default()
     }
 
+    /// The task `id` and its descendants.
+    pub fn subtree(&self, id: String) -> Vec<TaskRow> {
+        with_board(|board| board.subtree(&id).into_iter().map(task_row).collect())
+            .unwrap_or_default()
+    }
+
+    /// The blocks of the task's page.
+    pub fn page(&self, id: String) -> Vec<PageBlock> {
+        with_board(|board| {
+            board
+                .page(&id)
+                .into_iter()
+                .map(|b| PageBlock {
+                    id: b.id,
+                    kind: b.kind,
+                    asset_id: b.asset_id,
+                    name: b.name,
+                    path: b.path,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn task_markdown(&self, id: String, with_ids: bool) -> Option<String> {
+        with_board(|board| board.task_markdown(&id, with_ids)).unwrap_or_default()
+    }
+
     pub fn dispatch(&self, cmd: Command) -> Result<u64, CoreError> {
         let command_id = with_board(|board| board.dispatch(to_core_command(cmd)))?
             .map_err(map_error)?;
@@ -423,6 +471,8 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             parent,
             title,
         },
+        Command::MoveBlock { id, block, before } => CoreCommand::MoveBlock { id, block, before },
+        Command::SetDone { id, done } => CoreCommand::SetDone { id, done },
         Command::Rename { id, title } => CoreCommand::Rename { id, title },
         Command::AddImage { id, path } => CoreCommand::AddImage { id, path },
         Command::RemoveImage { id, asset_id } => CoreCommand::RemoveImage { id, asset_id },
