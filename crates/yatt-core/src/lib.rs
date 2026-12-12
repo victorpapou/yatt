@@ -133,6 +133,12 @@ pub enum Command {
         id: String,
         title: String,
     },
+    /// Sets the task's description: plain text kept as a `Text` child block of
+    /// the task's section (empty text removes it). Subtasks stay untouched.
+    SetDescription {
+        id: String,
+        text: String,
+    },
     Toggle {
         id: String,
     },
@@ -286,6 +292,7 @@ fn is_batch_command(command: &Command) -> bool {
         command,
         Command::Create { .. }
             | Command::Rename { .. }
+            | Command::SetDescription { .. }
             | Command::Toggle { .. }
             | Command::Delete { .. }
             | Command::Indent { .. }
@@ -390,6 +397,16 @@ impl Board {
     /// Whether the shared history stack has something to redo.
     pub fn can_redo(&self) -> bool {
         !self.redo_ops.is_empty()
+    }
+
+    /// The task's description text (its `Text` child block), empty if none.
+    pub fn description(&self, id: &str) -> String {
+        for column in ColumnId::ALL {
+            if let Some(section) = find_section(self.docs.get(column), id) {
+                return description_of(self.docs.get(column), &section.id);
+            }
+        }
+        String::new()
     }
 
     /// Direct child tasks of `id`, in order. Searches every column.
@@ -527,6 +544,7 @@ impl Board {
             }
             Command::Create { .. }
             | Command::Rename { .. }
+            | Command::SetDescription { .. }
             | Command::Toggle { .. }
             | Command::Delete { .. }
             | Command::Indent { .. }
@@ -626,6 +644,7 @@ impl Board {
             match command {
                 Command::Create { column, .. } => columns.push(*column),
                 Command::Rename { id, .. }
+                | Command::SetDescription { id, .. }
                 | Command::Toggle { id }
                 | Command::Indent { id }
                 | Command::Outdent { id } => {
@@ -766,6 +785,21 @@ impl Board {
                 }
                 Ok(touched)
             }
+            Command::SetDescription { id, text } => {
+                let (column, _) = Self::locate(docs, id)?;
+                let touched = vec![column];
+                {
+                    let doc = docs.get_mut(column);
+                    doc.stop_capturing();
+                    let needs_group = !open.contains(&column);
+                    if needs_group {
+                        open.push(column);
+                        doc.begin_history_group();
+                    }
+                    set_description(doc, id, text)?;
+                }
+                Ok(touched)
+            }
             Command::Toggle { id } => {
                 let (column, section) = Self::locate(docs, id)?;
                 let mut touched = vec![column];
@@ -894,6 +928,10 @@ impl Board {
             let tmp = path.with_extension("ydoc.tmp");
             fs::write(&tmp, &bytes).map_err(storage)?;
             fs::rename(&tmp, &path).map_err(storage)?;
+            // A readable copy for people and agents; `.ydoc` stays the source
+            // of truth and this file is never read back.
+            let md = self.dir.join(format!("{}.md", column.file_name()));
+            fs::write(&md, self.docs.get(column).markdown()).map_err(storage)?;
             self.dirty[column.index()] = false;
         }
         // The timer state is persisted too, so a quit without further ticks
@@ -1724,6 +1762,57 @@ fn rename(document: &mut Document, id: &str, title: &str) -> Result<(), CoreErro
     document.set_content(id, &content).map_err(invalid)
 }
 
+/// The `Text` child block that holds a task's description.
+fn description_block(document: &Document, id: &str) -> Option<Section> {
+    document
+        .children(Some(id))
+        .into_iter()
+        .find(|section| matches!(section.kind, SectionKind::Text))
+}
+
+fn description_of(document: &Document, id: &str) -> String {
+    description_block(document, id)
+        .map(|section| section.content.plain_text())
+        .unwrap_or_default()
+}
+
+fn description_content(text: &str) -> RichDocument {
+    RichDocument {
+        version: RICH_DOCUMENT_VERSION,
+        blocks: text.split('\n').map(RichNode::paragraph).collect(),
+    }
+}
+
+fn set_description(document: &mut Document, id: &str, text: &str) -> Result<(), CoreError> {
+    let task = find_section(document, id).ok_or(CoreError::NotFound)?;
+    if !task.kind.is_list_item() {
+        return Err(CoreError::InvalidMove);
+    }
+    let existing = description_block(document, id);
+    if text.is_empty() {
+        if let Some(block) = existing {
+            document.remove_section(&block.id).map_err(invalid)?;
+        }
+        return Ok(());
+    }
+    let content = description_content(text);
+    match existing {
+        Some(block) => document.set_content(&block.id, &content).map_err(invalid),
+        None => {
+            // Before the subtask list, so the description reads first.
+            let first = document.children(Some(id)).first().map(|s| s.id.clone());
+            document
+                .insert_block(
+                    Some(id),
+                    first.as_deref(),
+                    &BlockSpec { kind: SectionKind::Text, content, children: vec![] },
+                )
+                .map(|_| ())
+                .map_err(invalid)
+        }
+    }
+}
+
 /// Promote subtasks of a task that are about to be deleted together with it
 /// (or that are deleted in the same batch) but were not part of the deletion
 /// themselves: they move up one level — to the deleted task's parent — instead
@@ -1919,6 +2008,56 @@ mod tests {
         let rows = board.snapshot(ColumnId::Backlog);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "renamed");
+    }
+
+    #[test]
+    fn description_is_a_text_block_beside_subtasks() {
+        let (mut board, dir) = temp_board();
+        let create = |board: &mut Board, parent: Option<String>, title: &str| {
+            board
+                .dispatch(Command::Create {
+                    column: ColumnId::Backlog,
+                    after: None,
+                    parent,
+                    title: title.into(),
+                })
+                .unwrap();
+        };
+        create(&mut board, None, "task");
+        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        create(&mut board, Some(id.clone()), "sub");
+        assert_eq!(board.description(&id), "");
+
+        board
+            .dispatch(Command::SetDescription { id: id.clone(), text: "line one\nline two".into() })
+            .unwrap();
+        assert_eq!(board.description(&id), "line one\nline two");
+        // The description is not a task row; the subtask is untouched.
+        let rows = board.snapshot(ColumnId::Backlog);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(board.children(&id).len(), 1);
+
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(board.description(&id), "");
+        board.dispatch(Command::Redo).unwrap();
+        assert_eq!(board.description(&id), "line one\nline two");
+
+        board
+            .dispatch(Command::SetDescription { id: id.clone(), text: String::new() })
+            .unwrap();
+        assert_eq!(board.description(&id), "");
+        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
+
+        // Survives a restart.
+        board
+            .dispatch(Command::SetDescription { id: id.clone(), text: "kept".into() })
+            .unwrap();
+        board.flush().unwrap();
+        let md = fs::read_to_string(dir.join("columns").join("backlog.md")).unwrap();
+        assert!(md.contains("kept") && md.contains("sub"), "{md}");
+        drop(board);
+        let board = Board::open(&dir).unwrap();
+        assert_eq!(board.description(&id), "kept");
     }
 
     #[test]

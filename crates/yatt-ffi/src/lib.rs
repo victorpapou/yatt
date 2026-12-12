@@ -101,6 +101,10 @@ pub enum Command {
         parent: Option<String>,
         title: String,
     },
+    SetDescription {
+        id: String,
+        text: String,
+    },
     Rename {
         id: String,
         title: String,
@@ -412,6 +416,7 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             title,
         },
         Command::Rename { id, title } => CoreCommand::Rename { id, title },
+        Command::SetDescription { id, text } => CoreCommand::SetDescription { id, text },
         Command::Toggle { id } => CoreCommand::Toggle { id },
         Command::Delete { ids } => CoreCommand::Delete { ids },
         Command::Indent { id } => CoreCommand::Indent { id },
