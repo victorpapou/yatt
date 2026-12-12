@@ -22,58 +22,64 @@ enum TaskImages {
         // inactive, light theme). Owner 2026-12-12: «пробуй маски».
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         defer { context.endTransparencyLayer() }
-        let pad = Layout.imageStackPad
-        if paths.count >= 2 {
-            drawStack(Array(paths.prefix(3)), at: point, background: background, wiggle: wiggle, in: context)
-            return
+        for (index, item) in layout(paths).enumerated() {
+            context.saveGState()
+            context.translateBy(x: point.x + item.rect.midX, y: point.y + item.rect.midY)
+            // Sketch turns counter-clockwise for positive angles; the view is flipped.
+            context.rotate(by: -item.degrees * .pi / 180 + shake(wiggle, index))
+            drawImage(
+                item.path, in: item.rect.offsetBy(dx: -item.rect.midX, dy: -item.rect.midY),
+                radius: paths.count == 1 ? Layout.imageRadius : Layout.imageStackRadius,
+                background: background, context: context
+            )
+            context.restoreGState()
         }
-        // One image: the frame's height, its own proportions.
-        guard let path = paths.first else { return }
-        let size = fitted(path, in: CGSize(width: 216, height: Layout.imageSingleSize.height))
-        let rect = CGRect(x: point.x, y: point.y + pad, width: size.width, height: size.height)
-        context.saveGState()
-        context.translateBy(x: rect.midX, y: rect.midY)
-        context.rotate(by: shake(wiggle, 0))
-        drawImage(
-            path, in: rect.offsetBy(dx: -rect.midX, dy: -rect.midY),
-            radius: Layout.imageRadius, background: background, context: context
-        )
-        context.restoreGState()
     }
 
-    /// The largest size with the picture's proportions inside `box`.
-    static func fitted(_ path: String, in box: CGSize) -> CGSize {
-        guard let size = thumbnail(path)?.size, size.width > 0, size.height > 0 else { return box }
-        let scale = min(box.width / size.width, box.height / size.height)
+    /// The owner's rule (2026-12-12): every picture is inscribed in a circle
+    /// of one diameter, so wide and tall ones weigh the same. Its diagonal is
+    /// the diameter; its proportions are its own.
+    static func inscribed(_ path: String) -> CGSize {
+        let diameter = Layout.imageCircleDiameter
+        guard let size = thumbnail(path)?.size, size.width > 0, size.height > 0 else {
+            return CGSize(width: diameter * 0.8, height: diameter * 0.6)
+        }
+        let scale = diameter / hypot(size.width, size.height)
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
-    /// Sketch: front image straight at (20, 20), the others turned +6° (45.9, 12)
-    /// and −5° (1.6, 3.5); all 82×40. Centres below come from those frames.
+    /// Where each picture goes, back to front, in block coordinates: the
+    /// leftmost starts at x = 0, the highest at the stack's top padding.
+    private static func layout(_ paths: [String]) -> [(path: String, rect: CGRect, degrees: CGFloat)] {
+        let shown = Array(paths.prefix(3))
+        // Centres relative to the front picture, and its turn.
+        let places: [(dx: CGFloat, dy: CGFloat, degrees: CGFloat)] = [(0, 0, 0), (20, -5, 6), (-14, -9, -5)]
+        let items = zip(shown, places).map { path, place in
+            let size = inscribed(path)
+            return (
+                path: path,
+                rect: CGRect(x: place.dx - size.width / 2, y: place.dy - size.height / 2, width: size.width, height: size.height),
+                degrees: place.degrees
+            )
+        }
+        let left = items.map(\.rect.minX).min() ?? 0
+        let top = items.map(\.rect.minY).min() ?? 0
+        return items.reversed().map {
+            ($0.path, $0.rect.offsetBy(dx: -left, dy: Layout.imageStackPad - top), $0.degrees)
+        }
+    }
+
+    /// Gap plus pictures: the room a task with images needs under its text.
+    static func blockHeight(_ paths: [String]) -> CGFloat {
+        guard !paths.isEmpty else { return 0 }
+        let bottom = layout(paths).map(\.rect.maxY).max() ?? 0
+        return ceil(Layout.imageGap + bottom + Layout.imageStackPad)
+    }
+
     /// ±1.5° at ~7 Hz, each image out of phase with the next (iOS jiggle).
     private static func shake(_ clock: Double?, _ index: Int) -> CGFloat {
         guard let clock else { return 0 }
         return CGFloat(sin(clock * 2 * .pi * 7 + Double(index) * 1.9)) * 1.5 * .pi / 180
-    }
-
-    private static func drawStack(_ paths: [String], at point: CGPoint, background: NSColor, wiggle: Double?, in context: CGContext) {
-        // Back to front: −5° (third), +6° (second), straight (first).
-        var layers: [(path: String, center: CGPoint, degrees: CGFloat)] = []
-        if paths.count > 2 { layers.append((paths[2], CGPoint(x: 36.5, y: 20.7), -5)) }
-        layers.append((paths[1], CGPoint(x: 74.5, y: 28.0), 6))
-        layers.append((paths[0], CGPoint(x: 52.3, y: 34.9), 0))
-        // The stack starts at the text's edge, whatever the pictures' widths.
-        let left = layers.map { $0.center.x - fitted($0.path, in: Layout.imageStackSize).width / 2 }.min() ?? 0
-        for (index, layer) in layers.enumerated() {
-            context.saveGState()
-            context.translateBy(x: point.x - left + layer.center.x, y: point.y + layer.center.y)
-            // Sketch turns counter-clockwise for positive angles; the view is flipped.
-            context.rotate(by: -layer.degrees * .pi / 180 + shake(wiggle, index))
-            let size = fitted(layer.path, in: Layout.imageStackSize)
-            let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
-            drawImage(layer.path, in: rect, radius: Layout.imageStackRadius, background: background, context: context)
-            context.restoreGState()
-        }
     }
 
     /// A rounded rectangle with continuous (squircle) corners, like

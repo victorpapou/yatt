@@ -164,10 +164,9 @@ public enum Layout {
     /// Sketch Check States → Image: the images sit under the text after a gap
     /// of 10 in a stack with 4 pt padding top and bottom (64 high).
     public static let imageGap: CGFloat = 10
-    public static let imageStackHeight: CGFloat = 56
     public static let imageStackPad: CGFloat = 4
-    /// Sketch Image: one image 120×56, radius 12, 2 pt border in the card colour.
-    public static let imageSingleSize = CGSize(width: 120, height: 48)
+    /// Every task picture is inscribed in a circle of this diameter.
+    public static let imageCircleDiameter: CGFloat = 76
     public static let imageRadius: CGFloat = 12
     /// Sketch «Картинка» (2026-12-12): three borders, bottom to top — 2 pt
     /// Outside in the window fill (#1e1e1e), 0.5 pt Outside #121212, 1 pt
@@ -177,10 +176,7 @@ public enum Layout {
     public static let imageRimWidth: CGFloat = 1
     /// Sketch Image Copy: three and more images as a stack of 82×40, radius 8,
     /// front one straight, the others turned +6° and −5°.
-    public static let imageStackSize = CGSize(width: 70, height: 34)
     public static let imageStackRadius: CGFloat = 8
-    /// Gap-plus-stack height added under a task that has images.
-    public static var imageBlockHeight: CGFloat { imageGap + imageStackHeight }
     /// Sketch: линия дерева на x=20 от края ряда (Path AB20B530: x=7.5+0.5
     /// в контейнере на x=12) — центр чекбокса родительского уровня.
     public static let treeLineXFromRow: CGFloat = 20

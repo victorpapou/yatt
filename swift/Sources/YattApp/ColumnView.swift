@@ -444,7 +444,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // Subtasks in the pane read as a list in prose (owner 2026-12-12);
         // the column keeps its own gap.
         (isPage && index > 0 ? 8 : Layout.rowSpacing)
-            + (list[index].images.isEmpty ? 0 : Layout.imageBlockHeight)
+            + TaskImages.blockHeight(list[index].images)
             + (isTitleRow(index) && list.count > 1 ? Self.subtasksHeaderHeight : 0)
     }
 
