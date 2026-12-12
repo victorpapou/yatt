@@ -18,7 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var engine: TimerEngine?
     private var statusBar: StatusBarTimer?
     private let notifications = PomodoroNotifications()
-    private let durationsMenu = DurationsMenu()
+    /// The v1 durations popover (GlassMenu + DurationPicker), created lazily
+    /// once, as v1 keeps it for the app's lifetime (the quirk: the drums are
+    /// not re-synced from the settings window afterwards).
+    private var durationsPopover: (menu: GlassMenu, picker: DurationPicker)?
     private var settingsWindow: SettingsWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -98,27 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene.board.onPomodoro = { [weak self] in
             self?.dispatchTimer(pomodoroButtonCommand(self?.engine?.lastState))
         }
-        scene.board.onPomodoroMenu = { [weak self] in self?.showDurationsMenu() }
-
-        durationsMenu.onPreset = { [weak self] work, breakMin in
-            self?.applyTimerSettings {
-                $0.workSecs = work * 60
-                $0.shortBreakSecs = breakMin * 60
-            }
-        }
-        durationsMenu.onWork = { [weak self] minutes in
-            self?.applyTimerSettings { $0.workSecs = minutes * 60 }
-        }
-        durationsMenu.onBreak = { [weak self] minutes in
-            self?.applyTimerSettings { $0.shortBreakSecs = minutes * 60 }
-        }
-        durationsMenu.onLongBreak = { [weak self] minutes in
-            self?.applyTimerSettings { $0.longBreakSecs = minutes * 60 }
-        }
-        durationsMenu.onLongBreakEvery = { [weak self] value in
-            self?.applyTimerSettings { $0.longBreakEvery = value }
-        }
-        durationsMenu.onOpenSettings = { [weak self] in self?.showSettings() }
+        scene.board.onPomodoroMenu = { [weak self] in self?.showDurationsPopover() }
 
         settingsWindow = SettingsWindow()
         settingsWindow?.onTimerSettings = { [weak self] settings in
@@ -129,6 +112,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         engine.start()
+
+        // Dev aid (v1 `YATT_PICKER`): open the durations popover on its own
+        // for hover tests.
+        if ProcessInfo.processInfo.environment["YATT_PICKER"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.showDurationsPopover()
+            }
+        }
     }
 
     /// Publishes a timer state to the header and the status bar. The state
@@ -190,12 +181,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dispatchTimer(.setTimerSettings(settings: settings))
     }
 
-    private func showDurationsMenu() {
+    /// Opens (or closes) the v1 durations popover under the 🍅 pill. The
+    /// picker carries only the two drums and «Настройки помидора…» — as in
+    /// v1, the long-break rules live in the settings.
+    private func showDurationsPopover() {
         guard let store, let scene else { return }
-        durationsMenu.show(
-            anchorView: scene.board.pomodoroAnchorView,
-            settings: store.settings.timer
-        )
+        if durationsPopover == nil {
+            let picker = DurationPicker(
+                workMinutes: store.settings.timer.workSecs / 60,
+                breakMinutes: store.settings.timer.shortBreakSecs / 60
+            )
+            picker.onDurations = { [weak self] work, breakMin in
+                self?.applyTimerSettings {
+                    $0.workSecs = work * 60
+                    $0.shortBreakSecs = breakMin * 60
+                }
+            }
+            picker.onOpenSettings = { [weak self] in self?.showSettings() }
+            let menu = GlassMenu(
+                content: picker.root,
+                width: DurationPicker.width,
+                height: DurationPicker.height
+            )
+            durationsPopover = (menu, picker)
+        }
+        durationsPopover?.menu.toggle(anchor: scene.board.pomodoroAnchorView)
     }
 
     @objc func showSettingsAction(_ sender: Any?) {

@@ -100,7 +100,7 @@ final class BoardView: NSView {
     var onAvatar: (() -> Void)?
     var onPlay: (() -> Void)?
     var onPomodoro: (() -> Void)?
-    /// Tap on the pill's chevron — the durations menu (phase 4c).
+    /// Tap on the pill's chevron — the durations popover (phase 4c/4d).
     var onPomodoroMenu: (() -> Void)?
 
     /// The pill the durations menu anchors to.
@@ -251,7 +251,7 @@ final class BoardView: NSView {
         playButton.setAction { [weak self] in self?.onPlay?() }
         pomodoroButton.setAction { [weak self] in self?.onPomodoro?() }
         // The 🍅 pill has two tap targets (owner phase 4c): the tomato
-        // starts or pauses, the chevron opens the durations menu. A click
+        // starts or pauses, the chevron opens the durations popover. A click
         // on the padding runs the whole-button action (start or pause).
         pomodoroButton.onGlyphTap = { [weak self] index in
             guard let self else { return }
