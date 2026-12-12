@@ -1189,11 +1189,19 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let hitTask = hitParagraph >= firstRowParagraph
             && hitParagraph - firstRowParagraph < rows.count
         super.mouseDown(with: event)
-        // The inspector opens on double-click or ⌘-click only (owner decision);
-        // a single click places the cursor, a checkbox click toggles (above).
-        if hitTask, (event.clickCount >= 2 || event.modifierFlags.contains(.command)) {
+        // The inspector opens on ⌘-click only (owner decision; phase 4d:
+        // a double click is the native word selection — no column rebuild,
+        // no scroll change, no inspector). A single click places the cursor,
+        // a checkbox click toggles (above).
+        if inspectorTapOpens(on: event, hitTask: hitTask) {
             onTaskTap?()
         }
+    }
+
+    /// Pure tap decision (unit-tested): the inspector opens on ⌘-click on a
+    /// task. A double click is the native word selection instead.
+    func inspectorTapOpens(on event: NSEvent, hitTask: Bool) -> Bool {
+        hitTask && event.modifierFlags.contains(.command)
     }
 
     private func checkboxRow(at point: NSPoint) -> TaskRow? {
