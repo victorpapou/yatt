@@ -29,7 +29,14 @@ public enum Decision: Equatable, Sendable {
     case dispatch([Command], caretAfter: Int, expectedText: String)
 }
 
-/// Maps raw text edits in one column to Rust commands.
+/// What one editor shows: a whole column, or one task's page (the task's
+/// title as the first line, its subtasks below).
+public enum EditScope: Equatable, Sendable {
+    case column(ColumnId)
+    case task(rootId: String, column: ColumnId)
+}
+
+/// Maps raw text edits in one column (or task page) to Rust commands.
 ///
 /// Pure Swift: no AppKit, no text view. The column text is the rows' titles in
 /// snapshot order joined by `"\n"`. In `.backlog` a virtual empty first line
@@ -43,9 +50,25 @@ public struct EditTranslator: Sendable {
     /// The column's one UI rule besides title and icon.
     private let showsPlaceholder: Bool
 
+    /// The page's task in `.task` scope: the first row, which the editor can
+    /// retitle but never delete or move out from under.
+    private let rootId: String?
+
     public init(column: ColumnId) {
-        self.column = column
-        self.showsPlaceholder = column.presentation.showsPlaceholder
+        self.init(scope: .column(column))
+    }
+
+    public init(scope: EditScope) {
+        switch scope {
+        case let .column(column):
+            self.column = column
+            self.showsPlaceholder = column.presentation.showsPlaceholder
+            self.rootId = nil
+        case let .task(rootId, column):
+            self.column = column
+            self.showsPlaceholder = false
+            self.rootId = rootId
+        }
     }
 
     /// The one entry point for text edits: typing, pasting, Enter (a `"\n"`),
@@ -85,11 +108,22 @@ public struct EditTranslator: Sendable {
         // its placeholder again. Without this the first task would survive
         // with its title intact.
         if edit.range.location == 0, end >= total {
+            // A task page keeps its task: only the subtasks go.
+            if let rootId, replacement.isEmpty, let root = rows.first, root.id == rootId {
+                let rest = rows.dropFirst().map(\.id)
+                return .dispatch(
+                    rest.isEmpty ? [] : [.delete(ids: Array(rest))],
+                    caretAfter: root.title.utf16.count,
+                    expectedText: render(titles: [root.title])
+                )
+            }
+            if rootId == nil {
             return .dispatch(
                 [.delete(ids: rows.map(\.id))],
                 caretAfter: 0,
                 expectedText: render(titles: [])
             )
+            }
         }
 
         if let placeholderIndex = lines.firstIndex(where: { $0.row == nil }) {
@@ -156,9 +190,11 @@ public struct EditTranslator: Sendable {
         var commands: [Command] = []
         for index in touchedRowIndices(lines: lines, selection: selection) {
             guard let row = lines[index].row else { continue }
+            if row.id == rootId { continue }
             if outdent {
-                // A top-level task cannot be outdented further.
-                if row.depth > 0 {
+                // A top-level task cannot be outdented further, nor a page's
+                // direct subtask.
+                if row.depth > 0, row.parent != rootId || rootId == nil {
                     commands.append(.outdent(id: row.id))
                 }
             } else if canIndent(index: index, lines: lines) {
@@ -375,8 +411,10 @@ public struct EditTranslator: Sendable {
         // otherwise create after the anchor, which lands after its subtree.
         // Reverse creation keeps the pasted line order: each new task is
         // inserted right after the same anchor (or at the top of the subtasks).
-        let createAfter: String? = hasSubtasks ? nil : startRow.id
-        let createParent: String? = hasSubtasks ? startRow.id : startRow.parent
+        // A page's title never gets siblings: Enter there adds a subtask.
+        let adoptsNewLines = hasSubtasks || startRow.id == rootId
+        let createAfter: String? = adoptsNewLines ? nil : startRow.id
+        let createParent: String? = adoptsNewLines ? startRow.id : startRow.parent
         for body in bodies.reversed() {
             commands.append(
                 .create(column: column, after: createAfter, parent: createParent, title: body)
