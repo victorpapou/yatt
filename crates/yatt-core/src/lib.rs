@@ -1814,12 +1814,9 @@ fn insert_media(
         return Err(CoreError::InvalidMove);
     }
     let content = attachment.to_content().map_err(invalid)?;
-    // After the earlier images, before the subtask list.
-    let before = document
-        .children(Some(id))
-        .into_iter()
-        .find(|section| matches!(section.kind, SectionKind::List { .. }))
-        .map(|section| section.id);
+    // Always last in the task, after the earlier images and the subtasks
+    // (owner 2026-12-12: «в тексте ее вставляем последней всегда»).
+    let before: Option<String> = None;
     document
         .insert_block(
             Some(id),
@@ -2102,6 +2099,8 @@ mod tests {
         board.flush().unwrap();
         let md = fs::read_to_string(dir.join("columns").join("backlog.md")).unwrap();
         assert!(md.contains("asset://") && md.contains("sub"), "{md}");
+        // Images go last in the task's text, after the subtask.
+        assert!(md.find("sub") < md.find("asset://"), "{md}");
         drop(board);
         let board = Board::open(&dir).unwrap();
         assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);

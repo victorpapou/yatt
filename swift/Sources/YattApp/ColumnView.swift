@@ -333,7 +333,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             // coarse or impossible.
             applyDiffed(effective, fullText: attributed, forceFullRebuild: forceFullRebuild)
         }
+        // Images change neither the text nor the paragraph attributes when
+        // their count keeps the same reserved height (1 → 2), so TextKit would
+        // not repaint: do it here.
+        let imagesChanged = rows.map(\.images) != effective.map(\.images)
         rows = effective
+        if imagesChanged { needsDisplay = true }
         paragraphStarts = computeParagraphStarts(text)
         refreshHeight()
         // The echo of our own `Rename` has landed: nothing left to send.
