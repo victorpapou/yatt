@@ -77,6 +77,13 @@ final class GlassMenu {
     private var monitor: Any?
     private var motion: Animated?
     private let clock = DisplayClock()
+    /// Tokens of the app-wide observers (kept the menu's whole life; each
+    /// handler checks whether the menu is open, so they no-op otherwise).
+    // nonisolated: the tokens die with the menu (removal is thread-safe).
+    nonisolated(unsafe) private var centerObservers: [NSObjectProtocol] = []
+    /// Tokens of the host-window observers (installed per open, removed per
+    /// close, so a shut menu watches nothing).
+    nonisolated(unsafe) private var hostObservers: [NSObjectProtocol] = []
 
     /// A popover of the same glass and motion around arbitrary `content`
     /// (`width`×`height`), centred under its trigger (v1 `GlassMenu.custom`).
@@ -124,6 +131,10 @@ final class GlassMenu {
         // Warm the motion up at shut state, as v1 does at assemble.
         _ = motionValue()
         panel.orderOut(nil)
+        // The shuts a transient NSPopover also does but the v1 monitor does
+        // not cover (v1 relied on `hidesOnDeactivate` alone, which only hid
+        // the panel and left the monitor and the open flag behind).
+        addLifetimeObservers()
     }
 
     /// The one state the menu animates to: open or shut. Each change runs
@@ -176,7 +187,11 @@ final class GlassMenu {
         motion.to(open ? 1.0 : 0.0, done: done)
     }
 
+    /// Shuts the menu. A no-op when it is not open, so a second close —
+    /// from Esc and a resign in the same moment — removes nothing twice.
     func close() {
+        guard open else { return }
+        unwatchHost()
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
@@ -218,6 +233,73 @@ final class GlassMenu {
         }
         setOpen(true)
         addMonitor()
+        watchHost(win)
+    }
+
+    /// App-wide shuts of a transient NSPopover: the app resigning active
+    /// (⌘Tab, hide, another app taking focus) and another window of this
+    /// app taking key (⌘`, a click in a sibling window — a click is already
+    /// covered by the event monitor, this catches the keyboard paths too).
+    /// Installed once, for the menu's whole life: each fires only while the
+    /// menu is open, and the panel taking key over its host is ignored, so
+    /// the popover does not shut itself on its own open (the host resigning
+    /// key to the panel posts no become-key of a foreign window).
+    /// A plain box the strict concurrency checker trusts to carry a
+    /// main-thread-only notification into the main actor (the observer
+    /// runs on the main queue, so the crossing is only on paper).
+    private struct MainThreadBox<T>: @unchecked Sendable {
+        let value: T
+    }
+
+    private func addLifetimeObservers() {
+        let center = NotificationCenter.default
+        centerObservers.append(center.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.close() }
+        })
+        centerObservers.append(center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let note = MainThreadBox(value: note)
+            MainActor.assumeIsolated {
+                guard let self, self.open, let window = note.value.object as? NSWindow,
+                        window !== self.panel else { return }
+                self.close()
+            }
+        })
+    }
+
+    /// The host window going away shuts the popover, as a native one does:
+    /// the host closing or miniaturising (its children hide with it).
+    private func watchHost(_ host: NSWindow) {
+        unwatchHost()
+        let center = NotificationCenter.default
+        for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+            hostObservers.append(center.addObserver(
+                forName: name, object: host, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.close() }
+            })
+        }
+    }
+
+    private func unwatchHost() {
+        let center = NotificationCenter.default
+        for token in hostObservers {
+            center.removeObserver(token)
+        }
+        hostObservers.removeAll()
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for token in centerObservers {
+            center.removeObserver(token)
+        }
+        for token in hostObservers {
+            center.removeObserver(token)
+        }
     }
 
     /// A click elsewhere or Esc shuts it (v1's local event monitor).

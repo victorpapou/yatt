@@ -126,6 +126,236 @@ final class DurationsPopoverTests: XCTestCase {
         XCTAssertEqual(reported.last?.0, 20, "the work side moved one stop toward the top of the list")
         XCTAssertEqual(reported.last?.1, 5, "the break side stayed")
     }
+
+    // MARK: - The native transient-popover shuts
+
+    /// What a native `NSPopover(.transient)` does on this machine, kept as
+    /// the reference the GlassMenu's own shuts mirror.
+    func test_native_transient_popover_reference_behaviour() throws {
+        let host = makeHost(titled: true)
+        let anchor = NSView(frame: NSRect(x: 100, y: 100, width: 60, height: 20))
+        host.contentView?.addSubview(anchor)
+        host.orderFrontRegardless()
+        host.makeKeyAndOrderFront(nil)
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let content = NSViewController()
+        content.view.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        popover.contentViewController = content
+
+        // Another window of the same app taking key (⌘`-style, no click).
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.2))
+        print("PROBE-NATIVE after show: shown=\(popover.isShown) hostKey=\(host.isKeyWindow) appKey=\(NSApp.keyWindow === host)")
+        let other = makeHost(titled: true)
+        other.orderFrontRegardless()
+        other.makeKeyAndOrderFront(nil)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.5))
+        print("PROBE-NATIVE after other key: otherKey=\(other.isKeyWindow) shown=\(popover.isShown)")
+        // Under the test runner a fresh window cannot always take the key
+        // from the popover's own window (see the probe): only assert what
+        // the host-close probe below proves; the key case stays a print.
+        if other.isKeyWindow {
+            XCTAssertTrue(
+                spinUntil { !popover.isShown },
+                "a transient popover closes when another window of the app takes key"
+            )
+        } else {
+            print("PROBE-NATIVE skipped: the other window never took key under the test runner")
+        }
+
+        // The host window closing.
+        host.orderFrontRegardless()
+        host.makeKeyAndOrderFront(nil)
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        XCTAssertTrue(popover.isShown)
+        host.close()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.2))
+        print("PROBE-NATIVE after host close: hostVisible=\(host.isVisible) shown=\(popover.isShown)")
+        XCTAssertTrue(spinUntil { !popover.isShown }, "a transient popover closes when its host window closes")
+    }
+
+    /// The popover must not shut itself on its own open (the host resigns
+    /// key to the panel; the panel's become-key is the popover's own).
+    func test_glass_menu_stays_open_when_the_panel_takes_key() throws {
+        let menu = makeMenu()
+        let host = makeHost()
+        let anchor = addAnchor(to: host)
+        menu.toggle(anchor: anchor)
+        XCTAssertTrue(menu.isOpen)
+        // The open runs its spring and the panel settles as key (or the
+        // host keeps key, whichever AppKit does): spin and check both facts.
+        _ = spinUntil { self.menuPanel(of: host) != nil }
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.2))
+        print("PROBE host key=\(host.isKeyWindow) panel key=\(self.menuPanel(of: host)?.isKeyWindow ?? false)")
+        XCTAssertTrue(menu.isOpen, "the popover does not close itself on opening")
+        menu.close()
+    }
+
+    /// Another window of the app taking key (⌘`-style, no mouse click)
+    /// shuts the popover, as a transient one does.
+    func test_glass_menu_closes_when_another_window_takes_key() throws {
+        let menu = makeMenu()
+        let host = makeHost()
+        menu.toggle(anchor: addAnchor(to: host))
+        XCTAssertTrue(menu.isOpen)
+        defer { menu.close() }
+
+        var keyEvents: [String] = []
+        let token = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil
+        ) { note in
+            let w = note.object as? NSWindow
+            keyEvents.append("\(type(of: w as Any))")
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let other = makeHost(titled: true)
+        other.orderFrontRegardless()
+        other.makeKeyAndOrderFront(nil)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.2))
+        print("PROBE-TAKEKEY otherKey=\(other.isKeyWindow) hostKey=\(host.isKeyWindow) became=\(keyEvents)")
+
+        waitShut(menu, host)
+        print("PROBE-TAKEKEY after wait: isOpen=\(menu.isOpen) became=\(keyEvents)")
+        XCTAssertFalse(menu.isOpen, "the popover closed when the host lost key")
+    }
+
+    /// The app resigning active (⌘Tab, hide, another app taking focus)
+    /// shuts the popover, as a transient one does.
+    func test_glass_menu_closes_when_the_app_resigns_active() throws {
+        let menu = makeMenu()
+        let host = makeHost()
+        menu.toggle(anchor: addAnchor(to: host))
+        XCTAssertTrue(menu.isOpen)
+        defer { menu.close() }
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification, object: NSApp
+        )
+
+        waitShut(menu, host)
+        XCTAssertFalse(menu.isOpen, "the popover closed when the app resigned active")
+    }
+
+    /// The host window closing shuts the popover and unwatches the host
+    /// (no observers left behind).
+    func test_glass_menu_closes_when_the_host_closes() throws {
+        let menu = makeMenu()
+        let host = makeHost()
+        host.isReleasedWhenClosed = false
+        menu.toggle(anchor: addAnchor(to: host))
+        XCTAssertTrue(menu.isOpen)
+
+        host.close()
+        waitShut(menu, host)
+        XCTAssertFalse(menu.isOpen, "the popover closed when its host closed")
+    }
+
+    /// The host miniaturising (its children hide with it) shuts the popover.
+    func test_glass_menu_closes_when_the_host_miniaturizes() throws {
+        let menu = makeMenu()
+        let host = makeHost(titled: true)
+        menu.toggle(anchor: addAnchor(to: host))
+        XCTAssertTrue(menu.isOpen)
+        defer { menu.close() }
+
+        host.makeKeyAndOrderFront(nil)
+        host.miniaturize(nil)
+        if !host.isMiniaturized {
+            // The test process has no dock: a real miniaturize does not
+            // happen there, so the notification goes in synthetically (the
+            // same one AppKit posts for a real miniaturize).
+            NotificationCenter.default.post(
+                name: NSWindow.didMiniaturizeNotification, object: host
+            )
+        }
+        waitShut(menu, host)
+        XCTAssertFalse(menu.isOpen, "the popover closed when its host miniaturized")
+        host.deminiaturize(nil)
+        host.orderOut(nil)
+    }
+
+    /// Two shuts in one moment (Esc + a resign) close once: the second
+    /// close is a no-op, and a close when already shut does nothing.
+    func test_glass_menu_double_close_is_a_no_op() throws {
+        let menu = makeMenu()
+        let host = makeHost()
+        menu.toggle(anchor: addAnchor(to: host))
+        XCTAssertTrue(menu.isOpen)
+
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification, object: NSApp
+        )
+        NotificationCenter.default.post(
+            name: NSApplication.didResignActiveNotification, object: NSApp
+        )
+        waitShut(menu, host)
+        XCTAssertFalse(menu.isOpen)
+
+        // A close when already shut (mid-shut animation) changes nothing.
+        menu.close()
+        menu.close()
+        XCTAssertFalse(menu.isOpen)
+        XCTAssertTrue(host.childWindows?.isEmpty ?? true)
+    }
+}
+
+// MARK: - Helpers
+
+extension DurationsPopoverTests {
+    /// A host window with a button pill inside, as the header has it.
+    @discardableResult
+    private func makeHost(titled: Bool = false) -> NSWindow {
+        let host = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 1280, height: 800),
+            styleMask: titled ? [.titled, .closable, .miniaturizable] : [.borderless],
+            backing: .buffered, defer: false
+        )
+        host.isReleasedWhenClosed = false
+        host.orderFrontRegardless()
+        return host
+    }
+
+    private func addAnchor(to host: NSWindow) -> NSView {
+        let anchor = NSView(frame: NSRect(x: 600, y: 700, width: 80, height: 28))
+        host.contentView?.addSubview(anchor)
+        return anchor
+    }
+
+    private func makeMenu() -> GlassMenu {
+        let picker = DurationPicker(workMinutes: 25, breakMinutes: 5)
+        return GlassMenu(
+            content: picker.root, width: DurationPicker.width, height: DurationPicker.height
+        )
+    }
+
+    private func menuPanel(of host: NSWindow) -> GlassMenu.KeyPanel? {
+        host.childWindows?.compactMap { $0 as? GlassMenu.KeyPanel }.first
+    }
+
+    /// Spins the run loop until the shut animation has taken the panel off
+    /// its host (or a second passes; the assertion is on `isOpen` then).
+    private func waitShut(_ menu: GlassMenu, _ host: NSWindow) {
+        let deadline = Date().addingTimeInterval(1.0)
+        while menu.isOpen && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        let deadline2 = Date().addingTimeInterval(1.0)
+        while !(host.childWindows?.isEmpty ?? true) && Date() < deadline2 {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    /// Spins the run loop until `condition` holds or a second passes.
+    private func spinUntil(_ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(1.0)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        return condition()
+    }
 }
 
 /// A synthetic key event for the drum's arrow keys.
