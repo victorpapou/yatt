@@ -630,6 +630,11 @@ public protocol CoreProtocol: AnyObject, Sendable {
     
     func children(id: String)  -> [TaskRow]
     
+    /**
+     * The task's whole description text (empty when there is none).
+     */
+    func description(id: String)  -> String
+    
     func dispatch(cmd: Command) throws  -> UInt64
     
     func flush() throws 
@@ -758,6 +763,19 @@ open func children(id: String) -> [TaskRow]  {
     return try!  FfiConverterSequenceTypeTaskRow.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_yatt_ffi_fn_method_core_children(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The task's whole description text (empty when there is none).
+     */
+open func description(id: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_description(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(id),uniffiCallStatus
     )
@@ -1219,6 +1237,10 @@ public struct TaskRow: Equatable, Hashable {
     public var done: Bool
     public var depth: UInt32
     public var parent: String?
+    /**
+     * First line of the task's description; empty when there is none.
+     */
+    public var note: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -1228,13 +1250,17 @@ public struct TaskRow: Equatable, Hashable {
          */id: String, 
         /**
          * ULID stored in the task content attrs; stable across columns.
-         */taskId: String, title: String, done: Bool, depth: UInt32, parent: String?) {
+         */taskId: String, title: String, done: Bool, depth: UInt32, parent: String?, 
+        /**
+         * First line of the task's description; empty when there is none.
+         */note: String) {
         self.id = id
         self.taskId = taskId
         self.title = title
         self.done = done
         self.depth = depth
         self.parent = parent
+        self.note = note
     }
 
     
@@ -1258,7 +1284,8 @@ public struct FfiConverterTypeTaskRow: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 done: FfiConverterBool.read(from: &buf), 
                 depth: FfiConverterUInt32.read(from: &buf), 
-                parent: FfiConverterOptionString.read(from: &buf)
+                parent: FfiConverterOptionString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -1269,6 +1296,7 @@ public struct FfiConverterTypeTaskRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.done, into: &buf)
         FfiConverterUInt32.write(value.depth, into: &buf)
         FfiConverterOptionString.write(value.parent, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
     }
 }
 
@@ -1599,6 +1627,8 @@ public indirect enum Command: Equatable, Hashable {
     )
     case create(column: ColumnId, after: String?, parent: String?, title: String
     )
+    case setDescription(id: String, text: String
+    )
     case rename(id: String, title: String
     )
     case toggle(id: String
@@ -1650,44 +1680,47 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         case 2: return .create(column: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf), parent: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .rename(id: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 3: return .setDescription(id: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 4: return .toggle(id: try FfiConverterString.read(from: &buf)
+        case 4: return .rename(id: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .delete(ids: try FfiConverterSequenceString.read(from: &buf)
+        case 5: return .toggle(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .indent(id: try FfiConverterString.read(from: &buf)
+        case 6: return .delete(ids: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 7: return .outdent(id: try FfiConverterString.read(from: &buf)
+        case 7: return .indent(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
+        case 8: return .outdent(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
+        case 9: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 10: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
+        case 10: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 11: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        case 11: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
         )
         
-        case 12: return .timerStartPause
+        case 12: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        )
         
-        case 13: return .timerStopwatch
+        case 13: return .timerStartPause
         
-        case 14: return .timerStop
+        case 14: return .timerStopwatch
         
-        case 15: return .timerSkip
+        case 15: return .timerStop
         
-        case 16: return .undo
+        case 16: return .timerSkip
         
-        case 17: return .redo
+        case 17: return .undo
+        
+        case 18: return .redo
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1710,76 +1743,82 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             FfiConverterString.write(title, into: &buf)
             
         
-        case let .rename(id,title):
+        case let .setDescription(id,text):
             writeInt(&buf, Int32(3))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .rename(id,title):
+            writeInt(&buf, Int32(4))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .toggle(id):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .delete(ids):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterSequenceString.write(ids, into: &buf)
             
         
         case let .indent(id):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(id, into: &buf)
-            
-        
-        case let .outdent(id):
             writeInt(&buf, Int32(7))
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .move(ids,to,after):
+        case let .outdent(id):
             writeInt(&buf, Int32(8))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .move(ids,to,after):
+            writeInt(&buf, Int32(9))
             FfiConverterSequenceString.write(ids, into: &buf)
             FfiConverterTypeColumnId.write(to, into: &buf)
             FfiConverterOptionString.write(after, into: &buf)
             
         
         case let .setAutoMoveDone(enabled):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setWorkingColumn(column):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterTypeColumnId.write(column, into: &buf)
             
         
         case let .setTimerSettings(settings):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterTypeTimerSettings.write(settings, into: &buf)
             
         
         case .timerStartPause:
-            writeInt(&buf, Int32(12))
-        
-        
-        case .timerStopwatch:
             writeInt(&buf, Int32(13))
         
         
-        case .timerStop:
+        case .timerStopwatch:
             writeInt(&buf, Int32(14))
         
         
-        case .timerSkip:
+        case .timerStop:
             writeInt(&buf, Int32(15))
         
         
-        case .undo:
+        case .timerSkip:
             writeInt(&buf, Int32(16))
         
         
-        case .redo:
+        case .undo:
             writeInt(&buf, Int32(17))
+        
+        
+        case .redo:
+            writeInt(&buf, Int32(18))
         
         }
     }
@@ -2234,6 +2273,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_method_core_children() != 26400) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_core_description() != 15582) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_method_core_dispatch() != 38968) {

@@ -17,7 +17,7 @@ final class ColumnTextDiffTests: XCTestCase {
     ) -> TaskRow {
         TaskRow(
             id: id, taskId: id.uppercased(), title: title, done: done,
-            depth: depth, parent: nil
+            depth: depth, parent: nil, note: ""
         )
     }
 

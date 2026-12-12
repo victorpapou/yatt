@@ -18,7 +18,7 @@ final class EditTranslatorTests: XCTestCase {
         parent: String? = nil,
         done: Bool = false
     ) -> TaskRow {
-        TaskRow(id: id, taskId: id.uppercased(), title: title, done: done, depth: depth, parent: parent)
+        TaskRow(id: id, taskId: id.uppercased(), title: title, done: done, depth: depth, parent: parent, note: "")
     }
 
     private func edit(_ location: Int, _ length: Int, _ replacement: String) -> Edit {
@@ -32,7 +32,7 @@ final class EditTranslatorTests: XCTestCase {
     ) {
         for command in commands {
             switch command {
-            case .create, .rename, .toggle, .delete, .indent, .outdent, .move:
+            case .create, .rename, .setDescription, .toggle, .delete, .indent, .outdent, .move:
                 break
             case .batch, .setAutoMoveDone, .setWorkingColumn, .setTimerSettings,
                 .timerStartPause, .timerStopwatch, .timerStop, .timerSkip, .undo, .redo:

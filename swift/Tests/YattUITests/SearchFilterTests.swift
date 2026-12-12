@@ -10,7 +10,7 @@ import XCTest
 /// the v1 search glass) is a manual check.
 final class SearchFilterTests: XCTestCase {
     private func row(_ id: String, title: String, parent: String? = nil) -> TaskRow {
-        TaskRow(id: id, taskId: "01J\(id)", title: title, done: false, depth: parent == nil ? 0 : 1, parent: parent)
+        TaskRow(id: id, taskId: "01J\(id)", title: title, done: false, depth: parent == nil ? 0 : 1, parent: parent, note: "")
     }
 
     func test_blank_text_shows_everything() {
