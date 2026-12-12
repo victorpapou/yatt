@@ -171,7 +171,7 @@ private final class PaneImageView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(roundedRect: bounds, xRadius: Layout.imageRadius, yRadius: Layout.imageRadius).addClip()
+        TaskImages.continuous(bounds, Layout.imageRadius).addClip()
         image.draw(
             in: bounds, from: .zero, operation: .sourceOver, fraction: 1,
             respectFlipped: true, hints: nil

@@ -12,7 +12,7 @@ enum TaskImages {
     /// the gap below the text). The view is flipped (y grows downwards).
     static func draw(paths: [String], at point: CGPoint, background: NSColor, in context: CGContext) {
         let pad = Layout.imageStackPad
-        if paths.count >= 3 {
+        if paths.count >= 2 {
             drawStack(Array(paths.prefix(3)), at: point, background: background, in: context)
             return
         }
@@ -34,11 +34,10 @@ enum TaskImages {
     private static func drawStack(_ paths: [String], at point: CGPoint, background: NSColor, in context: CGContext) {
         let size = Layout.imageStackSize
         // Back to front: −5° (third), +6° (second), straight (first).
-        let layers: [(path: String, center: CGPoint, degrees: CGFloat)] = [
-            (paths[2], CGPoint(x: 42.6, y: 23.5), -5),
-            (paths[1], CGPoint(x: 86.9, y: 32), 6),
-            (paths[0], CGPoint(x: 61, y: 40), 0),
-        ]
+        var layers: [(path: String, center: CGPoint, degrees: CGFloat)] = []
+        if paths.count > 2 { layers.append((paths[2], CGPoint(x: 42.6, y: 23.5), -5)) }
+        layers.append((paths[1], CGPoint(x: 86.9, y: 32), 6))
+        layers.append((paths[0], CGPoint(x: 61, y: 40), 0))
         for layer in layers {
             context.saveGState()
             context.translateBy(x: point.x + layer.center.x, y: point.y + layer.center.y)
@@ -50,13 +49,33 @@ enum TaskImages {
         }
     }
 
+    /// A rounded rectangle with continuous (squircle) corners, like
+    /// `CALayer.cornerCurve = .continuous`.
+    static func continuous(_ r: CGRect, _ radius: CGFloat) -> NSBezierPath {
+        let rad = min(radius, min(r.width, r.height) / 2)
+        let k = min(rad * 1.528665, min(r.width, r.height) / 2)  // where the curve starts
+        let p = NSBezierPath()
+        let (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
+        // Each corner: line to (corner - k), cubic to (corner - k) on the other
+        // side, with control points pulled toward the corner (Apple's ratio).
+        let b = k * 0.36
+        p.move(to: CGPoint(x: x0 + k, y: y0))
+        p.line(to: CGPoint(x: x1 - k, y: y0))
+        p.curve(to: CGPoint(x: x1, y: y0 + k), controlPoint1: CGPoint(x: x1 - b, y: y0), controlPoint2: CGPoint(x: x1, y: y0 + b))
+        p.line(to: CGPoint(x: x1, y: y1 - k))
+        p.curve(to: CGPoint(x: x1 - k, y: y1), controlPoint1: CGPoint(x: x1, y: y1 - b), controlPoint2: CGPoint(x: x1 - b, y: y1))
+        p.line(to: CGPoint(x: x0 + k, y: y1))
+        p.curve(to: CGPoint(x: x0, y: y1 - k), controlPoint1: CGPoint(x: x0 + b, y: y1), controlPoint2: CGPoint(x: x0, y: y1 - b))
+        p.line(to: CGPoint(x: x0, y: y0 + k))
+        p.curve(to: CGPoint(x: x0 + k, y: y0), controlPoint1: CGPoint(x: x0, y: y0 + b), controlPoint2: CGPoint(x: x0 + b, y: y0))
+        p.close()
+        return p
+    }
+
     /// A ring of `width` just outside `rect` (corner radius grows with it).
     private static func ring(_ rect: CGRect, radius: CGFloat, width: CGFloat, color: NSColor) {
-        let path = NSBezierPath(
-            roundedRect: rect.insetBy(dx: -width, dy: -width),
-            xRadius: radius + width, yRadius: radius + width
-        )
-        path.append(NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius))
+        let path = continuous(rect.insetBy(dx: -width, dy: -width), radius + width)
+        path.append(continuous(rect, radius))
         path.windingRule = .evenOdd
         color.setFill()
         path.fill()
@@ -65,7 +84,7 @@ enum TaskImages {
     private static func drawImage(
         _ path: String, in rect: CGRect, radius: CGFloat, background: NSColor, context: CGContext
     ) {
-        let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        let shape = continuous(rect, radius)
         NSGraphicsContext.saveGraphicsState()
         shape.addClip()
         if let image = thumbnail(path) {
@@ -91,9 +110,9 @@ enum TaskImages {
         // and a 1 pt rim Inside in white 25%.
         ring(rect, radius: radius, width: Layout.imageBorderWidth, color: background)
         ring(rect, radius: radius, width: Layout.imageHairWidth, color: Palette.imageHair)
-        let rim = NSBezierPath(
-            roundedRect: rect.insetBy(dx: Layout.imageRimWidth / 2, dy: Layout.imageRimWidth / 2),
-            xRadius: radius - Layout.imageRimWidth / 2, yRadius: radius - Layout.imageRimWidth / 2
+        let rim = continuous(
+            rect.insetBy(dx: Layout.imageRimWidth / 2, dy: Layout.imageRimWidth / 2),
+            radius - Layout.imageRimWidth / 2
         )
         rim.lineWidth = Layout.imageRimWidth
         Palette.imageRim.setStroke()
