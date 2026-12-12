@@ -139,8 +139,8 @@ public enum Layout {
     public static let listPadX: CGFloat = 12
     /// Sketch: первый ряд на y=8 в Stack 2 (E23DAE5F) внутри Scroll View —
     /// верхний отступ списка 8 (было 12 до правки 2026-12-11).
-    /// 2026-12-12: «py можно сильно больше у колонки» — 24 (was 8).
-    public static let listPadY: CGFloat = 24
+    /// 2026-12-12: «py можно сильно больше у колонки» — 24, then «давай 20».
+    public static let listPadY: CGFloat = 20
     public static let listInnerPadX: CGFloat = 4
     public static let rowGap: CGFloat = 4
     public static let rowPadX: CGFloat = 8
