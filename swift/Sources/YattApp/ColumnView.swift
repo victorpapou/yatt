@@ -1418,6 +1418,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         state: CheckboxState,
         in context: CGContext
     ) {
+        // Snap to device pixels: at a fractional origin the fill and the
+        // border antialias over different pixels and a half-pixel fringe
+        // shows on the selection (owner bug 2026-12-12).
+        let rect = backingAlignedRect(rect, options: .alignAllEdgesNearest)
         let radius = Layout.checkboxRadius
         // Sketch: рамка 1.5 Inside (BB52AB61, DC7F33F1) — путь на 0.75 от
         // края, штрих 1.5 закрывает полосу 0…1.5 от края.
@@ -1430,8 +1434,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         )
         let border = CGPath(
             roundedRect: rect.insetBy(dx: borderInset, dy: borderInset),
-            cornerWidth: radius,
-            cornerHeight: radius,
+            cornerWidth: radius - borderInset,
+            cornerHeight: radius - borderInset,
             transform: nil
         )
 
