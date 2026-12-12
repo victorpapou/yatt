@@ -303,6 +303,8 @@ final class BoardView: NSView {
     /// editor of this board.
     private func focusedColumnEditor() -> ColumnTextView? {
         guard let editor = window?.firstResponder as? ColumnTextView else { return nil }
+        // The inspector page restores its own caret and flushes its rename.
+        if editor.pageTaskId != nil { return editor }
         var view: NSView? = editor
         while let current = view {
             if current === self { return editor }

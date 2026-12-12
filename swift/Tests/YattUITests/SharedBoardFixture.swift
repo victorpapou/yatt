@@ -26,10 +26,13 @@ enum SharedBoardFixture {
     /// Deletes every task in every column.
     static func clearBoard() {
         for column in ColumnId.all {
-            let rows = store.snapshot(column)
+            // Deleting a parent takes its subtasks: name only the roots.
+            store.reloadAll()
+            let rows = store.snapshot(column).filter { $0.depth == 0 }
             if !rows.isEmpty {
                 try? store.dispatch([.delete(ids: rows.map(\.id))])
             }
+            store.reloadAll()
         }
     }
 

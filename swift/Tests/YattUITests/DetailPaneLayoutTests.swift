@@ -7,6 +7,15 @@ import XCTest
 /// pane used to hand its content height to Auto Layout as a requirement.
 @MainActor
 final class DetailPaneLayoutTests: XCTestCase {
+    private static func task(_ title: String, sub: String) throws -> String {
+        SharedBoardFixture.clearBoard()
+        SharedBoardFixture.create(title, in: .inProgress)
+        let store = SharedBoardFixture.store
+        let root = store.snapshot(.inProgress)[0]
+        try store.dispatch([.create(column: .inProgress, after: nil, parent: root.id, title: sub)])
+        return root.taskId
+    }
+
     func test_tall_image_scrolls_and_leaves_the_window_size_alone() throws {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 5000, bitsPerSample: 8,
@@ -27,7 +36,8 @@ final class DetailPaneLayoutTests: XCTestCase {
         window.contentView = pane
         let before = window.frame.size
 
-        pane.show(title: "Task", subtasks: [("sub", false)], images: [url.path, url.path])
+        let id = try Self.task("Task", sub: "sub")
+        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store, images: [url.path, url.path])
         pane.layoutSubtreeIfNeeded()
         window.layoutIfNeeded()
 
@@ -42,7 +52,8 @@ final class DetailPaneLayoutTests: XCTestCase {
     func test_long_text_does_not_set_a_minimum_width() {
         let pane = DetailPaneView()
         let long = String(repeating: "очень длинное название ", count: 20)
-        pane.show(title: long, subtasks: [(long, false)], images: [])
+        let id = try! Self.task(long, sub: long)
+        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store, images: [])
         pane.frame = NSRect(x: 0, y: 0, width: 350, height: 600)
         pane.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(pane.fittingSize.width, 350)

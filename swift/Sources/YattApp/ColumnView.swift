@@ -166,14 +166,24 @@ private final class CenteredTextLayoutFragment: NSTextLayoutFragment {
         // Shift by where TextKit actually put the baseline, not by a formula
         // of what it should have done: the formula left the text ~0.7 pt
         // below the Sketch position (owner 2026-12-12, TextCenteringTests).
-        let font = NSFont.systemFont(ofSize: Typography.taskSize)
+        var font = NSFont.systemFont(ofSize: Typography.taskSize)
+        var lineHeight = Typography.taskLineHeight
+        // A task page's title has its own font and line height.
+        if let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0 {
+            if let own = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont { font = own }
+            if let style = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+               style.maximumLineHeight > 0
+            {
+                lineHeight = style.maximumLineHeight
+            }
+        }
         var shift: CGFloat = 0
         if let line = textLineFragments.first {
             let actual = line.typographicBounds.minY + line.glyphOrigin.y
             // Cap height centred on the line (and so on the checkbox): the
             // ascender/descender box rule put the caps ~0.4 pt low.
             let wanted = line.typographicBounds.minY
-                + Typography.taskLineHeight / 2 + font.capHeight / 2
+                + lineHeight / 2 + font.capHeight / 2
             shift = actual - wanted
         }
         // No font smoothing: with it AppKit thickens the stems and regular
@@ -223,9 +233,14 @@ private final class DecorationOverlay: NSView {
 }
 
 final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerDelegate {
-    let column: ColumnId
+    /// The column shown; in page mode, the column that holds the task.
+    private(set) var column: ColumnId
     private let store: BoardStore
-    private let translator: EditTranslator
+    private var translator: EditTranslator
+    /// Page mode (the inspector): this task's title as the first line, its
+    /// subtasks below. `nil` for a board column.
+    let pageTaskId: String?
+    private var isPage: Bool { pageTaskId != nil }
 
     /// Last snapshot shown in this column, in paragraph order.
     private var rows: [TaskRow] = []
@@ -254,16 +269,17 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     /// The column's one UI rule besides title and icon (see `ColumnPresentation`).
     private var showsPlaceholder: Bool {
-        column.presentation.showsPlaceholder
+        !isPage && column.presentation.showsPlaceholder
     }
 
     /// Paragraph index of the first task row: 1 in the Backlog, where the
     /// virtual placeholder is the empty paragraph 0; 0 elsewhere.
     private var firstRowParagraph: Int { showsPlaceholder ? 1 : 0 }
 
-    init(column: ColumnId, store: BoardStore) {
+    init(column: ColumnId, store: BoardStore, pageTaskId: String? = nil) {
         self.column = column
         self.store = store
+        self.pageTaskId = pageTaskId
         self.translator = EditTranslator(column: column)
 
         // TextKit 2 stack. `NSTextView(frame:textContainer:)` adopts the
@@ -309,8 +325,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // listPadY 8 + rowPadY 8 (Sketch: Scroll View 0,52 → Stack 2 12,0 →
         // Basic 6C325A2F y=8 → Stack 3 y=8 → текст): первая строка на 16 pt
         // ниже шапки. По горизонтали listPadX 12 + listInnerPadX 4.
-        textContainerInset = NSSize(width: Layout.listPadX + Layout.listInnerPadX,
-                                    height: Layout.listPadY + Layout.rowPadY)
+        textContainerInset = isPage
+            ? .zero
+            : NSSize(width: Layout.listPadX + Layout.listInnerPadX,
+                     height: Layout.listPadY + Layout.rowPadY)
         textContainer?.lineFragmentPadding = 0
         textContainer?.widthTracksTextView = true
         textContainer?.heightTracksTextView = false
@@ -336,6 +354,77 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         in textElement: NSTextElement
     ) -> NSTextLayoutFragment {
         CenteredTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
+    }
+
+    // MARK: - Rows
+
+    /// The rows this editor shows, fresh from the store. In page mode: the
+    /// task and its descendants, depths counted from the task, its pictures
+    /// left out (the pane shows them below); empty when the task is gone.
+    func fetchRows() -> [TaskRow] {
+        guard let pageTaskId else { return store.snapshot(column) }
+        for candidate in ColumnId.all {
+            let all = store.snapshot(candidate)
+            guard let start = all.firstIndex(where: { $0.taskId == pageTaskId }) else { continue }
+            let depth = all[start].depth
+            var page = [all[start]]
+            for row in all[(start + 1)...] {
+                if row.depth <= depth { break }
+                page.append(row)
+            }
+            column = candidate
+            translator = EditTranslator(scope: .task(rootId: page[0].id, column: candidate))
+            page[0].images = []
+            page[0].parent = nil
+            for index in page.indices { page[index].depth -= depth }
+            return page
+        }
+        return []
+    }
+
+    /// The indent level drawn: a page's direct subtasks sit flat under it.
+    private func visualDepth(_ index: Int) -> Int {
+        let depth = Int(rows[index].depth)
+        return isPage ? max(0, depth - 1) : depth
+    }
+
+    private func isTitleRow(_ index: Int) -> Bool { isPage && index == 0 }
+
+    private func lineHeight(_ index: Int) -> CGFloat {
+        isTitleRow(index) ? Typography.detailTitleLineHeight : Typography.taskLineHeight
+    }
+
+    private func font(_ index: Int) -> NSFont {
+        isTitleRow(index)
+            ? .systemFont(ofSize: Typography.detailTitleSize, weight: .semibold)
+            : .systemFont(ofSize: Typography.taskSize)
+    }
+
+    /// Room under a row: the common gap, its pictures, and under a page's
+    /// title the «Подзадачи» header.
+    private func spacingAfter(_ index: Int, in list: [TaskRow]) -> CGFloat {
+        Layout.rowSpacing
+            + (list[index].images.isEmpty ? 0 : Layout.imageBlockHeight)
+            + (isTitleRow(index) && list.count > 1 ? Self.subtasksHeaderHeight : 0)
+    }
+
+    private static let subtasksHeaderHeight: CGFloat = 48
+
+    /// Attributes of the row's paragraph.
+    private func rowAttributes(_ index: Int, in list: [TaskRow]) -> [NSAttributedString.Key: Any] {
+        let depth = Int(list[index].depth)
+        var attributes = attributes(
+            forDepth: isPage ? max(0, depth - 1) : depth,
+            spacingAfter: spacingAfter(index, in: list)
+        )
+        if isTitleRow(index), let style = attributes[.paragraphStyle] as? NSMutableParagraphStyle {
+            style.minimumLineHeight = lineHeight(index)
+            style.maximumLineHeight = lineHeight(index)
+            attributes[.font] = font(index)
+        }
+        attributes[.yattTaskId] = list[index].taskId
+        attributes[.yattDepth] = depth
+        return attributes
     }
 
     // MARK: - Snapshot -> text
@@ -471,7 +560,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         // Owner rule (2026-12-12): the pending rename is stored by TaskId;
         // the SectionId for the command is resolved on the fresh snapshot.
-        guard let row = store.snapshot(column).first(where: { $0.taskId == pending.taskId })
+        guard let row = fetchRows().first(where: { $0.taskId == pending.taskId })
         else { return }
         if row.title == pending.title { return }
         do {
@@ -495,7 +584,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             guard let self else { return }
             // Resolve the TaskId on the fresh snapshot inside the dispatch
             // (owner rule 2026-12-12).
-            guard let row = self.store.snapshot(self.column)
+            guard let row = self.fetchRows()
                 .first(where: { $0.taskId == pending.taskId })
             else { return }
             if row.title == pending.title { return }
@@ -521,17 +610,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // Rows start after the placeholder's leading newline in the Backlog.
         var start = firstRowParagraph
 
-        for row in rows {
+        for (index, row) in rows.enumerated() {
             let titleLength = (row.title as NSString).length
             // Один зазор между всеми соседними строками (владелец
             // 2026-12-12: «между всеми 8»): карточка→карточка,
             // родитель→первая подзадача и подзадача→подзадача одинаковы.
             // A task with images keeps room for them under its text.
-            let spacingAfter = Layout.rowSpacing
-                + (row.images.isEmpty ? 0 : Layout.imageBlockHeight)
-            var attributes = attributes(forDepth: Int(row.depth), spacingAfter: spacingAfter)
-            attributes[.yattTaskId] = row.taskId
-            attributes[.yattDepth] = Int(row.depth)
+            let attributes = rowAttributes(index, in: rows)
 
             if titleLength > 0 {
                 result.addAttributes(
@@ -590,6 +675,19 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 
     private func refreshHeight(viewportHeight: CGFloat? = nil) {
+        if isPage, let layoutManager = textLayoutManager {
+            // A page is short and sits inside the pane's scroll view: lay it
+            // out in full and take exactly its height.
+            layoutManager.ensureLayout(for: layoutManager.documentRange)
+            let height = max(
+                Typography.detailTitleLineHeight,
+                ceil(layoutManager.usageBoundsForTextContainer.maxY)
+            )
+            if abs(frame.height - height) > 0.5 {
+                frame.size.height = height
+            }
+            return
+        }
         // TextKit 2 lays out only what the viewport needs (the scroll view
         // drives it); no full-document layout pass here — forcing one cost
         // ~100 ms at 500 rows (stress spike 2d). The document height comes
@@ -836,7 +934,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         if let pending {
             // Owner rule (2026-12-12): the pending rename is stored by
             // TaskId; resolve the fresh SectionId right before the dispatch.
-            let row = store.snapshot(column).first(where: { $0.taskId == pending.taskId })
+            let row = fetchRows().first(where: { $0.taskId == pending.taskId })
             let skip = row.map { row in
                 all.contains(where: { command in
                     if case let .rename(id, _) = command { return id == row.id }
@@ -932,6 +1030,15 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// this editor holds the focus.
     func performUndo(redo: Bool) {
         flushPendingRename()
+        if isPage {
+            do {
+                try store.dispatch([redo ? .redo : .undo])
+            } catch {
+                NSSound.beep()
+                store.reloadAll()
+            }
+            return
+        }
         // Owner rule (2026-12-12): references are TaskId-based. An undone
         // cross-column move recreates the section with a fresh SectionId, so
         // the row the undo brought back is matched by TaskId.
@@ -1191,6 +1298,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             return false
         }
         guard !touchedRows.isEmpty else { return false }
+        // A page does not move its task across the board.
+        if isPage, action == #selector(menuMoveTo(_:)) || action == #selector(menuMoveToNeighbor(_:)) {
+            return false
+        }
 
         switch action {
         case #selector(menuMoveTo(_:)):
@@ -1313,18 +1424,45 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         else { return nil }
         let index = paragraph - firstRowParagraph
 
-        let depth = CGFloat(rows[index].depth)
-        let rect = CGRect(
-            x: textContainerOrigin.x + checkboxLead + depth * Layout.nestingStep,
-            y: textContainerOrigin.y + fragment.layoutFragmentFrame.minY
-                + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
-            width: Layout.checkboxSize,
-            height: Layout.checkboxSize
+        let rect = checkboxRect(
+            index, lineTop: textContainerOrigin.y + fragment.layoutFragmentFrame.minY,
+            originX: textContainerOrigin.x
         )
         return rect.contains(point) ? rows[index] : nil
     }
 
     // MARK: - Decoration
+
+    /// A page's title checkbox stands in for an icon, sized to the title.
+    private func checkboxRect(_ index: Int, lineTop: CGFloat, originX: CGFloat) -> CGRect {
+        let size = isTitleRow(index) ? Layout.checkboxSize + 4 : Layout.checkboxSize
+        let depth = CGFloat(visualDepth(index))
+        return CGRect(
+            x: originX + checkboxLead + depth * Layout.nestingStep
+                - (size - Layout.checkboxSize) / 2,
+            y: lineTop + (lineHeight(index) - size) / 2,
+            width: size, height: size
+        )
+    }
+
+    /// «Подзадачи» and its dashed rule in the room under a page's title.
+    private func drawSubtasksHeader(top: CGFloat, originX: CGFloat) {
+        NSAttributedString(
+            string: "Подзадачи",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: Typography.detailTaskSize),
+                .foregroundColor: Palette.textSecondary,
+            ]
+        ).draw(at: CGPoint(x: originX, y: top + 12))
+        let path = NSBezierPath()
+        let y = top + 40.5
+        path.move(to: NSPoint(x: originX, y: y))
+        path.line(to: NSPoint(x: bounds.width, y: y))
+        path.lineWidth = 1
+        path.setLineDash([4, 4], count: 2, phase: 0)
+        Palette.divider.setStroke()
+        path.stroke()
+    }
 
     /// Draw the checkbox and the subtask tree line for one paragraph.
     /// `origin` is the paragraph's fragment origin in view coordinates.
@@ -1337,7 +1475,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         guard rowIndex < rows.count else { return }
 
         let isPlaceholder = rowIndex < 0
-        let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[rowIndex].depth)
+        let depth: CGFloat = isPlaceholder ? 0 : CGFloat(visualDepth(rowIndex))
         // The empty line under the caret shows the hint, and its checkbox
         // stays inactive like the placeholder's (owner 2026-12-12).
         let empty = !isPlaceholder
@@ -1349,18 +1487,28 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             ? .placeholder
             : (rows[rowIndex].done ? .checked : .unchecked)
 
-        let rect = CGRect(
-            x: origin.x + checkboxLead + depth * Layout.nestingStep,
-            y: origin.y + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
-            width: Layout.checkboxSize,
-            height: Layout.checkboxSize
-        )
+        let rect = isPlaceholder
+            ? CGRect(
+                x: origin.x + checkboxLead,
+                y: origin.y + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+                width: Layout.checkboxSize, height: Layout.checkboxSize
+            )
+            : checkboxRect(rowIndex, lineTop: origin.y, originX: origin.x)
         drawCheckbox(rect, state: state, in: context)
+        if rowIndex >= 0, isTitleRow(rowIndex), rows.count > 1 {
+            drawSubtasksHeader(
+                top: origin.y + max(textHeight, lineHeight(rowIndex)) + Layout.rowSpacing,
+                originX: origin.x
+            )
+        }
         if depth > 0 {
             drawTreeLine(depth: depth, row: rowIndex, origin: origin, in: context)
         }
         if hinted {
-            drawEmptyHint(x: origin.x + textLead + depth * Layout.nestingStep, lineTop: origin.y)
+            drawEmptyHint(
+                x: origin.x + textLead + depth * Layout.nestingStep, lineTop: origin.y,
+                font: font(rowIndex), lineHeight: lineHeight(rowIndex)
+            )
         }
         if rowIndex >= 0, !rows[rowIndex].images.isEmpty {
             // Selected: the outer ring takes the selection colour and the
@@ -1635,11 +1783,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             typingAttributes = attributes(forDepth: 0)
             return
         }
-        let row = rows[rowIndex]
-        var attributes = attributes(forDepth: Int(row.depth), spacingAfter: Layout.rowSpacing
-            + (row.images.isEmpty ? 0 : Layout.imageBlockHeight))
-        attributes[.yattTaskId] = row.taskId
-        attributes[.yattDepth] = Int(row.depth)
+        let attributes = rowAttributes(rowIndex, in: rows)
         typingAttributes = attributes
     }
 
@@ -1673,7 +1817,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 let textHeight = textLines.reduce(0) { $0 + $1.typographicBounds.height }
                 let previousRow = paragraph - 1 - firstRowParagraph
                 let spacing: CGFloat = previousRow >= 0 && previousRow < rows.count
-                    ? Layout.rowSpacing + (rows[previousRow].images.isEmpty ? 0 : Layout.imageBlockHeight)
+                    ? spacingAfter(previousRow, in: rows)
                     : Layout.rowSpacing
                 let lineTop = last.layoutFragmentFrame.minY + textHeight + spacing
                 let rowIndex = paragraph - firstRowParagraph
@@ -1768,9 +1912,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 
     /// «Что будем делать» on a line with no text at all (owner 2026-12-12).
-    private func drawEmptyHint(x: CGFloat, lineTop: CGFloat) {
-        let font = NSFont.systemFont(ofSize: Typography.taskSize)
-        let baseline = lineTop + Typography.taskLineHeight / 2 + font.capHeight / 2
+    private func drawEmptyHint(
+        x: CGFloat, lineTop: CGFloat,
+        font: NSFont = .systemFont(ofSize: Typography.taskSize),
+        lineHeight: CGFloat = Typography.taskLineHeight
+    ) {
+        let baseline = lineTop + lineHeight / 2 + font.capHeight / 2
         NSAttributedString(
             string: Strings.emptyTaskHint,
             attributes: [.font: font, .foregroundColor: Palette.textPlaceholder]

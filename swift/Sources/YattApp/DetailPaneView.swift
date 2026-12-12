@@ -1,42 +1,16 @@
 import AppKit
+import YattFFIBindings
 import YattUI
 
-/// Inspector content below the pane's own titlebar strip: selected-task title,
-/// the «Подзадачи» header with its dashed rule, and the subtask rows.
+/// Inspector content below the pane's own titlebar strip: the selected task
+/// as an editable page (title, subtasks) and its pictures below.
 ///
-/// Auto Layout + `NSStackView` throughout so the pane can be dragged between
-/// its 320 and 560 pt bounds and the title re-wraps. The only custom drawing
-/// is the dashed rule under «Подзадачи» (AppKit has no dashed separator).
-final class DetailPaneView: NSView, NSTextFieldDelegate {
+/// The text is the column's own editor in page mode, so typing behaves the
+/// same in both places.
+final class DetailPaneView: NSView {
     private let contentStack = NSStackView()
     let scrollView = NSScrollView()
-    /// The title is edited in place; ↩ or leaving the field saves it.
-    var onRename: ((String) -> Void)?
-    private lazy var titleField: NSTextField = {
-        let field = designLabel(
-            " ",
-            size: Typography.detailTitleSize,
-            lineHeight: Typography.detailTitleLineHeight,
-            weight: .semibold,
-            color: Palette.textPrimary
-        )
-        field.isEditable = true
-        field.isSelectable = true
-        field.focusRingType = .none
-        field.delegate = self
-        // Wraps, and never demands a width: the pane must stay stretchable.
-        field.lineBreakMode = .byWordWrapping
-        field.cell?.wraps = true
-        field.cell?.isScrollable = false
-        field.maximumNumberOfLines = 0
-        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        field.preferredMaxLayoutWidth = 0
-        field.translatesAutoresizingMaskIntoConstraints = false
-        return field
-    }()
-    private var titleBeforeEditing = ""
-    private var titleWidth: NSLayoutConstraint?
-    private var shownImages = 0
+    private var page: PageEditorHost?
 
     private func scrollToTop() {
         layoutSubtreeIfNeeded()
@@ -95,84 +69,88 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Rebuilds the pane for one task: title, its images, then the
-    /// «Подзадачи» list with the dashed rule. `nil` title empties the pane.
-    func show(title: String?, subtasks: [(String, Bool)], images: [String]) {
-        // The title field outlives the rebuild so an edit in progress keeps
-        // its caret when the board echoes a change.
-        let editing = titleField.currentEditor() != nil
-        let sameTask = title == titleBeforeEditing && images.count == shownImages
-        shownImages = images.count
-        defer {
-            if !sameTask { scrollToTop() }
-        }
-        contentStack.arrangedSubviews.filter { $0 !== titleField }.forEach {
+    /// Shows the page of a task with its pictures; `nil` empties the pane.
+    /// The editor outlives refreshes of the same task, so the caret stays.
+    func show(taskId: String?, column: ColumnId, store: BoardStore?, images: [String]) {
+        let sameTask = page?.editor.pageTaskId == taskId
+        contentStack.arrangedSubviews.filter { $0 !== page || !sameTask }.forEach {
             contentStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        guard let title else {
-            contentStack.removeArrangedSubview(titleField)
-            titleField.removeFromSuperview()
+        if !sameTask {
+            page?.editor.flushPendingRename()
+            page = nil
+        }
+        guard let taskId, let store else {
+            page = nil
             return
         }
-        if titleField.superview == nil { contentStack.insertArrangedSubview(titleField, at: 0) }
-        if titleWidth == nil {
-            titleWidth = titleField.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
-            titleWidth?.isActive = true
-        }
-        if !editing {
-            titleField.stringValue = title
-            titleBeforeEditing = title
-        }
-
-        // Images go down the pane one under another, full width, like in a
-        // Markdown document.
-        for path in images {
-            if let strip = PaneImageView(path: path) { add(strip, fullWidth: true) }
-        }
-
-        guard !subtasks.isEmpty else { return }
-        let header = designLabel(
-            "Подзадачи",
-            size: Typography.detailTaskSize,
-            lineHeight: Typography.detailTaskLineHeight,
-            color: Palette.textSecondary
+        let host = page ?? PageEditorHost(
+            editor: ColumnTextView(column: column, store: store, pageTaskId: taskId)
         )
-        header.translatesAutoresizingMaskIntoConstraints = false
-        add(header, fullWidth: false)
-        let rule = DashedDividerView(color: Palette.divider)
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        add(rule, fullWidth: true)
-        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        for (text, done) in subtasks {
-            add(PaneSubtaskRow(text: text, checked: done), fullWidth: true)
+        page = host
+        if host.superview == nil {
+            contentStack.insertArrangedSubview(host, at: 0)
+            host.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
+        host.reload()
+
+        // Pictures go down the page one under another, full width, after the
+        // text: the newest is always last.
+        for path in images {
+            if let strip = PaneImageView(path: path) {
+                contentStack.addArrangedSubview(strip)
+                strip.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            }
+        }
+        if !sameTask { scrollToTop() }
     }
 
-    // MARK: - Title editing
+    /// The page editor, for tests.
+    var pageEditor: ColumnTextView? { page?.editor }
+}
 
-    func controlTextDidEndEditing(_ notification: Notification) {
-        let text = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty {
-            titleField.stringValue = titleBeforeEditing
-        } else if text != titleBeforeEditing {
-            titleBeforeEditing = text
-            onRename?(text)
-        }
+/// Sizes the page editor inside the pane's stack: the width comes from the
+/// layout, the height from the text.
+private final class PageEditorHost: NSView {
+    let editor: ColumnTextView
+
+    init(editor: ColumnTextView) {
+        self.editor = editor
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        editor.autoresizingMask = []
+        addSubview(editor)
+        editor.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(editorResized), name: NSView.frameDidChangeNotification,
+            object: editor
+        )
     }
 
-    /// ↩ ends the edit (the title stays one paragraph).
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        window?.makeFirstResponder(nil)
-        return true
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: max(editor.frame.height, Typography.detailTitleLineHeight))
     }
 
-    private func add(_ view: NSView, fullWidth: Bool) {
-        contentStack.addArrangedSubview(view)
-        if fullWidth {
-            view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        }
+    @objc private func editorResized() {
+        invalidateIntrinsicContentSize()
+    }
+
+    override func layout() {
+        super.layout()
+        editor.updateSize(width: bounds.width, viewportHeight: 1)
+        invalidateIntrinsicContentSize()
+    }
+
+    func reload() {
+        editor.apply(rows: editor.fetchRows())
+        needsLayout = true
     }
 }
 
@@ -204,69 +182,5 @@ private final class PaneImageView: NSView {
             respectFlipped: true, hints: nil
         )
         NSGraphicsContext.restoreGraphicsState()
-    }
-}
-
-/// One subtask row inside the detail pane: 16 pt checkbox + 15/22 text.
-private final class PaneSubtaskRow: NSView {
-    init(text: String, checked: Bool) {
-        super.init(frame: .zero)
-        wantsLayer = true
-
-        let box = CheckboxView(frame: .zero, state: checked ? .checked : .unchecked)
-        box.translatesAutoresizingMaskIntoConstraints = false
-
-        let field = designLabel(
-            text,
-            size: Typography.detailTaskSize,
-            lineHeight: Typography.detailTaskLineHeight,
-            color: Palette.textPrimary
-        )
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        addSubview(box)
-        addSubview(field)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: Layout.paneSubtaskRowHeight),
-            box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.paneSubtaskIndent),
-            box.centerYAnchor.constraint(equalTo: centerYAnchor),
-            box.widthAnchor.constraint(equalToConstant: Layout.checkboxSize),
-            box.heightAnchor.constraint(equalToConstant: Layout.checkboxSize),
-            field.leadingAnchor.constraint(equalTo: box.trailingAnchor, constant: Layout.rowTextGap),
-            field.trailingAnchor.constraint(equalTo: trailingAnchor),
-            field.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-/// 1 px horizontal dashed divider for the detail pane «Подзадачи» header.
-private final class DashedDividerView: NSView {
-    private let color: NSColor
-
-    init(color: NSColor) {
-        self.color = color
-        super.init(frame: .zero)
-        wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    // CUSTOM-VIEW: dashed separator — no AppKit control for this line.
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let path = NSBezierPath()
-        let y = bounds.midY
-        path.move(to: NSPoint(x: 0, y: y))
-        path.line(to: NSPoint(x: bounds.width, y: y))
-        path.lineWidth = bounds.height
-        path.setLineDash([4, 4], count: 2, phase: 0)
-        color.setStroke()
-        path.stroke()
     }
 }

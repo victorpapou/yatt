@@ -48,15 +48,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let scene = MainWindowFactory.make(store: store)
         scene.board.onTaskTap = { [weak self, weak scene] id in
-            self?.paneTaskId = id
+            // Keep the stable TaskId: the section id changes on a move.
+            self?.paneTaskId = ColumnId.all.lazy
+                .compactMap { store.snapshot($0).first { $0.id == id }?.taskId }
+                .first
             self?.refreshPane()
             scene?.showInspector()
         }
         self.scene = scene
-        scene.pane.onRename = { [weak self, weak store] title in
-            guard let id = self?.paneTaskId else { return }
-            _ = try? store?.dispatch([.rename(id: id, title: title)])
-        }
         scene.show()
 
         setUpTimer(core: core, store: store, scene: scene)
@@ -248,21 +247,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The task the pane shows (a `TaskRow.id`); `nil` until one is opened.
     private var paneTaskId: String?
 
-    /// Fills the pane from the live snapshots: title, subtasks, images. A task
-    /// that is gone (deleted, undone) leaves the pane empty.
+    /// Fills the pane from the live snapshots. A task that is gone (deleted,
+    /// undone) leaves the pane empty.
     private func refreshPane() {
-        guard let scene, let store, let id = paneTaskId else { return }
-        let task = ColumnId.all.lazy.compactMap { store.snapshot($0).first { $0.id == id } }.first
-        guard let task else {
-            scene.pane.show(title: nil, subtasks: [], images: [])
-            return
+        guard let scene, let store, let taskId = paneTaskId else { return }
+        for column in ColumnId.all {
+            if let task = store.snapshot(column).first(where: { $0.taskId == taskId }) {
+                scene.pane.show(taskId: taskId, column: column, store: store, images: task.images)
+                return
+            }
         }
-        let children = store.core.children(id: id)
-        scene.pane.show(
-            title: task.title,
-            subtasks: children.map { ($0.title, $0.done) },
-            images: task.images
-        )
+        scene.pane.show(taskId: nil, column: .backlog, store: nil, images: [])
     }
 
     private func focusTask(_ taskId: String) {
