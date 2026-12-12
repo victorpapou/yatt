@@ -8,6 +8,21 @@ final class DragStage: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// The six dots that stand where the checkbox was while a task is dragged
+/// (Sketch «Item that being dragged» C63C6A63).
+private final class DragHandle: NSView {
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.tertiaryLabelColor.setFill()
+        for x in [CGFloat(5), 9] {
+            for y in [CGFloat(3), 7, 11] {
+                NSBezierPath(ovalIn: NSRect(x: x, y: y, width: 2, height: 2)).fill()
+            }
+        }
+    }
+}
+
 /// Dragging a task between places (owner 2026-12-12): smooth; the blocks part
 /// to show a gap as tall as the dragged one; its own place closes the moment
 /// it is pulled out.
@@ -19,7 +34,13 @@ final class TaskDrag {
         let stage: DragStage
         /// Without the dragged block.
         var blocks: [(block: ColumnTextView.Block, view: NSImageView)]
+        /// Where the task would land (Sketch «Drop preview» 6B3EB133).
+        let preview: DragStage
     }
+
+    /// The card and the preview, inside the block they stand for: 12 from the
+    /// column's sides, 8 above and below the text.
+    private static let inset = CGSize(width: Layout.listPadX, height: Layout.rowSpacing / 2 - 8)
 
     private static let duration: TimeInterval = 0.18
 
@@ -97,10 +118,17 @@ final class TaskDrag {
             }
             let stage = DragStage()
             stage.wantsLayer = true
+            let preview = DragStage()
+            preview.wantsLayer = true
+            preview.layer?.cornerRadius = Layout.cardRadius
+            preview.layer?.cornerCurve = .continuous
+            preview.isHidden = true
             editor.effectiveAppearance.performAsCurrentDrawingAppearance {
                 stage.layer?.backgroundColor = Palette.contentBG.cgColor
+                preview.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.03).cgColor
             }
-            lanes.append(Lane(column: laneColumn, editor: editor, stage: stage, blocks: views))
+            stage.addSubview(preview)
+            lanes.append(Lane(column: laneColumn, editor: editor, stage: stage, blocks: views, preview: preview))
         }
         guard let lifted else { return false }
 
@@ -111,20 +139,7 @@ final class TaskDrag {
             x: mouse.x - inRoot.minX,
             y: root.isFlipped ? mouse.y - inRoot.minY : inRoot.maxY - mouse.y
         )
-        card = NSView(frame: inRoot)
-        card.wantsLayer = true
-        card.shadow = NSShadow()
-        card.layer?.cornerRadius = Layout.cardRadius
-        card.layer?.shadowOpacity = 0.18
-        card.layer?.shadowRadius = 12
-        card.layer?.shadowOffset = CGSize(width: 0, height: -4)
-        lifted.editor.effectiveAppearance.performAsCurrentDrawingAppearance {
-            card.layer?.backgroundColor = Palette.contentBG.cgColor
-        }
-        let picture = NSImageView(frame: card.bounds)
-        picture.image = lifted.image
-        picture.imageScaling = .scaleNone
-        card.addSubview(picture)
+        makeCard(lifted.image, frame: inRoot, in: lifted.editor, root: root)
 
         // The stages start where the columns are now: its place still open.
         target = origin
@@ -143,10 +158,80 @@ final class TaskDrag {
         return true
     }
 
+    /// Sketch «Item that being dragged»: radius 12, the window's fill, a 1 pt
+    /// rim inside at 10%, three soft shadows, a handle for the checkbox.
+    private func makeCard(_ image: NSImage, frame: NSRect, in editor: ColumnTextView, root: NSView) {
+        let inset = Self.inset
+        card = DragStage(frame: frame.insetBy(dx: inset.width, dy: inset.height))
+        card.wantsLayer = true
+        card.layer?.masksToBounds = false
+        let shape = CGPath(
+            roundedRect: card.bounds, cornerWidth: Layout.cardRadius, cornerHeight: Layout.cardRadius,
+            transform: nil
+        )
+        let face = DragStage(frame: card.bounds)
+        face.wantsLayer = true
+        face.layer?.cornerRadius = Layout.cardRadius
+        face.layer?.cornerCurve = .continuous
+        face.layer?.masksToBounds = true
+        face.layer?.borderWidth = 1
+        editor.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let fill = Palette.contentBG.cgColor
+            face.layer?.backgroundColor = fill
+            face.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.1).cgColor
+            for (y, blur) in [(CGFloat(4), CGFloat(16)), (2, 8), (0, 4)] {
+                let shadow = CALayer()
+                shadow.frame = self.card.bounds
+                shadow.shadowPath = shape
+                shadow.shadowColor = NSColor.black.cgColor
+                shadow.shadowOpacity = 0.05
+                shadow.shadowRadius = blur / 2
+                // The card is flipped: a positive offset falls downwards.
+                shadow.shadowOffset = CGSize(width: 0, height: y)
+                self.card.layer?.addSublayer(shadow)
+            }
+        }
+        let picture = NSImageView(frame: NSRect(
+            x: -inset.width, y: -inset.height, width: frame.width, height: frame.height
+        ))
+        picture.image = image
+        picture.imageScaling = .scaleNone
+        face.addSubview(picture)
+
+        // Over the task's own checkbox.
+        let handle = DragHandle(frame: NSRect(
+            x: Layout.listInnerPadX + Layout.rowTextGap,
+            y: Layout.rowSpacing / 2 + (Typography.taskLineHeight - Layout.checkboxSize) / 2 - inset.height,
+            width: Layout.checkboxSize, height: Layout.checkboxSize
+        ))
+        handle.wantsLayer = true
+        handle.layer?.backgroundColor = face.layer?.backgroundColor
+        face.addSubview(handle)
+        card.addSubview(face)
+    }
+
     // MARK: - Move
 
     private func arrange(_ lane: Int, animated: Bool) {
         var y: CGFloat = 0
+        let preview = lanes[lane].preview
+        if let target, target.lane == lane {
+            let top = lanes[lane].blocks.prefix(target.index).reduce(0) { $0 + $1.block.frame.height }
+            let frame = NSRect(
+                x: Self.inset.width - 1, y: top + Self.inset.height,
+                width: lanes[lane].stage.frame.width + 2 - 2 * Self.inset.width,
+                height: height - 2 * Self.inset.height
+            )
+            // It appears where it is; after that it slides.
+            if preview.isHidden || !animated { preview.frame = frame }
+            preview.isHidden = false
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = animated ? Self.duration : 0
+                preview.animator().frame = frame
+            }
+        } else {
+            preview.isHidden = true
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? Self.duration : 0
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -166,8 +251,8 @@ final class TaskDrag {
     private func follow(_ mouse: NSPoint, root: NSView) {
         let point = root.convert(mouse, from: nil)
         card.setFrameOrigin(NSPoint(
-            x: point.x - grab.x,
-            y: root.isFlipped ? point.y - grab.y : point.y + grab.y - height
+            x: point.x - grab.x + Self.inset.width,
+            y: (root.isFlipped ? point.y - grab.y : point.y + grab.y - height) + Self.inset.height
         ))
 
         var next: (lane: Int, index: Int)?
@@ -219,7 +304,10 @@ final class TaskDrag {
         let lane = lanes[place.lane]
         let top = lane.blocks.prefix(place.index).reduce(0) { $0 + $1.block.frame.height }
         let landing = lane.stage.convert(
-            NSRect(x: 0, y: top, width: card.frame.width, height: height), to: root
+            NSRect(
+                x: Self.inset.width - 1, y: top + Self.inset.height,
+                width: card.frame.width, height: card.frame.height
+            ), to: root
         )
         let move = place == origin
             ? nil
