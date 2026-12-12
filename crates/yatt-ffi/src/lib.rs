@@ -106,6 +106,10 @@ pub struct PageBlock {
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum Command {
     /// Reorder a page block of task `id`: before `before`, or last.
+    SetPageText {
+        id: String,
+        text: String,
+    },
     MoveBlock {
         id: String,
         block: String,
@@ -473,6 +477,7 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             parent,
             title,
         },
+        Command::SetPageText { id, text } => CoreCommand::SetPageText { id, text },
         Command::MoveBlock { id, block, before } => CoreCommand::MoveBlock { id, block, before },
         Command::SetDone { id, done } => CoreCommand::SetDone { id, done },
         Command::Rename { id, title } => CoreCommand::Rename { id, title },

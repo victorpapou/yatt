@@ -1730,6 +1730,8 @@ public indirect enum Command: Equatable, Hashable {
     /**
      * Reorder a page block of task `id`: before `before`, or last.
      */
+    case setPageText(id: String, text: String
+    )
     case moveBlock(id: String, block: String, before: String?
     )
     case setDone(id: String, done: Bool
@@ -1790,62 +1792,65 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .moveBlock(id: try FfiConverterString.read(from: &buf), block: try FfiConverterString.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
+        case 1: return .setPageText(id: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .setDone(id: try FfiConverterString.read(from: &buf), done: try FfiConverterBool.read(from: &buf)
+        case 2: return .moveBlock(id: try FfiConverterString.read(from: &buf), block: try FfiConverterString.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 3: return .batch(commands: try FfiConverterSequenceTypeCommand.read(from: &buf)
+        case 3: return .setDone(id: try FfiConverterString.read(from: &buf), done: try FfiConverterBool.read(from: &buf)
         )
         
-        case 4: return .create(column: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf), parent: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 4: return .batch(commands: try FfiConverterSequenceTypeCommand.read(from: &buf)
         )
         
-        case 5: return .addImage(id: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf)
+        case 5: return .create(column: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf), parent: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .removeImage(id: try FfiConverterString.read(from: &buf), assetId: try FfiConverterString.read(from: &buf)
+        case 6: return .addImage(id: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf)
         )
         
-        case 7: return .rename(id: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 7: return .removeImage(id: try FfiConverterString.read(from: &buf), assetId: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .toggle(id: try FfiConverterString.read(from: &buf)
+        case 8: return .rename(id: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .delete(ids: try FfiConverterSequenceString.read(from: &buf)
+        case 9: return .toggle(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .indent(id: try FfiConverterString.read(from: &buf)
+        case 10: return .delete(ids: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 11: return .outdent(id: try FfiConverterString.read(from: &buf)
+        case 11: return .indent(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
+        case 12: return .outdent(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 13: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
+        case 13: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 14: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
+        case 14: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 15: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        case 15: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
         )
         
-        case 16: return .timerStartPause
+        case 16: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        )
         
-        case 17: return .timerStopwatch
+        case 17: return .timerStartPause
         
-        case 18: return .timerStop
+        case 18: return .timerStopwatch
         
-        case 19: return .timerSkip
+        case 19: return .timerStop
         
-        case 20: return .undo
+        case 20: return .timerSkip
         
-        case 21: return .redo
+        case 21: return .undo
+        
+        case 22: return .redo
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1855,26 +1860,32 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .moveBlock(id,block,before):
+        case let .setPageText(id,text):
             writeInt(&buf, Int32(1))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .moveBlock(id,block,before):
+            writeInt(&buf, Int32(2))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(block, into: &buf)
             FfiConverterOptionString.write(before, into: &buf)
             
         
         case let .setDone(id,done):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(id, into: &buf)
             FfiConverterBool.write(done, into: &buf)
             
         
         case let .batch(commands):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(4))
             FfiConverterSequenceTypeCommand.write(commands, into: &buf)
             
         
         case let .create(column,after,parent,title):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(5))
             FfiConverterTypeColumnId.write(column, into: &buf)
             FfiConverterOptionString.write(after, into: &buf)
             FfiConverterOptionString.write(parent, into: &buf)
@@ -1882,87 +1893,87 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             
         
         case let .addImage(id,path):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(path, into: &buf)
             
         
         case let .removeImage(id,assetId):
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(assetId, into: &buf)
             
         
         case let .rename(id,title):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .toggle(id):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .delete(ids):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterSequenceString.write(ids, into: &buf)
             
         
         case let .indent(id):
-            writeInt(&buf, Int32(10))
-            FfiConverterString.write(id, into: &buf)
-            
-        
-        case let .outdent(id):
             writeInt(&buf, Int32(11))
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .move(ids,to,after):
+        case let .outdent(id):
             writeInt(&buf, Int32(12))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .move(ids,to,after):
+            writeInt(&buf, Int32(13))
             FfiConverterSequenceString.write(ids, into: &buf)
             FfiConverterTypeColumnId.write(to, into: &buf)
             FfiConverterOptionString.write(after, into: &buf)
             
         
         case let .setAutoMoveDone(enabled):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setWorkingColumn(column):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(15))
             FfiConverterTypeColumnId.write(column, into: &buf)
             
         
         case let .setTimerSettings(settings):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterTypeTimerSettings.write(settings, into: &buf)
             
         
         case .timerStartPause:
-            writeInt(&buf, Int32(16))
-        
-        
-        case .timerStopwatch:
             writeInt(&buf, Int32(17))
         
         
-        case .timerStop:
+        case .timerStopwatch:
             writeInt(&buf, Int32(18))
         
         
-        case .timerSkip:
+        case .timerStop:
             writeInt(&buf, Int32(19))
         
         
-        case .undo:
+        case .timerSkip:
             writeInt(&buf, Int32(20))
         
         
-        case .redo:
+        case .undo:
             writeInt(&buf, Int32(21))
+        
+        
+        case .redo:
+            writeInt(&buf, Int32(22))
         
         }
     }

@@ -56,10 +56,9 @@ pub(crate) const BLOCKS: &[BlockKind] = &[
             })
         },
     },
-    // Descriptions are postponed (owner 2026-12-12): switch `enabled` on then.
     BlockKind {
         kind: "paragraph",
-        enabled: false,
+        enabled: true,
         syntax: "plain text",
         to_markdown: |block| block.text.clone(),
         from_markdown: |markdown| Some(text_spec(markdown)),
@@ -128,6 +127,6 @@ mod tests {
         assert_eq!(from_markdown("> x\n> y").kind, SectionKind::Quote);
         assert_eq!(from_markdown("plain").kind, SectionKind::Text);
         let dialect = md_dialect();
-        assert!(dialect.contains("quote") && !dialect.contains("paragraph"));
+        assert!(dialect.contains("quote") && dialect.contains("paragraph"));
     }
 }

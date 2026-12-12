@@ -282,6 +282,7 @@ final class BoardView: NSView {
     /// When a column editor of this board holds the focus, its pending Rename
     /// is flushed first and it restores the caret by TaskId afterwards.
     func performUndo(redo: Bool) {
+        (window?.firstResponder as? PageBodyTextView)?.flush()
         let editor = focusedColumnEditor()
         editor?.performUndo(redo: redo)
         guard editor == nil else { return }

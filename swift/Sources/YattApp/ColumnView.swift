@@ -258,6 +258,20 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// (TaskId, same owner rule as `pendingRename`).
     private var lastLocalTaskID: String?
 
+    /// Page mode: ↓ on the last line leaves the list for the text below.
+    var onMoveDownPastEnd: (() -> Void)?
+
+    override func moveDown(_ sender: Any?) {
+        let before = selectedRange()
+        super.moveDown(sender)
+        let length = (string as NSString).length
+        if isPage, before.length == 0, selectedRange().location == length,
+           before.location == length
+        {
+            onMoveDownPastEnd?()
+        }
+    }
+
     /// Tap on a task row — opens the inspector.
     var onTaskTap: ((String) -> Void)?
 

@@ -126,6 +126,11 @@ pub enum Command {
         block: String,
         before: Option<String>,
     },
+    /// Set the plain text of the page of task `id`; empty removes it.
+    SetPageText {
+        id: String,
+        text: String,
+    },
     /// Set the done flag; does nothing when it already has this value.
     SetDone {
         id: String,
@@ -830,6 +835,9 @@ impl Board {
             Command::RemoveImage { id, asset_id } => {
                 self.edit_page(command_id, id, |page| remove_media(page, asset_id))?;
             }
+            Command::SetPageText { id, text } => {
+                self.edit_page(command_id, id, |page| set_page_text(page, text))?;
+            }
             Command::MoveBlock { id, block, before } => {
                 self.edit_page(command_id, id, |page| {
                     page.move_section(block, before.as_deref()).map_err(invalid)
@@ -1050,6 +1058,7 @@ impl Board {
                 | Command::InsertMedia { .. }
                 | Command::RemoveImage { .. }
                 | Command::MoveBlock { .. }
+                | Command::SetPageText { .. }
                 | Command::SetDone { .. } => return Err(CoreError::InvalidCommand),
                 Command::Delete { ids } => {
                     for id in ids {
@@ -2206,6 +2215,30 @@ fn insert_media(page: &mut Document, attachment: &MediaAttachment) -> Result<(),
     .map_err(invalid)
 }
 
+/// The page's text lives in one paragraph block; a new one goes first, before
+/// the pictures.
+fn set_page_text(page: &mut Document, text: &str) -> Result<(), CoreError> {
+    let existing = page.children(None).into_iter().find(|section| {
+        section.kind == SectionKind::Text
+            && !matches!(MediaAttachment::from_content(&section.content), Ok(Some(_)))
+            && !section.content.blocks.iter().any(|n| n.attrs.contains_key(blocks::KIND_ATTR))
+    });
+    let content = RichDocument {
+        blocks: text.split('\n').map(RichNode::paragraph).collect(),
+        ..RichDocument::default()
+    };
+    match existing {
+        Some(section) if text.is_empty() => page.remove_section(&section.id).map_err(invalid),
+        Some(section) => page.set_content(&section.id, &content).map_err(invalid),
+        None if text.is_empty() => Ok(()),
+        None => {
+            let first = page.children(None).first().map(|s| s.id.clone());
+            let spec = BlockSpec { kind: SectionKind::Text, content, children: vec![] };
+            page.insert_block(None, first.as_deref(), &spec).map(|_| ()).map_err(invalid)
+        }
+    }
+}
+
 fn remove_media(page: &mut Document, asset_id: &str) -> Result<(), CoreError> {
     let (section, _) = page_media(page)
         .into_iter()
@@ -2565,6 +2598,19 @@ mod tests {
         board.dispatch(Command::SetDone { id: sub.clone(), done: true }).unwrap();
         board.dispatch(Command::SetDone { id: sub, done: true }).unwrap();
         assert!(board.subtree(&id)[1].done);
+
+        let text = |board: &Board| {
+            board.page(&id).iter().find(|b| b.kind == "paragraph").map(|b| b.text.clone())
+        };
+        for value in ["draft", "one\n\ntwo"] {
+            board.dispatch(Command::SetPageText { id: id.clone(), text: value.into() }).unwrap();
+            assert_eq!(text(&board).as_deref(), Some(value));
+        }
+        assert_eq!(board.page(&id)[0].kind, "paragraph");
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(text(&board).as_deref(), Some("draft"));
+        board.dispatch(Command::SetPageText { id: id.clone(), text: String::new() }).unwrap();
+        assert_eq!(text(&board), None);
 
         board.flush().unwrap();
         let task_id = board.snapshot(ColumnId::Backlog)[0].task_id.clone();

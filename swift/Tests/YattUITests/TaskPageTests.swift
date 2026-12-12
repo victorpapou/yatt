@@ -27,6 +27,20 @@ final class TaskPageTests: XCTestCase {
         XCTAssertEqual(view.column, .inProgress)
     }
 
+    func test_ordinary_text_is_saved_on_the_page() throws {
+        defer { SharedBoardFixture.clearBoard() }
+        let editor = try page()
+        let store = SharedBoardFixture.store
+        let taskId = try XCTUnwrap(editor.pageTaskId)
+        let body = PageBodyTextView.make(store: store, taskId: taskId)
+        body.reload()
+        body.insertText("просто текст\nвторая строка", replacementRange: NSRange(location: 0, length: 0))
+        body.flush()
+        let again = PageBodyTextView.make(store: store, taskId: taskId)
+        again.reload()
+        XCTAssertEqual(again.string, "просто текст\nвторая строка")
+    }
+
     func test_return_at_the_title_end_makes_a_first_subtask() throws {
         defer { SharedBoardFixture.clearBoard() }
         let view = try page()
