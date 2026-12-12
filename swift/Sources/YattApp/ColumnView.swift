@@ -474,7 +474,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// Stacks being re-dealt after their order changed: the order they had,
     /// and when they started.
     private var shuffles: [String: (from: [String], start: CFTimeInterval)] = [:]
-    private static let shuffleDuration: CFTimeInterval = 0.45
+    private static let shuffleDuration: CFTimeInterval = 0.25
 
     private func noteShuffles(to newRows: [TaskRow]) {
         let old = Dictionary(rows.map { ($0.taskId, $0.images) }, uniquingKeysWith: { a, _ in a })

@@ -169,9 +169,9 @@ public enum Layout {
     public static let imageCircleDiameter: CGFloat = 76
     public static let imageRadius: CGFloat = 12
     /// Sketch «Картинка» (2026-12-12): three borders, bottom to top — 2 pt
-    /// Outside in the window fill (#1e1e1e), 0.5 pt Outside #121212, 1 pt
+    /// Outside (3 since 2026-12-12) in the window fill (#1e1e1e), 0.5 pt Outside #121212, 1 pt
     /// Inside white 25% (#ffffff40); all Normal blend.
-    public static let imageBorderWidth: CGFloat = 2
+    public static let imageBorderWidth: CGFloat = 3
     public static let imageHairWidth: CGFloat = 0.5
     public static let imageRimWidth: CGFloat = 1
     /// Sketch Image Copy: three and more images as a stack of 82×40, radius 8,

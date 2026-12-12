@@ -94,7 +94,7 @@ enum TaskImages {
     private static func layout(_ paths: [String]) -> [(path: String, rect: CGRect, degrees: CGFloat)] {
         let shown = Array(paths.prefix(3))
         // Centres relative to the front picture, and its turn.
-        let places: [(dx: CGFloat, dy: CGFloat, degrees: CGFloat)] = [(0, 0, 0), (42, -10, 6), (-36, -13, -5)]
+        let places: [(dx: CGFloat, dy: CGFloat, degrees: CGFloat)] = [(0, 0, 0), (42, -5, 6), (-36, -9, -5)]
         let items = zip(shown, places).map { path, place in
             let size = inscribed(path)
             return (
