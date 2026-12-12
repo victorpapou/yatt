@@ -36,6 +36,13 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
     }()
     private var titleBeforeEditing = ""
     private var titleWidth: NSLayoutConstraint?
+    private var shownImages = 0
+
+    private func scrollToTop() {
+        layoutSubtreeIfNeeded()
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
 
     init() {
         super.init(frame: .zero)
@@ -48,6 +55,10 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
         // The content scrolls: a tall image must never stretch the pane's
         // required height and, through it, the window.
         scrollView.drawsBackground = false
+        // No automatic safe-area inset: the pane starts below the titlebar
+        // buttons already, an extra inset scrolled the title out of view.
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsetsZero
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -86,6 +97,11 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
         // The title field outlives the rebuild so an edit in progress keeps
         // its caret when the board echoes a change.
         let editing = titleField.currentEditor() != nil
+        let sameTask = title == titleBeforeEditing && images.count == shownImages
+        shownImages = images.count
+        defer {
+            if !sameTask { scrollToTop() }
+        }
         contentStack.arrangedSubviews.filter { $0 !== titleField }.forEach {
             contentStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -180,7 +196,7 @@ private final class PaneImageView: NSView {
         NSGraphicsContext.saveGraphicsState()
         TaskImages.continuous(bounds, Layout.imageRadius).addClip()
         image.draw(
-            in: bounds, from: .zero, operation: .sourceOver, fraction: 1,
+            in: bounds, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver, fraction: 1,
             respectFlipped: true, hints: nil
         )
         NSGraphicsContext.restoreGraphicsState()
