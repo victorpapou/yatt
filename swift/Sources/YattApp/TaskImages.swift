@@ -62,9 +62,11 @@ enum TaskImages {
         if paths.count > 2 { layers.append((paths[2], CGPoint(x: 36.5, y: 20.7), -5)) }
         layers.append((paths[1], CGPoint(x: 74.5, y: 28.0), 6))
         layers.append((paths[0], CGPoint(x: 52.3, y: 34.9), 0))
+        // The stack starts at the text's edge, whatever the pictures' widths.
+        let left = layers.map { $0.center.x - fitted($0.path, in: Layout.imageStackSize).width / 2 }.min() ?? 0
         for (index, layer) in layers.enumerated() {
             context.saveGState()
-            context.translateBy(x: point.x + layer.center.x, y: point.y + layer.center.y)
+            context.translateBy(x: point.x - left + layer.center.x, y: point.y + layer.center.y)
             // Sketch turns counter-clockwise for positive angles; the view is flipped.
             context.rotate(by: -layer.degrees * .pi / 180 + shake(wiggle, index))
             let size = fitted(layer.path, in: Layout.imageStackSize)

@@ -139,7 +139,8 @@ public enum Layout {
     public static let listPadX: CGFloat = 12
     /// Sketch: первый ряд на y=8 в Stack 2 (E23DAE5F) внутри Scroll View —
     /// верхний отступ списка 8 (было 12 до правки 2026-12-11).
-    public static let listPadY: CGFloat = 8
+    /// 2026-12-12: «py можно сильно больше у колонки» — 24 (was 8).
+    public static let listPadY: CGFloat = 24
     public static let listInnerPadX: CGFloat = 4
     public static let rowGap: CGFloat = 4
     public static let rowPadX: CGFloat = 8
@@ -157,8 +158,9 @@ public enum Layout {
     /// делать 8. между всеми», после просмотра демо — «давай 12 везде да»).
     /// Отклонение от Sketch: в макете между карточками rowPadY 8 + rowGap 4
     /// + rowPadY 8 = 20; решение владельца перекрывает макет.
-    /// 2026-12-12 later: «дай больше py и gap между задачами» — 16.
-    public static let rowSpacing: CGFloat = 16
+    /// 2026-12-12 later: «дай больше py и gap между задачами» — 16, then
+    /// «gap чуть чуть больше» — 20.
+    public static let rowSpacing: CGFloat = 20
     /// Sketch Check States → Image: the images sit under the text after a gap
     /// of 10 in a stack with 4 pt padding top and bottom (64 high).
     public static let imageGap: CGFloat = 10
