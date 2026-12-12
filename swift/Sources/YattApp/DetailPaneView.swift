@@ -12,6 +12,17 @@ final class DetailPaneView: NSView {
     let scrollView = NSScrollView()
     private var page: PageEditorHost?
     private var body: PageBodyHost?
+    /// Shown while no task is open: how to open one.
+    let emptyHint: NSTextField = {
+        let field = NSTextField(wrappingLabelWithString: "⌘-клик по задаче,\nчтобы открыть её здесь")
+        field.font = .systemFont(ofSize: Typography.taskSize)
+        field.textColor = Palette.textSecondary
+        field.alignment = .center
+        field.isSelectable = false
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }()
     /// Esc in the page: the caret goes back to the board.
     var onEscape: (() -> Void)?
 
@@ -52,7 +63,11 @@ final class DetailPaneView: NSView {
 
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(contentStack)
+        addSubview(emptyHint)
         NSLayoutConstraint.activate([
+            emptyHint.centerYAnchor.constraint(equalTo: centerYAnchor),
+            emptyHint.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.paneContentX),
+            emptyHint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Layout.paneContentX),
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -90,6 +105,7 @@ final class DetailPaneView: NSView {
             page = nil
             body = nil
         }
+        emptyHint.isHidden = taskId != nil && store != nil
         guard let taskId, let store else {
             page = nil
             body = nil

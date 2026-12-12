@@ -52,6 +52,16 @@ final class DetailPaneLayoutTests: XCTestCase {
         XCTAssertLessThan(pane.fittingSize.height, 200, "the pane must not demand its content height")
     }
 
+    func test_the_empty_pane_says_how_to_open_a_task() throws {
+        let pane = DetailPaneView()
+        XCTAssertFalse(pane.emptyHint.isHidden)
+        let id = try Self.task("Task", sub: "sub")
+        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store)
+        XCTAssertTrue(pane.emptyHint.isHidden)
+        pane.show(taskId: nil, column: .backlog, store: nil)
+        XCTAssertFalse(pane.emptyHint.isHidden)
+    }
+
     /// Long text must not stop the pane from being dragged narrower.
     func test_long_text_does_not_set_a_minimum_width() {
         let pane = DetailPaneView()
