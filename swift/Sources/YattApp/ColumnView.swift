@@ -332,7 +332,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     private(set) var commandHover: (row: Int, pressed: Bool)? {
         didSet {
             if oldValue?.row != commandHover?.row || oldValue?.pressed != commandHover?.pressed {
-                needsDisplay = true
+                showCommandHover()
             }
         }
     }
@@ -425,10 +425,20 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
     }
 
-    private func drawCommandHover() {
-        guard let hover = commandHover, let area = rowArea(hover.row) else { return }
-        NSColor.labelColor.withAlphaComponent(hover.pressed ? 0.09 : 0.05).setFill()
-        TaskImages.continuous(area, Layout.cardRadius).fill()
+    /// A view of its own under the text: what the text view draws itself is
+    /// clipped to its text container, which cut the fill's sides.
+    private lazy var highlight = RowHighlight()
+
+    private func showCommandHover() {
+        guard let hover = commandHover, let area = rowArea(hover.row) else {
+            highlight.removeFromSuperview()
+            return
+        }
+        highlight.frame = area
+        highlight.pressed = hover.pressed
+        if highlight.superview !== self {
+            addSubview(highlight, positioned: .below, relativeTo: nil)
+        }
     }
 
     /// A task was pulled by its checkbox or pictures: the board takes over.
@@ -2087,8 +2097,6 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // visible paragraphs, then the Backlog placeholder label.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        // Under the text: its fragments are subviews.
-        drawCommandHover()
         overlay?.setNeedsDisplay(dirtyRect)
         // Scrolling laid out more fragments: refine the height estimate so
         // the scrollbar thumb approaches its exact size (no forced layout).
@@ -2103,7 +2111,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// selection views lazily.
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
-        if let overlay, subview !== overlay, !(subview is DragStage), overlay.superview === self {
+        if let overlay, subview !== overlay, !(subview is DragStage), !(subview is RowHighlight), overlay.superview === self {
             addSubview(overlay, positioned: .above, relativeTo: nil)
         }
     }
@@ -2359,3 +2367,17 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     }
 }
 
+
+/// The fill under a task while ⌘ points at it.
+private final class RowHighlight: NSView {
+    var pressed = false {
+        didSet { needsDisplay = true }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(pressed ? 0.09 : 0.05).setFill()
+        TaskImages.continuous(bounds, Layout.cardRadius).fill()
+    }
+}
