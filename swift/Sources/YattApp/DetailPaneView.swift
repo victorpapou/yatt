@@ -7,8 +7,27 @@ import YattUI
 /// Auto Layout + `NSStackView` throughout so the pane can be dragged between
 /// its 320 and 560 pt bounds and the title re-wraps. The only custom drawing
 /// is the dashed rule under «Подзадачи» (AppKit has no dashed separator).
-final class DetailPaneView: NSView {
+final class DetailPaneView: NSView, NSTextFieldDelegate {
     private let contentStack = NSStackView()
+    /// The title is edited in place; ↩ or leaving the field saves it.
+    var onRename: ((String) -> Void)?
+    private lazy var titleField: NSTextField = {
+        let field = designLabel(
+            " ",
+            size: Typography.detailTitleSize,
+            lineHeight: Typography.detailTitleLineHeight,
+            weight: .semibold,
+            color: Palette.textPrimary
+        )
+        field.isEditable = true
+        field.isSelectable = true
+        field.focusRingType = .none
+        field.delegate = self
+        field.translatesAutoresizingMaskIntoConstraints = false
+        return field
+    }()
+    private var titleBeforeEditing = ""
+    private var titleWidth: NSLayoutConstraint?
 
     init() {
         super.init(frame: .zero)
@@ -42,27 +61,32 @@ final class DetailPaneView: NSView {
     /// Rebuilds the pane for one task: title, its images, then the
     /// «Подзадачи» list with the dashed rule. `nil` title empties the pane.
     func show(title: String?, subtasks: [(String, Bool)], images: [String]) {
-        contentStack.arrangedSubviews.forEach {
+        // The title field outlives the rebuild so an edit in progress keeps
+        // its caret when the board echoes a change.
+        let editing = titleField.currentEditor() != nil
+        contentStack.arrangedSubviews.filter { $0 !== titleField }.forEach {
             contentStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        guard let title else { return }
+        guard let title else {
+            contentStack.removeArrangedSubview(titleField)
+            titleField.removeFromSuperview()
+            return
+        }
+        if titleField.superview == nil { contentStack.insertArrangedSubview(titleField, at: 0) }
+        if titleWidth == nil {
+            titleWidth = titleField.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+            titleWidth?.isActive = true
+        }
+        if !editing {
+            titleField.stringValue = title
+            titleBeforeEditing = title
+        }
 
-        let titleLabel = designLabel(
-            title.isEmpty ? " " : title,
-            size: Typography.detailTitleSize,
-            lineHeight: Typography.detailTitleLineHeight,
-            weight: .semibold,
-            color: Palette.textPrimary
-        )
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        add(titleLabel, fullWidth: true)
-
-        if !images.isEmpty {
-            let strip = PaneImageStrip(paths: images)
-            strip.translatesAutoresizingMaskIntoConstraints = false
-            add(strip, fullWidth: true)
-            strip.heightAnchor.constraint(equalToConstant: Layout.imageStackHeight).isActive = true
+        // Images go down the pane one under another, full width, like in a
+        // Markdown document.
+        for path in images {
+            if let strip = PaneImageView(path: path) { add(strip, fullWidth: true) }
         }
 
         guard !subtasks.isEmpty else { return }
@@ -83,6 +107,25 @@ final class DetailPaneView: NSView {
         }
     }
 
+    // MARK: - Title editing
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        let text = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            titleField.stringValue = titleBeforeEditing
+        } else if text != titleBeforeEditing {
+            titleBeforeEditing = text
+            onRename?(text)
+        }
+    }
+
+    /// ↩ ends the edit (the title stays one paragraph).
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        window?.makeFirstResponder(nil)
+        return true
+    }
+
     private func add(_ view: NSView, fullWidth: Bool) {
         contentStack.addArrangedSubview(view)
         if fullWidth {
@@ -91,14 +134,19 @@ final class DetailPaneView: NSView {
     }
 }
 
-/// The task's images in the pane: the same single / pair / stack drawing as
-/// under a task in the column.
-private final class PaneImageStrip: NSView {
-    private let paths: [String]
+/// One image of the task in the pane: full width, its own proportions,
+/// rounded like the images in the column.
+private final class PaneImageView: NSView {
+    private let image: NSImage
 
-    init(paths: [String]) {
-        self.paths = paths
+    init?(path: String) {
+        guard let image = TaskImages.thumbnail(path), image.size.width > 0 else { return nil }
+        self.image = image
         super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(
+            equalTo: widthAnchor, multiplier: image.size.height / image.size.width
+        ).isActive = true
     }
 
     @available(*, unavailable)
@@ -107,10 +155,13 @@ private final class PaneImageStrip: NSView {
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        TaskImages.draw(
-            paths: paths, at: .zero, background: Palette.windowBG, in: context
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: bounds, xRadius: Layout.imageRadius, yRadius: Layout.imageRadius).addClip()
+        image.draw(
+            in: bounds, from: .zero, operation: .sourceOver, fraction: 1,
+            respectFlipped: true, hints: nil
         )
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
 

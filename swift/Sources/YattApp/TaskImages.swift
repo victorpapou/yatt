@@ -101,7 +101,7 @@ enum TaskImages {
         return ([url.path], { try? FileManager.default.removeItem(at: url) })
     }
 
-    private static func thumbnail(_ path: String) -> NSImage? {
+    static func thumbnail(_ path: String) -> NSImage? {
         if let hit = cache.object(forKey: path as NSString) { return hit }
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [

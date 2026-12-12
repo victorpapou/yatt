@@ -47,6 +47,12 @@ final class InspectorViewController: NSViewController {
     )
     private let content = DetailPaneView()
 
+    /// Called with the new title when the pane's title is edited.
+    var onRename: ((String) -> Void)? {
+        get { content.onRename }
+        set { content.onRename = newValue }
+    }
+
     /// Shows a task (or nothing when `title` is `nil`).
     func show(title: String?, subtasks: [(String, Bool)], images: [String]) {
         content.show(title: title, subtasks: subtasks, images: images)

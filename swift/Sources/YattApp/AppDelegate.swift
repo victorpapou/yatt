@@ -53,6 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene?.showInspector()
         }
         self.scene = scene
+        scene.pane.onRename = { [weak self, weak store] title in
+            guard let id = self?.paneTaskId else { return }
+            _ = try? store?.dispatch([.rename(id: id, title: title)])
+        }
         scene.show()
 
         setUpTimer(core: core, store: store, scene: scene)
