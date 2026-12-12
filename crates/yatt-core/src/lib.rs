@@ -22,8 +22,11 @@ use gpui_kit_block_editor::{
 use jiff::Timestamp;
 use serde_json::Value;
 
+mod pages;
 mod timer;
 mod timelog;
+
+use pages::PageStore;
 
 pub use timer::{
     Effect, Mode, Outcome, Phase, SessionKind, Timer, TimerSettings,
@@ -273,10 +276,17 @@ struct MoveItem {
     anchor_src: Option<String>,
 }
 
+/// One document with its own history: a column or a task page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DocKey {
+    Column(ColumnId),
+    Page(String),
+}
+
 /// Ops consumed by `Op::Doc`; `Move` records are produced by `move_across`.
 enum Op {
-    /// One or more column documents changed by a single command.
-    Doc { columns: Vec<ColumnId> },
+    /// The documents changed by a single command.
+    Doc { docs: Vec<DocKey> },
     Move(MoveRecord),
 }
 
@@ -296,6 +306,12 @@ impl Docs {
 
     fn get_mut(&mut self, column: ColumnId) -> &mut Document {
         &mut self.columns[column.index()]
+    }
+}
+
+impl Op {
+    fn doc(columns: &[ColumnId]) -> Self {
+        Op::Doc { docs: columns.iter().copied().map(DocKey::Column).collect() }
     }
 }
 
@@ -323,6 +339,7 @@ pub struct Board {
     /// Image files, UUID-named, under `attachments/`.
     media: FileMediaStore,
     docs: Docs,
+    pages: PageStore,
     dirty: [bool; 4],
     settings: Settings,
     /// The state machine (ported from v1). Its `settings` copy is refreshed
@@ -378,6 +395,7 @@ impl Board {
 
         Ok(Self {
             docs: Docs { columns },
+            pages: PageStore::open(data_dir).map_err(storage)?,
             root: data_dir.to_path_buf(),
             dir: columns_dir,
             media: FileMediaStore::new(data_dir.join("attachments")),
@@ -499,7 +517,7 @@ impl Board {
                 let op = self
                     .pending_op
                     .take()
-                    .unwrap_or_else(|| Op::Doc { columns: moved_columns.clone() });
+                    .unwrap_or_else(|| Op::doc(&moved_columns));
                 self.after_mutation(command_id, &moved_columns, op)?;
             }
             Command::SetAutoMoveDone { enabled } => {
@@ -581,7 +599,7 @@ impl Board {
                 let op = self
                     .pending_op
                     .take()
-                    .unwrap_or_else(|| Op::Doc { columns: columns.clone() });
+                    .unwrap_or_else(|| Op::doc(&columns));
                 self.after_mutation(command_id, &columns, op)?;
             }
         }
@@ -647,7 +665,7 @@ impl Board {
         // The batch records one doc-level undo entry over every touched column;
         // any per-command move marker is irrelevant here.
         self.pending_op = None;
-        self.after_mutation(command_id, &columns, Op::Doc { columns: columns.clone() })?;
+        self.after_mutation(command_id, &columns, Op::doc(&columns))?;
         Ok(command_id)
     }
 
@@ -962,6 +980,7 @@ impl Board {
             fs::write(&md, self.docs.get(column).markdown()).map_err(storage)?;
             self.dirty[column.index()] = false;
         }
+        self.pages.flush().map_err(storage)?;
         // The timer state is persisted too, so a quit without further ticks
         // does not lose the phase.
         self.save_timer_state()?;
@@ -1201,14 +1220,21 @@ impl Board {
             return Ok(());
         };
         let columns = match &op {
-            Op::Doc { columns } => columns.clone(),
+            Op::Doc { docs } => doc_columns(docs),
             Op::Move(record) => vec![record.from, record.to],
         };
         match &mut op {
-            Op::Doc { columns } => {
-                for column in columns.iter().rev().copied() {
-                    self.docs.get_mut(column).undo();
-                    self.dirty[column.index()] = true;
+            Op::Doc { docs } => {
+                for key in docs.iter().rev() {
+                    match key {
+                        DocKey::Column(column) => {
+                            self.docs.get_mut(*column).undo();
+                            self.dirty[column.index()] = true;
+                        }
+                        DocKey::Page(task_id) => {
+                            self.pages.edit(task_id).undo();
+                        }
+                    }
                 }
             }
             Op::Move(record) => self.undo_move(record)?,
@@ -1231,14 +1257,21 @@ impl Board {
             return Ok(());
         };
         let columns = match &op {
-            Op::Doc { columns } => columns.clone(),
+            Op::Doc { docs } => doc_columns(docs),
             Op::Move(record) => vec![record.from, record.to],
         };
         match &mut op {
-            Op::Doc { columns } => {
-                for column in columns.iter().copied() {
-                    self.docs.get_mut(column).redo();
-                    self.dirty[column.index()] = true;
+            Op::Doc { docs } => {
+                for key in docs.iter() {
+                    match key {
+                        DocKey::Column(column) => {
+                            self.docs.get_mut(*column).redo();
+                            self.dirty[column.index()] = true;
+                        }
+                        DocKey::Page(task_id) => {
+                            self.pages.edit(task_id).redo();
+                        }
+                    }
                 }
             }
             Op::Move(record) => self.redo_move(record)?,
@@ -1458,6 +1491,16 @@ impl Board {
         }
         Ok(())
     }
+}
+
+/// The columns named by an op's documents (pages are not columns).
+fn doc_columns(docs: &[DocKey]) -> Vec<ColumnId> {
+    docs.iter()
+        .filter_map(|key| match key {
+            DocKey::Column(column) => Some(*column),
+            DocKey::Page(_) => None,
+        })
+        .collect()
 }
 
 fn storage(error: io::Error) -> CoreError {
