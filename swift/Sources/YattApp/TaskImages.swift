@@ -27,24 +27,25 @@ enum TaskImages {
             drawStack(Array(paths.prefix(3)), at: point, background: background, wiggle: wiggle, in: context)
             return
         }
-        let single = Layout.imageSingleSize
-        let width = paths.count == 2 ? (216 - 8) / 2 : single.width
-        for (index, path) in paths.enumerated() {
-            let rect = CGRect(
-                x: point.x + CGFloat(index) * (width + 8),
-                y: point.y + pad,
-                width: width,
-                height: single.height
-            )
-            context.saveGState()
-            context.translateBy(x: rect.midX, y: rect.midY)
-            context.rotate(by: shake(wiggle, index))
-            drawImage(
-                path, in: rect.offsetBy(dx: -rect.midX, dy: -rect.midY),
-                radius: Layout.imageRadius, background: background, context: context
-            )
-            context.restoreGState()
-        }
+        // One image: the frame's height, its own proportions.
+        guard let path = paths.first else { return }
+        let size = fitted(path, in: CGSize(width: 216, height: Layout.imageSingleSize.height))
+        let rect = CGRect(x: point.x, y: point.y + pad, width: size.width, height: size.height)
+        context.saveGState()
+        context.translateBy(x: rect.midX, y: rect.midY)
+        context.rotate(by: shake(wiggle, 0))
+        drawImage(
+            path, in: rect.offsetBy(dx: -rect.midX, dy: -rect.midY),
+            radius: Layout.imageRadius, background: background, context: context
+        )
+        context.restoreGState()
+    }
+
+    /// The largest size with the picture's proportions inside `box`.
+    static func fitted(_ path: String, in box: CGSize) -> CGSize {
+        guard let size = thumbnail(path)?.size, size.width > 0, size.height > 0 else { return box }
+        let scale = min(box.width / size.width, box.height / size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
     /// Sketch: front image straight at (20, 20), the others turned +6° (45.9, 12)
@@ -56,7 +57,6 @@ enum TaskImages {
     }
 
     private static func drawStack(_ paths: [String], at point: CGPoint, background: NSColor, wiggle: Double?, in context: CGContext) {
-        let size = Layout.imageStackSize
         // Back to front: −5° (third), +6° (second), straight (first).
         var layers: [(path: String, center: CGPoint, degrees: CGFloat)] = []
         if paths.count > 2 { layers.append((paths[2], CGPoint(x: 36.5, y: 20.7), -5)) }
@@ -67,6 +67,7 @@ enum TaskImages {
             context.translateBy(x: point.x + layer.center.x, y: point.y + layer.center.y)
             // Sketch turns counter-clockwise for positive angles; the view is flipped.
             context.rotate(by: -layer.degrees * .pi / 180 + shake(wiggle, index))
+            let size = fitted(layer.path, in: Layout.imageStackSize)
             let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
             drawImage(layer.path, in: rect, radius: Layout.imageStackRadius, background: background, context: context)
             context.restoreGState()
@@ -114,16 +115,9 @@ enum TaskImages {
         NSGraphicsContext.saveGraphicsState()
         shape.addClip()
         if let image = thumbnail(path) {
-            // Aspect fill: crop the longer side to the frame's proportion.
-            let source = image.size
-            let scale = max(rect.width / source.width, rect.height / source.height)
-            let crop = NSSize(width: rect.width / scale, height: rect.height / scale)
+            // `rect` already has the image's proportions.
             image.draw(
-                in: rect,
-                from: NSRect(
-                    x: (source.width - crop.width) / 2, y: (source.height - crop.height) / 2,
-                    width: crop.width, height: crop.height
-                ),
+                in: rect, from: NSRect(origin: .zero, size: image.size),
                 operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil
             )
         } else {
@@ -175,7 +169,8 @@ enum TaskImages {
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 480,
+                  // The pane shows pictures up to 560 pt wide, on 2x screens.
+                  kCGImageSourceThumbnailMaxPixelSize: 1120,
               ] as CFDictionary)
         else { return nil }
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))

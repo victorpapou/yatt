@@ -64,6 +64,13 @@ final class DetailPaneView: NSView {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(contentStack)
         addSubview(emptyHint)
+        // As wide as the pane allows, up to the cap.
+        let fill = contentStack.widthAnchor.constraint(
+            equalTo: document.widthAnchor, constant: -2 * Layout.paneContentX
+        )
+        // Below the window's own "stay put" (500), or the window would shrink
+        // to the cap.
+        fill.priority = NSLayoutConstraint.Priority(490)
         NSLayoutConstraint.activate([
             emptyHint.centerYAnchor.constraint(equalTo: centerYAnchor),
             emptyHint.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.paneContentX),
@@ -80,8 +87,12 @@ final class DetailPaneView: NSView {
                 equalTo: document.topAnchor,
                 constant: Layout.titlebarItemTop + Layout.titlebarItemSize + Layout.paneTitlebarClearance
             ),
-            contentStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: Layout.paneContentX),
-            contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -Layout.paneContentX),
+            contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: Layout.paneContentMaxWidth),
+            contentStack.widthAnchor.constraint(
+                lessThanOrEqualTo: document.widthAnchor, constant: -2 * Layout.paneContentX
+            ),
+            fill,
             contentStack.bottomAnchor.constraint(
                 equalTo: document.bottomAnchor, constant: -Layout.paneContentTop
             ),
@@ -219,11 +230,11 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
                   let fragment = manager.textLayoutFragment(for: at),
                   let line = fragment.textLineFragments.first
             else { return nil }
-            let width = bounds.width
+            let size = attachment.size(forWidth: bounds.width)
             let rect = NSRect(
                 x: textContainerOrigin.x,
                 y: textContainerOrigin.y + fragment.layoutFragmentFrame.minY + line.typographicBounds.minY,
-                width: width, height: attachment.height(forWidth: width)
+                width: size.width, height: size.height
             )
             return (location, attachment, rect)
         }
@@ -710,9 +721,12 @@ final class PictureAttachment: NSTextAttachment {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    nonisolated func height(forWidth width: CGFloat) -> CGFloat {
-        guard let size = picture?.size, size.width > 0 else { return 0 }
-        return floor(width * size.height / size.width)
+    /// The picture at its own proportions: the full width, narrower only
+    /// when that would make it taller than the cap.
+    nonisolated func size(forWidth width: CGFloat) -> CGSize {
+        guard let size = picture?.size, size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(width / size.width, 560 / size.height)
+        return CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
     }
 
     override func attachmentBounds(
@@ -720,7 +734,7 @@ final class PictureAttachment: NSTextAttachment {
         textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint
     ) -> CGRect {
         let width = max(1, proposedLineFragment.width - position.x)
-        return CGRect(x: 0, y: 0, width: width, height: height(forWidth: width))
+        return CGRect(origin: .zero, size: size(forWidth: width))
     }
 }
 

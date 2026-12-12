@@ -62,6 +62,23 @@ final class DetailPaneLayoutTests: XCTestCase {
         XCTAssertFalse(pane.emptyHint.isHidden)
     }
 
+    func test_a_wide_pane_keeps_the_page_narrow_and_centred() throws {
+        let pane = DetailPaneView()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = pane
+        let id = try Self.task("Task", sub: "sub")
+        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store)
+        window.layoutIfNeeded()
+        let page = try XCTUnwrap(pane.pageEditor?.superview)
+        let frame = page.convert(page.bounds, to: pane)
+        XCTAssertEqual(window.contentLayoutRect.width, 900, accuracy: 1)
+        XCTAssertEqual(frame.width, 560, accuracy: 1)
+        XCTAssertEqual(frame.midX, pane.bounds.midX, accuracy: 1)
+    }
+
     /// Long text must not stop the pane from being dragged narrower.
     func test_long_text_does_not_set_a_minimum_width() {
         let pane = DetailPaneView()

@@ -157,7 +157,8 @@ public enum Layout {
     /// делать 8. между всеми», после просмотра демо — «давай 12 везде да»).
     /// Отклонение от Sketch: в макете между карточками rowPadY 8 + rowGap 4
     /// + rowPadY 8 = 20; решение владельца перекрывает макет.
-    public static let rowSpacing: CGFloat = 12
+    /// 2026-12-12 later: «дай больше py и gap между задачами» — 16.
+    public static let rowSpacing: CGFloat = 16
     /// Sketch Check States → Image: the images sit under the text after a gap
     /// of 10 in a stack with 4 pt padding top and bottom (64 high).
     public static let imageGap: CGFloat = 10
@@ -192,6 +193,8 @@ public enum Layout {
     /// Detail pane, pane-local (the pane starts at window x = width − 400).
     public static let paneContentX: CGFloat = 24
     public static let paneContentTop: CGFloat = 12
+    /// The page column: at most this wide, centred in a wider pane.
+    public static let paneContentMaxWidth: CGFloat = 560
     /// Gap between the pane titlebar buttons (8…44) and the detail content
     /// (64): derived from the mock, independent of the native titlebar height.
     public static let paneTitlebarClearance: CGFloat = 20
