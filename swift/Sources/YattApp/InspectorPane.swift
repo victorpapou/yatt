@@ -27,7 +27,7 @@ final class InspectorViewController: NSViewController {
             .init(
                 content: .symbol(SymbolName.sidebar),
                 size: Typography.toolbarPaneIconSize,
-                color: Palette.glyphPrimary60,
+                color: Palette.headerGlyph,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
         ],
@@ -39,7 +39,7 @@ final class InspectorViewController: NSViewController {
             .init(
                 content: .symbol(SymbolName.xmark),
                 size: Typography.toolbarCloseIconSize,
-                color: Palette.glyphPrimary60,
+                color: Palette.headerGlyph,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
         ],

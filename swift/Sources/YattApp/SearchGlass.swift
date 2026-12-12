@@ -76,6 +76,8 @@ final class SearchGlass: NSObject {
         mag.isBordered = false
         mag.wantsLayer = true
         mag.image = Self.inkSymbol()
+        mag.imagePosition = .imageOnly
+        mag.imageScaling = .scaleNone
         mag.toolTip = "Поиск (⌘F)"
         self.mag = mag
 

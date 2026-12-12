@@ -36,7 +36,7 @@ final class BoardView: NSView {
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
         ],
-        style: .flat(Palette.capsuleFill)
+        style: .glass
     )
     private let pomodoroButton = GlassButton(
         frame: .zero,
@@ -55,7 +55,7 @@ final class BoardView: NSView {
                 weight: .semibold
             ),
         ],
-        style: .flat(Palette.capsuleFill)
+        style: .glass
     )
     /// The v1 search glass: the folded button that stretches into the field
     /// (its `onText` narrows the board — the search is the filter, as in v1).

@@ -37,4 +37,14 @@ final class DetailPaneLayoutTests: XCTestCase {
         XCTAssertGreaterThan(document.frame.height, 600, "the content is taller than the pane and scrolls")
         XCTAssertLessThan(pane.fittingSize.height, 200, "the pane must not demand its content height")
     }
+
+    /// Long text must not stop the pane from being dragged narrower.
+    func test_long_text_does_not_set_a_minimum_width() {
+        let pane = DetailPaneView()
+        let long = String(repeating: "очень длинное название ", count: 20)
+        pane.show(title: long, subtasks: [(long, false)], images: [])
+        pane.frame = NSRect(x: 0, y: 0, width: 350, height: 600)
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(pane.fittingSize.width, 350)
+    }
 }

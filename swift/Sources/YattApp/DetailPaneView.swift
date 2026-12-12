@@ -24,6 +24,13 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
         field.isSelectable = true
         field.focusRingType = .none
         field.delegate = self
+        // Wraps, and never demands a width: the pane must stay stretchable.
+        field.lineBreakMode = .byWordWrapping
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.maximumNumberOfLines = 0
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.preferredMaxLayoutWidth = 0
         field.translatesAutoresizingMaskIntoConstraints = false
         return field
     }()
