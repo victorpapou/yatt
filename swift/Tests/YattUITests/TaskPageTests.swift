@@ -115,6 +115,35 @@ final class TaskPageTests: XCTestCase {
         XCTAssertEqual(view.string, "task\nsub\n\n\n\n")
     }
 
+    func test_tab_nests_a_list_item_and_it_survives_a_reload() throws {
+        defer { SharedBoardFixture.clearBoard() }
+        let editor = try page()
+        let store = SharedBoardFixture.store
+        let taskId = try XCTUnwrap(editor.pageTaskId)
+        let body = PageBodyTextView.make(store: store, taskId: taskId)
+        body.reload()
+        func type(_ text: String) {
+            for character in text {
+                if character == "\n" {
+                    body.insertNewline(nil)
+                } else {
+                    body.insertText(String(character), replacementRange: body.selectedRange())
+                }
+            }
+        }
+        type("- a\nb")
+        body.insertTab(nil)
+        body.insertTab(nil)  // no deeper than one under the item above
+        type("\n[] c")  // a checkbox typed after the continued bullet
+        type("\n\n\nd")
+        body.flush()
+        let id = store.snapshot(.inProgress).first { $0.taskId == taskId }!.id
+        XCTAssertEqual(store.core.page(id: id).map(\.text), ["- a\n  - b\n  - [ ] c\nd"])
+        let again = PageBodyTextView.make(store: store, taskId: taskId)
+        again.reload()
+        XCTAssertEqual(again.string, body.string)
+    }
+
     func test_return_at_the_title_end_makes_a_first_subtask() throws {
         defer { SharedBoardFixture.clearBoard() }
         let view = try page()

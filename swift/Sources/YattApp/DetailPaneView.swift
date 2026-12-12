@@ -434,9 +434,11 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     private func formatMarker() {
         guard let textStorage, selectedRange().length == 0 else { return }
         let line = caretLine
-        let typed = (string as NSString).substring(
+        var typed = (string as NSString).substring(
             with: NSRange(location: line.location, length: selectedRange().location - line.location)
         )
+        let tabs = typed.prefix { $0 == "\t" }.count
+        typed.removeFirst(tabs)
         let replacement: NSAttributedString
         if typed.range(of: "^(•  |- )?\\[[ xX]?\\] $", options: .regularExpression) != nil {
             replacement = PageLists.box(checked: typed.lowercased().contains("x"), attributes: Self.textAttributes)
@@ -446,9 +448,9 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
             return
         }
         textStorage.replaceCharacters(
-            in: NSRange(location: line.location, length: typed.utf16.count), with: replacement
+            in: NSRange(location: line.location + tabs, length: typed.utf16.count), with: replacement
         )
-        setSelectedRange(NSRange(location: line.location + replacement.length, length: 0))
+        setSelectedRange(NSRange(location: line.location + tabs + replacement.length, length: 0))
     }
 
     /// List items hang their wrapped lines under the text and sit closer
@@ -465,11 +467,14 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
                let style = base.mutableCopy() as? NSMutableParagraphStyle
             {
                 if let marker = PageLists.marker(textStorage, at: start) {
-                    style.headIndent = textStorage.attributedSubstring(
-                        from: NSRange(location: start, length: marker.length)
-                    ).size().width
+                    style.headIndent = CGFloat(marker.indent) * PageLists.indentStep
+                        + textStorage.attributedSubstring(from: NSRange(
+                            location: start + marker.indent, length: marker.length - marker.indent
+                        )).size().width
                     style.paragraphSpacing = 4
                 }
+                style.tabStops = []
+                style.defaultTabInterval = PageLists.indentStep
                 textStorage.addAttribute(.paragraphStyle, value: style, range: line)
             }
             start = NSMaxRange(line)
@@ -486,12 +491,19 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         }
         let line = caretLine
         let content = (string as NSString).substring(with: line).trimmingCharacters(in: .newlines)
-        // Return on an empty item ends the list.
+        // Return on an empty item goes a level up, then ends the list.
         if content.utf16.count <= marker.length {
+            if marker.indent > 0 {
+                changeIndent(by: -1)
+                return
+            }
             insertText("", replacementRange: NSRange(location: line.location, length: content.utf16.count))
             return
         }
         let next = NSMutableAttributedString(string: "\n", attributes: Self.textAttributes)
+        next.append(NSAttributedString(
+            string: String(repeating: "\t", count: marker.indent), attributes: Self.textAttributes
+        ))
         next.append(marker.next.map { NSAttributedString(string: $0, attributes: Self.textAttributes) }
             ?? PageLists.box(checked: false, attributes: Self.textAttributes))
         insertText(next, replacementRange: selectedRange())
@@ -504,10 +516,45 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         if caret.length == 0, let textStorage, let marker = PageLists.marker(textStorage, at: start),
            caret.location == start + marker.length
         {
+            if marker.indent > 0 {
+                changeIndent(by: -1)
+                return
+            }
             insertText("", replacementRange: NSRange(location: start, length: marker.length))
             return
         }
         super.deleteBackward(sender)
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if !changeIndent(by: 1) { super.insertTab(sender) }
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        changeIndent(by: -1)
+    }
+
+    /// Tab and ⇧Tab move the list item under the caret a level in or out; an
+    /// item goes at most one level under the one above. `false` off a list.
+    @discardableResult
+    private func changeIndent(by step: Int) -> Bool {
+        guard let textStorage else { return false }
+        let start = caretLine.location
+        guard let marker = PageLists.marker(textStorage, at: start) else { return false }
+        var limit = 0
+        if start > 0 {
+            let above = (string as NSString).lineRange(for: NSRange(location: start - 1, length: 0))
+            if let parent = PageLists.marker(textStorage, at: above.location) { limit = parent.indent + 1 }
+        }
+        let level = max(0, min(marker.indent + step, step > 0 ? limit : marker.indent))
+        guard level != marker.indent else { return true }
+        let caret = selectedRange()
+        let tabs = NSAttributedString(string: String(repeating: "\t", count: level), attributes: Self.textAttributes)
+        insertText(tabs, replacementRange: NSRange(location: start, length: marker.indent))
+        setSelectedRange(NSRange(
+            location: max(start + level, caret.location + level - marker.indent), length: caret.length
+        ))
+        return true
     }
 
     /// A click on a checkbox ticks it.
@@ -515,18 +562,20 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         guard let textStorage, textStorage.length > 0 else { return false }
         let index = characterIndexForInsertion(at: point)
         let line = (string as NSString).lineRange(for: NSRange(location: min(index, textStorage.length), length: 0))
-        guard line.location < textStorage.length, index - line.location <= 1,
-              let box = textStorage.attribute(.attachment, at: line.location, effectiveRange: nil)
+        guard line.location < textStorage.length,
+              let marker = PageLists.marker(textStorage, at: line.location), marker.checked != nil,
+              index - line.location <= marker.indent + 1,
+              let box = textStorage.attribute(.attachment, at: line.location + marker.indent, effectiveRange: nil)
                 as? PageLists.CheckAttachment,
               let window
         else { return false }
         let rect = window.convertFromScreen(firstRect(
-            forCharacterRange: NSRange(location: line.location, length: 1), actualRange: nil
+            forCharacterRange: NSRange(location: line.location + marker.indent, length: 1), actualRange: nil
         ))
         guard convert(rect, from: nil).insetBy(dx: -3, dy: -3).contains(point) else { return false }
         let ticked = NSMutableAttributedString(attachment: PageLists.CheckAttachment(checked: !box.checked))
         ticked.addAttributes(Self.textAttributes, range: NSRange(location: 0, length: 1))
-        textStorage.replaceCharacters(in: NSRange(location: line.location, length: 1), with: ticked)
+        textStorage.replaceCharacters(in: NSRange(location: line.location + marker.indent, length: 1), with: ticked)
         didChangeText()
         flush()
         return true
@@ -574,6 +623,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         var dragged = false
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if next.type == .leftMouseUp {
+                overlay.dropY = nil
                 if dragged {
                     movePicture(at: hit.location, to: dropIndex(at: convert(next.locationInWindow, from: nil)))
                 }
@@ -583,6 +633,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
             dragged = true
             NSCursor.closedHand.set()
             autoscroll(with: next)
+            overlay.dropY = lineY(at: dropIndex(at: convert(next.locationInWindow, from: nil)))
         }
     }
 
@@ -599,6 +650,17 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         else { return end }
         let edge = local.y > fragment.layoutFragmentFrame.midY ? range.endLocation : range.location
         return content.offset(from: content.documentRange.location, to: edge)
+    }
+
+    /// Height of the boundary in front of the line at `index`.
+    private func lineY(at index: Int) -> CGFloat? {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return nil }
+        let end = (string as NSString).length
+        guard let location = content.location(content.documentRange.location, offsetBy: min(index, max(0, end - 1))),
+              let fragment = manager.textLayoutFragment(for: location)
+        else { return nil }
+        let frame = fragment.layoutFragmentFrame
+        return textContainerOrigin.y + (index >= end ? frame.maxY : frame.minY)
     }
 
     /// Moves the picture at `location` to the line boundary `target`.
@@ -742,11 +804,24 @@ final class PictureAttachment: NSTextAttachment {
 /// ones get a ring and shake. Takes no clicks.
 private final class PictureOverlay: NSView {
     weak var owner: PageBodyTextView?
+    /// Where a dragged picture would land.
+    var dropY: CGFloat? {
+        didSet { needsDisplay = true }
+    }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let owner, let context = NSGraphicsContext.current?.cgContext else { return }
+        defer {
+            if let dropY {
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(
+                    roundedRect: NSRect(x: 0, y: max(0, min(dropY - 1, bounds.height - 2)), width: bounds.width, height: 2),
+                    xRadius: 1, yRadius: 1
+                ).fill()
+            }
+        }
         let selection = owner.selectedRange()
         let focused = window?.firstResponder === owner
         for (location, attachment, rect) in owner.pictureFrames() {

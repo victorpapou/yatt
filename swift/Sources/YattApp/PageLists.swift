@@ -7,6 +7,8 @@ import YattUI
 @MainActor
 enum PageLists {
     static let bullet = "•  "
+    /// Width of one level of nesting; shown as a tab, stored as two spaces.
+    static let indentStep: CGFloat = 24
 
     /// The box standing for `- [ ] ` / `- [x] `.
     final class CheckAttachment: NSTextAttachment {
@@ -55,7 +57,9 @@ enum PageLists {
     }
 
     struct Marker {
-        /// UTF-16 length of the shown marker.
+        /// Levels of nesting: the tabs in front.
+        let indent: Int
+        /// UTF-16 length of the tabs and the marker.
         let length: Int
         /// What Return starts the next item with; `nil` for a checkbox.
         let next: String?
@@ -64,18 +68,23 @@ enum PageLists {
 
     /// The marker the line starting at `start` opens with.
     static func marker(_ text: NSAttributedString, at start: Int) -> Marker? {
-        guard start < text.length else { return nil }
-        if let box = text.attribute(.attachment, at: start, effectiveRange: nil) as? CheckAttachment {
-            let spaced = start + 1 < text.length
-                && (text.string as NSString).character(at: start + 1) == 32
-            return Marker(length: spaced ? 2 : 1, next: nil, checked: box.checked)
+        let ns = text.string as NSString
+        var at = start
+        while at < text.length, ns.character(at: at) == 9 { at += 1 }
+        let indent = at - start
+        guard at < text.length else { return nil }
+        if let box = text.attribute(.attachment, at: at, effectiveRange: nil) as? CheckAttachment {
+            let spaced = at + 1 < text.length && ns.character(at: at + 1) == 32
+            return Marker(indent: indent, length: indent + (spaced ? 2 : 1), next: nil, checked: box.checked)
         }
-        let line = (text.string as NSString).substring(from: start)
-        if line.hasPrefix(bullet) { return Marker(length: bullet.utf16.count, next: bullet, checked: nil) }
+        let line = ns.substring(from: at)
+        if line.hasPrefix(bullet) {
+            return Marker(indent: indent, length: indent + bullet.utf16.count, next: bullet, checked: nil)
+        }
         if let match = line.range(of: "^[0-9]+\\. ", options: .regularExpression),
            let number = Int(line[match].dropLast(2))
         {
-            return Marker(length: line[match].utf16.count, next: "\(number + 1). ", checked: nil)
+            return Marker(indent: indent, length: indent + line[match].utf16.count, next: "\(number + 1). ", checked: nil)
         }
         return nil
     }
@@ -93,11 +102,17 @@ enum PageLists {
         for (index, line) in markdown.components(separatedBy: "\n").enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n", attributes: attributes)) }
             var rest = line
-            if let match = line.range(of: "^- \\[[ xX]?\\]( |$)", options: .regularExpression) {
-                result.append(box(checked: line[match].lowercased().contains("x"), attributes: attributes))
-                rest = String(line[match.upperBound...])
-            } else if line.hasPrefix("- ") {
-                rest = bullet + line.dropFirst(2)
+            // Indented list items: two spaces a level.
+            if let item = line.range(of: "^(  )+(?=(- |[0-9]+\\. ))", options: .regularExpression) {
+                let levels = line[item].count / 2
+                result.append(NSAttributedString(string: String(repeating: "\t", count: levels), attributes: attributes))
+                rest = String(line[item.upperBound...])
+            }
+            if let match = rest.range(of: "^- \\[[ xX]?\\]( |$)", options: .regularExpression) {
+                result.append(box(checked: rest[match].lowercased().contains("x"), attributes: attributes))
+                rest = String(rest[match.upperBound...])
+            } else if rest.hasPrefix("- ") {
+                rest = bullet + rest.dropFirst(2)
             }
             result.append(NSAttributedString(string: rest, attributes: attributes))
         }
@@ -110,11 +125,16 @@ enum PageLists {
         var start = 0
         for line in text.string.components(separatedBy: "\n") {
             let length = line.utf16.count
-            if let marker = marker(text, at: start), let checked = marker.checked {
-                let rest = (line as NSString).substring(from: min(marker.length, length))
-                lines.append((checked ? "- [x] " : "- [ ] ") + rest)
-            } else if line.hasPrefix(bullet) {
-                lines.append("- " + line.dropFirst(bullet.count))
+            if let marker = marker(text, at: start) {
+                let pad = String(repeating: "  ", count: marker.indent)
+                let ns = line as NSString
+                if let checked = marker.checked {
+                    let rest = ns.substring(from: min(marker.length, length))
+                    lines.append(pad + (checked ? "- [x] " : "- [ ] ") + rest)
+                } else {
+                    let body = ns.substring(from: marker.indent)
+                    lines.append(pad + (body.hasPrefix(bullet) ? "- " + body.dropFirst(bullet.count) : body))
+                }
             } else {
                 lines.append(line)
             }
