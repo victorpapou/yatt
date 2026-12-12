@@ -1592,6 +1592,25 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     ) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         overlay?.needsDisplay = true
+        syncTypingAttributes()
+    }
+
+    /// Typing into an empty task (a new subtask after Return) must use that
+    /// task's indent: the default depth-0 typing attributes put the first
+    /// letter on top of the checkbox until the snapshot echo re-rendered the
+    /// line (owner bug 2026-12-12).
+    private func syncTypingAttributes() {
+        guard !isApplyingSnapshot, let range = selectedRanges.first?.rangeValue,
+              range.length == 0
+        else { return }
+        let rowIndex = paragraphIndex(atOffset: range.location) - firstRowParagraph
+        guard rowIndex >= 0, rowIndex < rows.count else { return }
+        let row = rows[rowIndex]
+        var attributes = attributes(forDepth: Int(row.depth), spacingAfter: Layout.rowSpacing
+            + (row.images.isEmpty ? 0 : Layout.imageBlockHeight))
+        attributes[.yattTaskId] = row.taskId
+        attributes[.yattDepth] = Int(row.depth)
+        typingAttributes = attributes
     }
 
     fileprivate func paintDecorations(in dirtyRect: NSRect, context: CGContext) {
@@ -1601,6 +1620,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // After Return at the end the caret sits on TextKit's extra line,
         // which has no paragraph yet: give it a checkbox too.
         if !string.isEmpty, string.hasSuffix("\n"), window?.firstResponder === self,
+           selectedRange().location == (string as NSString).length, selectedRange().length == 0,
+           paragraphIndex(atOffset: (string as NSString).length) - firstRowParagraph >= rows.count,
            let layoutManager = textLayoutManager
         {
             var last: NSTextLayoutFragment?

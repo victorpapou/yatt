@@ -8,6 +8,13 @@ struct YattAppMain {
     /// so the test target can `@testable import YattApp` (owner 2026-12-12:
     /// UI scenarios are covered by XCTest).
     static func main() throws {
+    // No font smoothing anywhere in the app (owner 2026-12-12: «для всего
+    // отключи»): it thickens stems and regular text reads as medium. Must be
+    // registered before AppKit draws its first text.
+    UserDefaults.standard.register(defaults: [
+        "AppleFontSmoothing": 0,
+        "CGFontRenderingFontSmoothingDisabled": true,
+    ])
     // `--stress` (DEBUG): the 2д performance harness. `--stress --seed` seeds
     // 500 rows per column into a stable temporary directory; plain `--stress`
     // measures launch-to-first-frame on the persisted documents, then runs the
