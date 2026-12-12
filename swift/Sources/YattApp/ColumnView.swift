@@ -1100,11 +1100,22 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         if selection.length == 0 {
             let ids = translator.touchedTaskIds(rows: liveRows(), selection: selection)
             guard !ids.isEmpty else { return }
+            let firstIndex = rows.firstIndex { ids.contains($0.id) } ?? 0
             do {
                 try store.dispatch([.delete(ids: ids)])
             } catch {
                 NSSound.beep()
                 store.reloadAll()
+                return
+            }
+            // The caret goes to the end of the task above (or the start of
+            // the one that took the deleted place), never onto an empty line
+            // without a task (owner bug 2026-12-12).
+            let target = firstIndex > 0 ? firstIndex - 1 : 0
+            if target < rows.count, target + firstRowParagraph < paragraphStarts.count {
+                let start = paragraphStarts[target + firstRowParagraph]
+                let length = firstIndex > 0 ? (rows[target].title as NSString).length : 0
+                setCaret(start + length)
             }
             return
         }
@@ -1617,13 +1628,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         wantsWiggle = false
         defer { updateWiggleTimer() }
         drawDecorations(in: dirtyRect, context: context)
-        // After Return at the end the caret sits on TextKit's extra line,
-        // which has no paragraph yet: give it a checkbox too.
-        if !string.isEmpty, string.hasSuffix("\n"), window?.firstResponder === self,
-           selectedRange().location == (string as NSString).length, selectedRange().length == 0,
-           paragraphIndex(atOffset: (string as NSString).length) - firstRowParagraph >= rows.count,
-           let layoutManager = textLayoutManager
-        {
+        // TextKit 2 gives the last paragraph no layout fragment of its own
+        // when it is empty (the text ends with "\n"): it is the extra line of
+        // the previous fragment. An empty last TASK was therefore invisible
+        // — no checkbox, no tree line (owner bug 2026-12-12, «рекурсивный
+        // баг»). Draw that line from the extra line fragment: the row's own
+        // decoration when it is a task, a plain checkbox under the caret
+        // when it is not one yet.
+        if !string.isEmpty, string.hasSuffix("\n"), let layoutManager = textLayoutManager {
             var last: NSTextLayoutFragment?
             layoutManager.enumerateTextLayoutFragments(
                 from: layoutManager.documentRange.endLocation, options: [.reverse]
@@ -1631,20 +1643,38 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 last = fragment
                 return false
             }
-            if let last {
+            let length = (string as NSString).length
+            let paragraph = paragraphIndex(atOffset: length)
+            let alreadyDrawn = last.flatMap { paragraphIndex(for: $0.rangeInElement.location) } == paragraph
+            if let last, !alreadyDrawn {
                 let origin = textContainerOrigin
-                let lineTop: CGFloat
-                if let extra = last.textLineFragments.last, extra.characterRange.length == 0 {
-                    lineTop = last.layoutFragmentFrame.minY + extra.typographicBounds.minY
-                } else {
-                    lineTop = last.layoutFragmentFrame.maxY
+                // Below the previous paragraph's text lines and its spacing
+                // after (the extra line itself ignores that spacing).
+                let textLines = last.textLineFragments.filter { $0.characterRange.length > 0 }
+                let textHeight = textLines.reduce(0) { $0 + $1.typographicBounds.height }
+                let previousRow = paragraph - 1 - firstRowParagraph
+                let spacing: CGFloat = previousRow >= 0 && previousRow < rows.count
+                    ? Layout.rowSpacing + (rows[previousRow].images.isEmpty ? 0 : Layout.imageBlockHeight)
+                    : Layout.rowSpacing
+                let lineTop = last.layoutFragmentFrame.minY + textHeight + spacing
+                let rowIndex = paragraph - firstRowParagraph
+                if rowIndex >= 0, rowIndex < rows.count {
+                    drawTaskDecoration(
+                        paragraph: paragraph,
+                        origin: CGPoint(x: origin.x, y: origin.y + lineTop),
+                        textHeight: Typography.taskLineHeight,
+                        in: context
+                    )
+                } else if window?.firstResponder === self,
+                          selectedRange().location == length, selectedRange().length == 0
+                {
+                    let rect = CGRect(
+                        x: origin.x + checkboxLead,
+                        y: origin.y + lineTop + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+                        width: Layout.checkboxSize, height: Layout.checkboxSize
+                    )
+                    drawCheckbox(rect, state: .unchecked, in: context)
                 }
-                let rect = CGRect(
-                    x: origin.x + checkboxLead,
-                    y: origin.y + lineTop + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
-                    width: Layout.checkboxSize, height: Layout.checkboxSize
-                )
-                drawCheckbox(rect, state: .unchecked, in: context)
             }
         }
         // An empty column has no layout fragment at all: the caret's line
@@ -1744,3 +1774,4 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         0
     }
 }
+
