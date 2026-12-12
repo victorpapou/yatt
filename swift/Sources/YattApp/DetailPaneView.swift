@@ -12,6 +12,31 @@ final class DetailPaneView: NSView {
     let scrollView = NSScrollView()
     private var page: PageEditorHost?
     private var body: PageBodyHost?
+    /// Esc in the page: the caret goes back to the board.
+    var onEscape: (() -> Void)?
+
+    private func send(_ store: BoardStore?, taskId: String, _ command: (String) -> Command) {
+        guard let store, let id = Self.rowId(store, taskId) else { return }
+        do {
+            try store.dispatch([command(id)])
+        } catch {
+            NSSound.beep()
+            store.reloadAll()
+        }
+    }
+
+    fileprivate static func rowId(_ store: BoardStore, _ taskId: String) -> String? {
+        ColumnId.all.lazy.compactMap { store.snapshot($0).first { $0.taskId == taskId }?.id }.first
+    }
+
+    /// A picture let go at `y` (window coordinates) lands before the first
+    /// other picture whose middle is below it.
+    private func drop(_ image: PaneImageView, at y: CGFloat, store: BoardStore?, taskId: String) {
+        let others = contentStack.arrangedSubviews.compactMap { $0 as? PaneImageView }
+            .filter { $0 !== image }
+        let before = others.first { $0.convert($0.bounds, to: nil).midY < y }?.blockId
+        send(store, taskId: taskId) { .moveBlock(id: $0, block: image.blockId, before: before) }
+    }
 
     private func scrollToTop() {
         layoutSubtreeIfNeeded()
@@ -72,7 +97,7 @@ final class DetailPaneView: NSView {
 
     /// Shows the page of a task with its pictures; `nil` empties the pane.
     /// The editor outlives refreshes of the same task, so the caret stays.
-    func show(taskId: String?, column: ColumnId, store: BoardStore?, images: [String]) {
+    func show(taskId: String?, column: ColumnId, store: BoardStore?) {
         let sameTask = page?.editor.pageTaskId == taskId
         if !sameTask { body?.text.flush() }
         contentStack.arrangedSubviews.filter { !sameTask || ($0 !== page && $0 !== body) }.forEach {
@@ -119,13 +144,47 @@ final class DetailPaneView: NSView {
         }
 
         // Pictures go down the page one under another, full width, after the
-        // text: the newest is always last.
-        for path in images {
-            if let strip = PaneImageView(path: path) {
-                contentStack.addArrangedSubview(strip)
-                strip.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        // text: the newest is always last. Views are kept by block id, so a
+        // reorder slides them to their new places.
+        let blocks = bodyHost.rowId.map { store.core.page(id: $0) }?.filter { $0.kind == "image" } ?? []
+        let old = contentStack.arrangedSubviews.compactMap { $0 as? PaneImageView }
+        let views = blocks.compactMap { block in
+            old.first { $0.blockId == block.id } ?? PaneImageView(block: block)
+        }
+        bodyHost.minLines = views.isEmpty ? 3 : 1
+        if old.map(\.blockId) != views.map(\.blockId) {
+            let animated = sameTask && !old.isEmpty && window != nil
+            if animated { layoutSubtreeIfNeeded() }
+            old.forEach {
+                contentStack.removeArrangedSubview($0)
+                if !views.contains($0) { $0.removeFromSuperview() }
+            }
+            for view in views {
+                view.onDelete = { [weak self, weak store] image in
+                    self?.send(store, taskId: taskId) {
+                        .removeImage(id: $0, assetId: image.assetId)
+                    }
+                }
+                view.onDrop = { [weak self, weak store] image, y in
+                    self?.drop(image, at: y, store: store, taskId: taskId)
+                }
+                view.onEscape = { [weak self] in self?.onEscape?() }
+                contentStack.addArrangedSubview(view)
+                if view.widthConstraint == nil {
+                    view.widthConstraint = view.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+                }
+                view.widthConstraint?.isActive = true
+            }
+            if animated {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.25
+                    context.allowsImplicitAnimation = true
+                    layoutSubtreeIfNeeded()
+                }
             }
         }
+        host.editor.onEscape = { [weak self] in self?.onEscape?() }
+        bodyHost.text.onEscape = { [weak self] in self?.onEscape?() }
         if !sameTask { scrollToTop() }
     }
 
@@ -167,10 +226,40 @@ final class PageBodyTextView: NSTextView {
     }
 
     /// The task's row now: its section id changes when the task moves.
-    private var rowId: String? {
-        ColumnId.all.lazy
-            .compactMap { self.store?.snapshot($0).first { $0.taskId == self.taskId }?.id }
-            .first
+    fileprivate var rowId: String? {
+        store.flatMap { DetailPaneView.rowId($0, taskId) }
+    }
+
+    var onEscape: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)),
+           NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil
+        {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    /// ⌘V with a picture adds it to the page; text pastes as text.
+    override func paste(_ sender: Any?) {
+        guard !hasMarkedText(), let rowId, let store,
+              let files = TaskImages.pasteboardImageFiles(.general)
+        else {
+            super.paste(sender)
+            return
+        }
+        flush()
+        for path in files.paths {
+            do {
+                try store.dispatch([.addImage(id: rowId, path: path)])
+            } catch {
+                NSSound.beep()
+            }
+        }
+        files.cleanup()
     }
 
     private var stored: String {
@@ -239,6 +328,10 @@ final class PageBodyTextView: NSTextView {
 private final class PageBodyHost: NSView {
     let text: PageBodyTextView
 
+    var rowId: String? { text.rowId }
+    /// Room to click into: less when pictures follow the text.
+    var minLines: CGFloat = 3 { didSet { textChanged() } }
+
     init(store: BoardStore, taskId: String) {
         text = PageBodyTextView.make(store: store, taskId: taskId)
         super.init(frame: .zero)
@@ -260,7 +353,7 @@ private final class PageBodyHost: NSView {
         var height = ceil(manager.usageBoundsForTextContainer.maxY)
         // The empty last line has no fragment of its own.
         if text.string.hasSuffix("\n") { height += Typography.taskLineHeight }
-        return max(Typography.taskLineHeight * 3, height)
+        return max(Typography.taskLineHeight * minLines, height)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -330,15 +423,27 @@ private final class PageEditorHost: NSView {
     }
 }
 
-/// One image of the task in the pane: full width, its own proportions,
-/// rounded like the images in the column.
+/// One picture of the page: full width, its own proportions, rounded like the
+/// pictures in the column. A click selects it (it shakes), ⌫ removes it, a
+/// drag moves it among the others.
 private final class PaneImageView: NSView {
+    let blockId: String
+    let assetId: String
     private let image: NSImage
+    var widthConstraint: NSLayoutConstraint?
+    var onDelete: ((PaneImageView) -> Void)?
+    var onDrop: ((PaneImageView, CGFloat) -> Void)?
+    var onEscape: (() -> Void)?
+    private var dragStart: NSPoint?
+    private var dragged = false
 
-    init?(path: String) {
-        guard let image = TaskImages.thumbnail(path), image.size.width > 0 else { return nil }
+    init?(block: PageBlock) {
+        guard let image = TaskImages.thumbnail(block.path), image.size.width > 0 else { return nil }
         self.image = image
+        blockId = block.id
+        assetId = block.assetId
         super.init(frame: .zero)
+        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(
             equalTo: widthAnchor, multiplier: image.size.height / image.size.width
@@ -349,6 +454,75 @@ private final class PaneImageView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        shake(true)
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        shake(false)
+        return true
+    }
+
+    /// The column's selected pictures shake; here the same, about the centre
+    /// and by fewer degrees because the picture is wide.
+    private func shake(_ on: Bool) {
+        layer?.removeAnimation(forKey: "shake")
+        guard on, bounds.width > 0 else { return }
+        let angle = min(0.008, 2 / bounds.width)
+        let values = [-1, 1, -1].map { (sign: CGFloat) -> NSValue in
+            var transform = CATransform3DMakeTranslation(bounds.midX, bounds.midY, 0)
+            transform = CATransform3DRotate(transform, sign * angle, 0, 0, 1)
+            return NSValue(caTransform3D: CATransform3DTranslate(transform, -bounds.midX, -bounds.midY, 0))
+        }
+        let animation = CAKeyframeAnimation(keyPath: "transform")
+        animation.values = values
+        animation.duration = 0.14
+        animation.repeatCount = .infinity
+        layer?.add(animation, forKey: "shake")
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        dragStart = event.locationInWindow
+        dragged = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragStart else { return }
+        let offset = event.locationInWindow.y - dragStart.y
+        if !dragged, abs(offset) < 4 { return }
+        if !dragged {
+            dragged = true
+            shake(false)
+            layer?.zPosition = 1
+            alphaValue = 0.85
+        }
+        // Window y grows upwards; the layer follows the view's flipped y.
+        layer?.transform = CATransform3DMakeTranslation(0, superview?.isFlipped == true ? -offset : offset, 0)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragStart = nil
+        guard dragged else { return }
+        dragged = false
+        layer?.zPosition = 0
+        layer?.transform = CATransform3DIdentity
+        alphaValue = 1
+        onDrop?(self, event.locationInWindow.y)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 51, 117: onDelete?(self)
+        case 53: onEscape?()
+        default: super.keyDown(with: event)
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.saveGraphicsState()
@@ -358,5 +532,11 @@ private final class PaneImageView: NSView {
             respectFlipped: true, hints: nil
         )
         NSGraphicsContext.restoreGraphicsState()
+        if window?.firstResponder === self {
+            let ring = TaskImages.continuous(bounds.insetBy(dx: 1.5, dy: 1.5), Layout.imageRadius - 1.5)
+            ring.lineWidth = 3
+            NSColor.controlAccentColor.setStroke()
+            ring.stroke()
+        }
     }
 }

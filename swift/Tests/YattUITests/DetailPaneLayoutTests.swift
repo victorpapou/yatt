@@ -37,7 +37,11 @@ final class DetailPaneLayoutTests: XCTestCase {
         let before = window.frame.size
 
         let id = try Self.task("Task", sub: "sub")
-        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store, images: [url.path, url.path])
+        let store = SharedBoardFixture.store
+        let row = store.snapshot(.inProgress)[0].id
+        try store.dispatch([.addImage(id: row, path: url.path)])
+        try store.dispatch([.addImage(id: row, path: url.path)])
+        pane.show(taskId: id, column: .inProgress, store: store)
         pane.layoutSubtreeIfNeeded()
         window.layoutIfNeeded()
 
@@ -53,7 +57,7 @@ final class DetailPaneLayoutTests: XCTestCase {
         let pane = DetailPaneView()
         let long = String(repeating: "очень длинное название ", count: 20)
         let id = try! Self.task(long, sub: long)
-        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store, images: [])
+        pane.show(taskId: id, column: .inProgress, store: SharedBoardFixture.store)
         pane.frame = NSRect(x: 0, y: 0, width: 350, height: 600)
         pane.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(pane.fittingSize.width, 350)

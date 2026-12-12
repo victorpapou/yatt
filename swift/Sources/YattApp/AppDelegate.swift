@@ -56,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene?.showInspector()
         }
         self.scene = scene
+        scene.pane.onEscape = { [weak self] in
+            if let id = self?.paneTaskId { self?.focusTask(id) }
+        }
         scene.show()
 
         setUpTimer(core: core, store: store, scene: scene)
@@ -252,12 +255,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshPane() {
         guard let scene, let store, let taskId = paneTaskId else { return }
         for column in ColumnId.all {
-            if let task = store.snapshot(column).first(where: { $0.taskId == taskId }) {
-                scene.pane.show(taskId: taskId, column: column, store: store, images: task.images)
+            if store.snapshot(column).contains(where: { $0.taskId == taskId }) {
+                scene.pane.show(taskId: taskId, column: column, store: store)
                 return
             }
         }
-        scene.pane.show(taskId: nil, column: .backlog, store: nil, images: [])
+        scene.pane.show(taskId: nil, column: .backlog, store: nil)
     }
 
     private func focusTask(_ taskId: String) {

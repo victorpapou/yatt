@@ -49,8 +49,14 @@ final class InspectorViewController: NSViewController {
     private let content = DetailPaneView()
 
     /// Shows a task's page (or nothing when `taskId` is `nil`).
-    func show(taskId: String?, column: ColumnId, store: BoardStore?, images: [String]) {
-        content.show(taskId: taskId, column: column, store: store, images: images)
+    func show(taskId: String?, column: ColumnId, store: BoardStore?) {
+        content.show(taskId: taskId, column: column, store: store)
+    }
+
+    /// Esc in the page.
+    var onEscape: (() -> Void)? {
+        get { content.onEscape }
+        set { content.onEscape = newValue }
     }
 
     override func loadView() {

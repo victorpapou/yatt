@@ -258,6 +258,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// (TaskId, same owner rule as `pendingRename`).
     private var lastLocalTaskID: String?
 
+    /// Page mode: Esc goes back to the board.
+    var onEscape: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        if isPage { onEscape?() }
+    }
+
     /// Page mode: ↓ on the last line leaves the list for the text below.
     var onMoveDownPastEnd: (() -> Void)?
 
@@ -443,10 +450,23 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     // MARK: - Snapshot -> text
 
+    /// A reordered picture stack changes with a short fade, not a jump.
+    private func fadeImages(to newRows: [TaskRow]) {
+        let old = Dictionary(rows.map { ($0.taskId, $0.images) }, uniquingKeysWith: { a, _ in a })
+        guard newRows.contains(where: { row in old[row.taskId].map { $0 != row.images } ?? false })
+        else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.25
+        overlay?.wantsLayer = true
+        overlay?.layer?.add(fade, forKey: "images")
+    }
+
     /// Replace the editor content with the column's authoritative snapshot.
     /// The focused paragraph keeps its live text while a `Rename` is pending,
     /// so an echo from another command cannot erase typing in progress.
     func apply(rows newRows: [TaskRow], caret: Int? = nil, forceFullRebuild: Bool = false) {
+        fadeImages(to: newRows)
         guard !isApplyingSnapshot else { return }
 
         var effective = newRows
