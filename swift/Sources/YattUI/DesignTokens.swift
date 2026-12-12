@@ -284,6 +284,8 @@ public enum Strings {
     public static let appTitle = "Мои задачи"
     /// Sketch: «Type new task» (7C85A125) — без многоточия.
     public static let placeholder = "Type new task"
+    /// Hint on a task line with no text (owner 2026-12-12).
+    public static let emptyTaskHint = "Что будем делать"
     public static let subtasks = "Подзадачи"
 }
 

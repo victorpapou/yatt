@@ -1349,6 +1349,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         if depth > 0 {
             drawTreeLine(depth: depth, row: rowIndex, origin: origin, in: context)
         }
+        if rowIndex >= 0, (paragraphTitle(at: index) ?? rows[rowIndex].title).isEmpty {
+            drawEmptyHint(x: origin.x + textLead + depth * Layout.nestingStep, lineTop: origin.y)
+        }
         if rowIndex >= 0, !rows[rowIndex].images.isEmpty {
             // Selected: the outer ring takes the selection colour and the
             // images shake like iOS edit mode (owner 2026-12-12).
@@ -1674,6 +1677,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                         width: Layout.checkboxSize, height: Layout.checkboxSize
                     )
                     drawCheckbox(rect, state: .unchecked, in: context)
+                    drawEmptyHint(x: origin.x + textLead, lineTop: origin.y + lineTop)
                 }
             }
         }
@@ -1687,6 +1691,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 width: Layout.checkboxSize, height: Layout.checkboxSize
             )
             drawCheckbox(rect, state: .unchecked, in: context)
+            drawEmptyHint(x: origin.x + textLead, lineTop: origin.y)
         }
         drawPlaceholder(context: context)
     }
@@ -1738,6 +1743,16 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             }
             return true
         }
+    }
+
+    /// «Что будем делать» on a line with no text at all (owner 2026-12-12).
+    private func drawEmptyHint(x: CGFloat, lineTop: CGFloat) {
+        let font = NSFont.systemFont(ofSize: Typography.taskSize)
+        let baseline = lineTop + Typography.taskLineHeight / 2 + font.capHeight / 2
+        NSAttributedString(
+            string: Strings.emptyTaskHint,
+            attributes: [.font: font, .foregroundColor: Palette.textPlaceholder]
+        ).draw(at: CGPoint(x: x, y: baseline - font.ascender))
     }
 
     private func drawPlaceholder(context: CGContext) {
