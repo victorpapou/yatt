@@ -319,6 +319,15 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// A page's title checkbox is its icon, above the title as in Notion.
+    static let iconSize: CGFloat = 32
+    private static let iconArea: CGFloat = 44
+
+    /// The whole icon area sits above the text, none below it.
+    override var textContainerOrigin: NSPoint {
+        isPage ? NSPoint(x: 0, y: Self.iconArea) : super.textContainerOrigin
+    }
+
     // MARK: - Configuration
 
     private func configure() {
@@ -347,7 +356,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // Basic 6C325A2F y=8 → Stack 3 y=8 → текст): первая строка на 16 pt
         // ниже шапки. По горизонтали listPadX 12 + listInnerPadX 4.
         textContainerInset = isPage
-            ? .zero
+            ? NSSize(width: 0, height: Self.iconArea / 2)
             : NSSize(width: Layout.listPadX + Layout.listInnerPadX,
                      height: Layout.listPadY + Layout.rowPadY)
         textContainer?.lineFragmentPadding = 0
@@ -439,6 +448,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             spacingAfter: spacingAfter(index, in: list)
         )
         if isTitleRow(index), let style = attributes[.paragraphStyle] as? NSMutableParagraphStyle {
+            style.firstLineHeadIndent = 0
+            style.headIndent = 0
             style.minimumLineHeight = lineHeight(index)
             style.maximumLineHeight = lineHeight(index)
             attributes[.font] = font(index)
@@ -716,7 +727,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             let height = max(
                 Typography.detailTitleLineHeight,
                 ceil(layoutManager.usageBoundsForTextContainer.maxY)
-            )
+            ) + textContainerInset.height * 2
             if abs(frame.height - height) > 0.5 {
                 frame.size.height = height
             }
@@ -1448,6 +1459,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     private func checkboxRow(at point: NSPoint) -> TaskRow? {
         guard let layoutManager = textLayoutManager else { return nil }
+        if isPage, !rows.isEmpty,
+           checkboxRect(0, lineTop: textContainerOrigin.y, originX: textContainerOrigin.x).contains(point)
+        {
+            return rows[0]
+        }
         let containerPoint = NSPoint(
             x: point.x - textContainerOrigin.x,
             y: point.y - textContainerOrigin.y
@@ -1467,9 +1483,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     // MARK: - Decoration
 
-    /// A page's title checkbox stands in for an icon, sized to the title.
     private func checkboxRect(_ index: Int, lineTop: CGFloat, originX: CGFloat) -> CGRect {
-        let size = isTitleRow(index) ? Layout.checkboxSize + 4 : Layout.checkboxSize
+        if isTitleRow(index) {
+            return CGRect(
+                x: originX, y: lineTop - Self.iconArea + 2,
+                width: Self.iconSize, height: Self.iconSize
+            )
+        }
+        let size = Layout.checkboxSize
         let depth = CGFloat(visualDepth(index))
         return CGRect(
             x: originX + checkboxLead + depth * Layout.nestingStep
@@ -1528,7 +1549,20 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 width: Layout.checkboxSize, height: Layout.checkboxSize
             )
             : checkboxRect(rowIndex, lineTop: origin.y, originX: origin.x)
-        drawCheckbox(rect, state: state, in: context)
+        if rowIndex >= 0, isTitleRow(rowIndex) {
+            // The same checkbox, enlarged as a whole.
+            let scale = rect.width / Layout.checkboxSize
+            context.saveGState()
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: scale, y: scale)
+            drawCheckbox(
+                CGRect(x: 0, y: 0, width: Layout.checkboxSize, height: Layout.checkboxSize),
+                state: state, in: context
+            )
+            context.restoreGState()
+        } else {
+            drawCheckbox(rect, state: state, in: context)
+        }
         if rowIndex >= 0, isTitleRow(rowIndex), rows.count > 1 {
             drawSubtasksHeader(
                 top: origin.y + max(textHeight, lineHeight(rowIndex)) + Layout.rowSpacing,
@@ -1540,7 +1574,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
         if hinted {
             drawEmptyHint(
-                x: origin.x + textLead + depth * Layout.nestingStep, lineTop: origin.y,
+                x: origin.x + (isTitleRow(rowIndex) ? 0 : textLead + depth * Layout.nestingStep),
+                lineTop: origin.y,
                 font: font(rowIndex), lineHeight: lineHeight(rowIndex)
             )
         }
