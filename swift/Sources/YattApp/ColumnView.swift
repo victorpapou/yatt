@@ -1335,7 +1335,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         let isPlaceholder = rowIndex < 0
         let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[rowIndex].depth)
-        let state: CheckboxState = isPlaceholder
+        // The empty line under the caret shows the hint, and its checkbox
+        // stays inactive like the placeholder's (owner 2026-12-12).
+        let hinted = !isPlaceholder && isCaretLine(index)
+            && (paragraphTitle(at: index) ?? rows[rowIndex].title).isEmpty
+        let state: CheckboxState = isPlaceholder || hinted
             ? .placeholder
             : (rows[rowIndex].done ? .checked : .unchecked)
 
@@ -1349,7 +1353,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         if depth > 0 {
             drawTreeLine(depth: depth, row: rowIndex, origin: origin, in: context)
         }
-        if rowIndex >= 0, (paragraphTitle(at: index) ?? rows[rowIndex].title).isEmpty {
+        if hinted {
             drawEmptyHint(x: origin.x + textLead + depth * Layout.nestingStep, lineTop: origin.y)
         }
         if rowIndex >= 0, !rows[rowIndex].images.isEmpty {
@@ -1676,7 +1680,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                         y: origin.y + lineTop + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
                         width: Layout.checkboxSize, height: Layout.checkboxSize
                     )
-                    drawCheckbox(rect, state: .unchecked, in: context)
+                    drawCheckbox(rect, state: .placeholder, in: context)
                     drawEmptyHint(x: origin.x + textLead, lineTop: origin.y + lineTop)
                 }
             }
@@ -1690,7 +1694,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 y: origin.y + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
                 width: Layout.checkboxSize, height: Layout.checkboxSize
             )
-            drawCheckbox(rect, state: .unchecked, in: context)
+            drawCheckbox(rect, state: .placeholder, in: context)
             drawEmptyHint(x: origin.x + textLead, lineTop: origin.y)
         }
         drawPlaceholder(context: context)
@@ -1743,6 +1747,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             }
             return true
         }
+    }
+
+    private func isCaretLine(_ paragraph: Int) -> Bool {
+        guard window?.firstResponder === self else { return false }
+        let range = selectedRange()
+        return range.length == 0 && paragraphIndex(atOffset: range.location) == paragraph
     }
 
     /// «Что будем делать» on a line with no text at all (owner 2026-12-12).
