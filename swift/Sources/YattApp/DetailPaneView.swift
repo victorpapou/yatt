@@ -9,6 +9,7 @@ import YattUI
 /// is the dashed rule under «Подзадачи» (AppKit has no dashed separator).
 final class DetailPaneView: NSView, NSTextFieldDelegate {
     private let contentStack = NSStackView()
+    let scrollView = NSScrollView()
     /// The title is edited in place; ↩ or leaving the field saves it.
     var onRename: ((String) -> Void)?
     private lazy var titleField: NSTextField = {
@@ -37,21 +38,35 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
         contentStack.alignment = .leading
         contentStack.spacing = 16
 
-        // Phase 4 fills the pane from the selected task snapshot. The pane
-        // shell (glass, titlebar buttons, safe area) is already native.
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(contentStack)
+        // The content scrolls: a tall image must never stretch the pane's
+        // required height and, through it, the window.
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = document
+        addSubview(scrollView)
 
-        let bottom = contentStack.bottomAnchor.constraint(
-            lessThanOrEqualTo: bottomAnchor,
-            constant: -Layout.paneContentTop
-        )
-        bottom.priority = .defaultHigh
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(contentStack)
         NSLayoutConstraint.activate([
-            contentStack.topAnchor.constraint(equalTo: topAnchor),
-            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bottom,
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            contentStack.bottomAnchor.constraint(
+                equalTo: document.bottomAnchor, constant: -Layout.paneContentTop
+            ),
         ])
     }
 

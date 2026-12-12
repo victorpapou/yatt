@@ -1,0 +1,40 @@
+import AppKit
+import XCTest
+
+@testable import YattApp
+
+/// A tall image in the pane must scroll, not push the window taller: the
+/// pane used to hand its content height to Auto Layout as a requirement.
+@MainActor
+final class DetailPaneLayoutTests: XCTestCase {
+    func test_tall_image_scrolls_and_leaves_the_window_size_alone() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 5000, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tall-\(UUID().uuidString).png")
+        try png.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let pane = DetailPaneView()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.contentView = pane
+        let before = window.frame.size
+
+        pane.show(title: "Task", subtasks: [("sub", false)], images: [url.path, url.path])
+        pane.layoutSubtreeIfNeeded()
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(window.frame.size, before, "the window must not grow with the content")
+        XCTAssertEqual(pane.frame.height, 600, accuracy: 0.5)
+        let document = try XCTUnwrap(pane.scrollView.documentView)
+        XCTAssertGreaterThan(document.frame.height, 600, "the content is taller than the pane and scrolls")
+        XCTAssertLessThan(pane.fittingSize.height, 200, "the pane must not demand its content height")
+    }
+}
