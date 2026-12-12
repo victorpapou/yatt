@@ -285,10 +285,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // Leading edges inside the text container. The container inset supplies
     // the list/row padding; these are relative to the container origin:
     // checkbox x = 8 + 24·depth, task text x = 32 + 24·depth.
-    // The pane's subtasks sit as in the Sketch sidebar: checkbox at 3, text
-    // at 27.
-    private var checkboxLead: CGFloat { isPage ? 3 : 8 }
-    private var textLead: CGFloat { isPage ? 27 : 32 }
+    // The pane's subtasks sit as in the Sketch sidebar: checkbox flush with
+    // the title and the header, text at 24.
+    private var checkboxLead: CGFloat { isPage ? 0 : 8 }
+    private var textLead: CGFloat { isPage ? 24 : 32 }
 
     /// The column's one UI rule besides title and icon (see `ColumnPresentation`).
     private var showsPlaceholder: Bool {
@@ -428,7 +428,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     private func font(_ index: Int) -> NSFont {
         isTitleRow(index)
-            ? .systemFont(ofSize: Typography.detailTitleSize, weight: .semibold)
+            ? .systemFont(ofSize: Typography.detailTitleSize)
             : .systemFont(ofSize: Typography.taskSize)
     }
 
