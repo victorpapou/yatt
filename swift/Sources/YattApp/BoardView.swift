@@ -65,7 +65,7 @@ final class BoardView: NSView {
     private let headerRow = NSStackView()
 
     /// Tap on any task row — the host opens the inspector (phase-1 fixture).
-    var onTaskTap: (() -> Void)? {
+    var onTaskTap: ((String) -> Void)? {
         didSet { columnsContainer.onTaskTap = onTaskTap }
     }
     var onSearchText: ((String) -> Void)?
@@ -445,7 +445,7 @@ private final class ColumnsContainerView: NSView {
     private let store: BoardStore
     private var columnViews: [ColumnView] = []
     /// Tap on any task row in any column.
-    var onTaskTap: (() -> Void)? {
+    var onTaskTap: ((String) -> Void)? {
         didSet { columnViews.forEach { $0.onTaskTap = onTaskTap } }
     }
 

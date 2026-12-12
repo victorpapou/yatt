@@ -13,7 +13,7 @@ final class ColumnView: NSView {
     let column: ColumnId
 
     /// Tap on a task row — opens the inspector (phase-4 wiring).
-    var onTaskTap: (() -> Void)? {
+    var onTaskTap: ((String) -> Void)? {
         didSet { editor.onTaskTap = onTaskTap }
     }
 
@@ -86,7 +86,7 @@ final class ColumnView: NSView {
         scrollView.documentView = editor
         addSubview(scrollView)
 
-        editor.onTaskTap = { [weak self] in self?.onTaskTap?() }
+        editor.onTaskTap = { [weak self] id in self?.onTaskTap?(id) }
         editor.apply(rows: store.snapshot(column))
     }
 
@@ -214,7 +214,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     private var lastLocalTaskID: String?
 
     /// Tap on a task row — opens the inspector.
-    var onTaskTap: (() -> Void)?
+    var onTaskTap: ((String) -> Void)?
 
     // Leading edges inside the text container. The container inset supplies
     // the list/row padding; these are relative to the container origin:
@@ -1232,7 +1232,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // no scroll change, no inspector). A single click places the cursor,
         // a checkbox click toggles (above).
         if inspectorTapOpens(on: event, hitTask: hitTask) {
-            onTaskTap?()
+            onTaskTap?(rows[hitParagraph - firstRowParagraph].id)
         }
     }
 

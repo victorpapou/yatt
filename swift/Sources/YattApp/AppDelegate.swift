@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let store = BoardStore(core: core, listener: listener)
         listener.onColumnsChanged = { [weak self, weak store] columns in
             store?.reload(columns: columns)
+            self?.refreshPane()
             self?.scheduleFlush()
         }
 
@@ -46,7 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.store = store
 
         let scene = MainWindowFactory.make(store: store)
-        scene.board.onTaskTap = { [weak scene] in scene?.showInspector() }
+        scene.board.onTaskTap = { [weak self, weak scene] id in
+            self?.paneTaskId = id
+            self?.refreshPane()
+            scene?.showInspector()
+        }
         self.scene = scene
         scene.show()
 
@@ -236,6 +241,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The status menu row click: open the window and focus the task by
     /// TaskId (owner phase 4c).
+    /// The task the pane shows (a `TaskRow.id`); `nil` until one is opened.
+    private var paneTaskId: String?
+
+    /// Fills the pane from the live snapshots: title, subtasks, images. A task
+    /// that is gone (deleted, undone) leaves the pane empty.
+    private func refreshPane() {
+        guard let scene, let store, let id = paneTaskId else { return }
+        let task = ColumnId.all.lazy.compactMap { store.snapshot($0).first { $0.id == id } }.first
+        guard let task else {
+            scene.pane.show(title: nil, subtasks: [], images: [])
+            return
+        }
+        let children = store.core.children(id: id)
+        scene.pane.show(
+            title: task.title,
+            subtasks: children.map { ($0.title, $0.done) },
+            images: task.images
+        )
+    }
+
     private func focusTask(_ taskId: String) {
         guard let scene else { return }
         showMainWindow()

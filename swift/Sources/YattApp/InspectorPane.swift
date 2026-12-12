@@ -47,6 +47,11 @@ final class InspectorViewController: NSViewController {
     )
     private let content = DetailPaneView()
 
+    /// Shows a task (or nothing when `title` is `nil`).
+    func show(title: String?, subtasks: [(String, Bool)], images: [String]) {
+        content.show(title: title, subtasks: subtasks, images: images)
+    }
+
     override func loadView() {
         // The system inspector item paints its own material behind this view;
         // painting a background here would hide it. The mock's pane is an

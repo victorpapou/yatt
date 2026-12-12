@@ -37,7 +37,7 @@ final class DoubleClickTests: XCTestCase {
         )
         window.contentView?.addSubview(scrollView)
         self.window = window
-        view.onTaskTap = { [weak self] in self?.tapped = true }
+        view.onTaskTap = { [weak self] _ in self?.tapped = true }
         view.layout()
         scrollView.layoutSubtreeIfNeeded()
         view.apply(rows: SharedBoardFixture.store.snapshot(.backlog))

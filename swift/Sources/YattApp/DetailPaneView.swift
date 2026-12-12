@@ -38,6 +38,80 @@ final class DetailPaneView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Rebuilds the pane for one task: title, its images, then the
+    /// «Подзадачи» list with the dashed rule. `nil` title empties the pane.
+    func show(title: String?, subtasks: [(String, Bool)], images: [String]) {
+        contentStack.arrangedSubviews.forEach {
+            contentStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        guard let title else { return }
+
+        let titleLabel = designLabel(
+            title.isEmpty ? " " : title,
+            size: Typography.detailTitleSize,
+            lineHeight: Typography.detailTitleLineHeight,
+            weight: .semibold,
+            color: Palette.textPrimary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        add(titleLabel, fullWidth: true)
+
+        if !images.isEmpty {
+            let strip = PaneImageStrip(paths: images)
+            strip.translatesAutoresizingMaskIntoConstraints = false
+            add(strip, fullWidth: true)
+            strip.heightAnchor.constraint(equalToConstant: Layout.imageStackHeight).isActive = true
+        }
+
+        guard !subtasks.isEmpty else { return }
+        let header = designLabel(
+            "Подзадачи",
+            size: Typography.detailTaskSize,
+            lineHeight: Typography.detailTaskLineHeight,
+            color: Palette.textSecondary
+        )
+        header.translatesAutoresizingMaskIntoConstraints = false
+        add(header, fullWidth: false)
+        let rule = DashedDividerView(color: Palette.divider)
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        add(rule, fullWidth: true)
+        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        for (text, done) in subtasks {
+            add(PaneSubtaskRow(text: text, checked: done), fullWidth: true)
+        }
+    }
+
+    private func add(_ view: NSView, fullWidth: Bool) {
+        contentStack.addArrangedSubview(view)
+        if fullWidth {
+            view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        }
+    }
+}
+
+/// The task's images in the pane: the same single / pair / stack drawing as
+/// under a task in the column.
+private final class PaneImageStrip: NSView {
+    private let paths: [String]
+
+    init(paths: [String]) {
+        self.paths = paths
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        TaskImages.draw(
+            paths: paths, at: .zero, background: Palette.windowBG, in: context
+        )
+    }
 }
 
 /// One subtask row inside the detail pane: 16 pt checkbox + 15/22 text.
