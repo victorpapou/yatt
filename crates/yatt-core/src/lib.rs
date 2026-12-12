@@ -285,8 +285,9 @@ enum DocKey {
 
 /// Ops consumed by `Op::Doc`; `Move` records are produced by `move_across`.
 enum Op {
-    /// The documents changed by a single command.
-    Doc { docs: Vec<DocKey> },
+    /// The documents changed by a single command, and the pages it sent to
+    /// the trash by deleting their tasks.
+    Doc { docs: Vec<DocKey>, trashed: Vec<String> },
     Move(MoveRecord),
 }
 
@@ -311,7 +312,10 @@ impl Docs {
 
 impl Op {
     fn doc(columns: &[ColumnId]) -> Self {
-        Op::Doc { docs: columns.iter().copied().map(DocKey::Column).collect() }
+        Op::Doc {
+            docs: columns.iter().copied().map(DocKey::Column).collect(),
+            trashed: Vec::new(),
+        }
     }
 }
 
@@ -322,8 +326,6 @@ fn is_batch_command(command: &Command) -> bool {
         command,
         Command::Create { .. }
             | Command::Rename { .. }
-            | Command::InsertMedia { .. }
-            | Command::RemoveImage { .. }
             | Command::Toggle { .. }
             | Command::Delete { .. }
             | Command::Indent { .. }
@@ -421,7 +423,7 @@ impl Board {
 
     /// All tasks of a column in display order.
     pub fn snapshot(&self, column: ColumnId) -> Vec<TaskRow> {
-        task_rows(self.docs.get(column), &self.media)
+        task_rows(self.docs.get(column), &self.media, &self.pages)
     }
 
     /// Whether the shared history stack has something to undo. Timer and
@@ -439,7 +441,7 @@ impl Board {
     pub fn children(&self, id: &str) -> Vec<TaskRow> {
         let mut rows = Vec::new();
         for document in &self.docs.columns {
-            for row in task_rows(document, &self.media) {
+            for row in task_rows(document, &self.media, &self.pages) {
                 if row.parent.as_deref() == Some(id) {
                     rows.push(row);
                 }
@@ -580,14 +582,19 @@ impl Board {
                     self.apply_timer_fx(fx, Some(command_id))?;
                 }
             }
+            Command::InsertMedia { id, attachment } => {
+                self.edit_page(command_id, id, |page| insert_media(page, attachment))?;
+            }
+            Command::RemoveImage { id, asset_id } => {
+                self.edit_page(command_id, id, |page| remove_media(page, asset_id))?;
+            }
             Command::Create { .. }
             | Command::Rename { .. }
-            | Command::InsertMedia { .. }
-            | Command::RemoveImage { .. }
             | Command::Toggle { .. }
             | Command::Delete { .. }
             | Command::Indent { .. }
             | Command::Outdent { .. } => {
+                let doomed = self.doomed_pages(std::slice::from_ref(&command));
                 let columns = Self::run(
                     &mut self.docs,
                     &mut self.pending_op,
@@ -600,10 +607,92 @@ impl Board {
                     .pending_op
                     .take()
                     .unwrap_or_else(|| Op::doc(&columns));
+                let op = self.trash_pages(op, doomed);
                 self.after_mutation(command_id, &columns, op)?;
             }
         }
         Ok(command_id)
+    }
+
+    /// Change the page of task `id` as one undo step.
+    fn edit_page(
+        &mut self,
+        command_id: u64,
+        id: &str,
+        change: impl FnOnce(&mut Document) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        let (column, section) = Self::locate(&self.docs, id)?;
+        if !section.kind.is_list_item() {
+            return Err(CoreError::InvalidMove);
+        }
+        let task_id = task_id_of(&section.content).ok_or(CoreError::NotFound)?;
+        let page = self.pages.edit(&task_id);
+        page.stop_capturing();
+        page.begin_history_group();
+        let result = change(page);
+        page.end_history_group();
+        result?;
+        let op = Op::Doc { docs: vec![DocKey::Page(task_id)], trashed: Vec::new() };
+        self.after_mutation(command_id, &[column], op)
+    }
+
+    /// Task ids of the pages the `Delete`s in `commands` will orphan.
+    fn doomed_pages(&self, commands: &[Command]) -> Vec<String> {
+        let mut doomed = Vec::new();
+        for command in commands {
+            let Command::Delete { ids } = command else {
+                continue;
+            };
+            for id in ids {
+                if let Ok((_, section)) = Self::locate(&self.docs, id)
+                    && let Some(task_id) = task_id_of(&section.content)
+                    && self.pages.get(&task_id).is_some()
+                {
+                    doomed.push(task_id);
+                }
+            }
+        }
+        doomed
+    }
+
+    fn trash_pages(&mut self, op: Op, doomed: Vec<String>) -> Op {
+        match op {
+            Op::Doc { docs, mut trashed } => {
+                for task_id in doomed {
+                    if self.pages.trash(&task_id) {
+                        trashed.push(task_id);
+                    }
+                }
+                Op::Doc { docs, trashed }
+            }
+            other => other,
+        }
+    }
+
+    /// The column holding the task with this `TaskId`.
+    fn column_of_task(&self, task_id: &str) -> Option<ColumnId> {
+        ColumnId::ALL.into_iter().find(|column| {
+            self.docs
+                .get(*column)
+                .sections()
+                .iter()
+                .any(|section| task_id_of(&section.content).as_deref() == Some(task_id))
+        })
+    }
+
+    /// Columns to report for an op: the changed ones and the owners of the
+    /// changed pages (their previews moved).
+    fn op_columns(&self, docs: &[DocKey]) -> Vec<ColumnId> {
+        let mut columns: Vec<ColumnId> = docs
+            .iter()
+            .filter_map(|key| match key {
+                DocKey::Column(column) => Some(*column),
+                DocKey::Page(task_id) => self.column_of_task(task_id),
+            })
+            .collect();
+        columns.sort_by_key(|c| c.index());
+        columns.dedup();
+        columns
     }
 
     /// `Command::Batch` over a slice of commands: one undo step over all of
@@ -649,6 +738,7 @@ impl Board {
             &mut Vec::new(),
         )?;
 
+        let doomed = self.doomed_pages(commands);
         // Commit pass: one history group over all sub-commands of the batch.
         let mut open = Vec::new();
         let columns = Self::run_batch(
@@ -665,7 +755,8 @@ impl Board {
         // The batch records one doc-level undo entry over every touched column;
         // any per-command move marker is irrelevant here.
         self.pending_op = None;
-        self.after_mutation(command_id, &columns, Op::doc(&columns))?;
+        let op = self.trash_pages(Op::doc(&columns), doomed);
+        self.after_mutation(command_id, &columns, op)?;
         Ok(command_id)
     }
 
@@ -683,8 +774,6 @@ impl Board {
             match command {
                 Command::Create { column, .. } => columns.push(*column),
                 Command::Rename { id, .. }
-                | Command::InsertMedia { id, .. }
-                | Command::RemoveImage { id, .. }
                 | Command::Toggle { id }
                 | Command::Indent { id }
                 | Command::Outdent { id } => {
@@ -707,8 +796,10 @@ impl Board {
                         }
                     }
                 }
-                // The import touches the disk: never inside a batch.
-                Command::AddImage { .. } => return Err(CoreError::InvalidCommand),
+                // Images live in task pages, never inside a batch.
+                Command::AddImage { .. }
+                | Command::InsertMedia { .. }
+                | Command::RemoveImage { .. } => return Err(CoreError::InvalidCommand),
                 Command::Delete { ids } => {
                     for id in ids {
                         columns.push(Self::locate(&self.docs, id)?.0);
@@ -824,25 +915,6 @@ impl Board {
                         doc.begin_history_group();
                     }
                     rename(doc, id, title)?;
-                }
-                Ok(touched)
-            }
-            Command::InsertMedia { id, .. } | Command::RemoveImage { id, .. } => {
-                let (column, _) = Self::locate(docs, id)?;
-                let touched = vec![column];
-                {
-                    let doc = docs.get_mut(column);
-                    doc.stop_capturing();
-                    let needs_group = !open.contains(&column);
-                    if needs_group {
-                        open.push(column);
-                        doc.begin_history_group();
-                    }
-                    match command {
-                        Command::InsertMedia { attachment, .. } => insert_media(doc, id, attachment)?,
-                        Command::RemoveImage { asset_id, .. } => remove_media(doc, id, asset_id)?,
-                        _ => unreachable!(),
-                    }
                 }
                 Ok(touched)
             }
@@ -1220,11 +1292,14 @@ impl Board {
             return Ok(());
         };
         let columns = match &op {
-            Op::Doc { docs } => doc_columns(docs),
+            Op::Doc { docs, .. } => self.op_columns(docs),
             Op::Move(record) => vec![record.from, record.to],
         };
         match &mut op {
-            Op::Doc { docs } => {
+            Op::Doc { docs, trashed } => {
+                for task_id in trashed.iter() {
+                    self.pages.restore(task_id);
+                }
                 for key in docs.iter().rev() {
                     match key {
                         DocKey::Column(column) => {
@@ -1238,6 +1313,13 @@ impl Board {
                 }
             }
             Op::Move(record) => self.undo_move(record)?,
+        }
+        let mut columns = columns;
+        if let Op::Doc { docs, .. } = &op {
+            columns = self.op_columns(docs);
+        }
+        for column in &columns {
+            self.dirty[column.index()] = true;
         }
         self.version += 1;
         self.events.push(BoardEvent {
@@ -1257,11 +1339,14 @@ impl Board {
             return Ok(());
         };
         let columns = match &op {
-            Op::Doc { docs } => doc_columns(docs),
+            Op::Doc { docs, .. } => self.op_columns(docs),
             Op::Move(record) => vec![record.from, record.to],
         };
         match &mut op {
-            Op::Doc { docs } => {
+            Op::Doc { docs, trashed } => {
+                for task_id in trashed.iter() {
+                    self.pages.trash(task_id);
+                }
                 for key in docs.iter() {
                     match key {
                         DocKey::Column(column) => {
@@ -1275,6 +1360,9 @@ impl Board {
                 }
             }
             Op::Move(record) => self.redo_move(record)?,
+        }
+        for column in &columns {
+            self.dirty[column.index()] = true;
         }
         self.version += 1;
         self.events.push(BoardEvent {
@@ -1491,16 +1579,6 @@ impl Board {
         }
         Ok(())
     }
-}
-
-/// The columns named by an op's documents (pages are not columns).
-fn doc_columns(docs: &[DocKey]) -> Vec<ColumnId> {
-    docs.iter()
-        .filter_map(|key| match key {
-            DocKey::Column(column) => Some(*column),
-            DocKey::Page(_) => None,
-        })
-        .collect()
 }
 
 fn storage(error: io::Error) -> CoreError {
@@ -1835,9 +1913,10 @@ fn rename(document: &mut Document, id: &str, title: &str) -> Result<(), CoreErro
 
 /// The media blocks of a task: its `Text` children whose whole content is one
 /// media atom, in order.
-fn media_children(document: &Document, id: &str) -> Vec<(Section, MediaAttachment)> {
+/// The pictures of a document's root (a page) or under `parent`, in order.
+fn media_under(document: &Document, parent: Option<&str>) -> Vec<(Section, MediaAttachment)> {
     document
-        .children(Some(id))
+        .children(parent)
         .into_iter()
         .filter(|section| matches!(section.kind, SectionKind::Text))
         .filter_map(|section| {
@@ -1847,35 +1926,28 @@ fn media_children(document: &Document, id: &str) -> Vec<(Section, MediaAttachmen
         .collect()
 }
 
-fn insert_media(
-    document: &mut Document,
-    id: &str,
-    attachment: &MediaAttachment,
-) -> Result<(), CoreError> {
-    let task = find_section(document, id).ok_or(CoreError::NotFound)?;
-    if !task.kind.is_list_item() {
-        return Err(CoreError::InvalidMove);
-    }
-    let content = attachment.to_content().map_err(invalid)?;
-    // Always last in the task, after the earlier images and the subtasks
-    // (owner 2026-12-12: «в тексте ее вставляем последней всегда»).
-    let before: Option<String> = None;
-    document
-        .insert_block(
-            Some(id),
-            before.as_deref(),
-            &BlockSpec { kind: SectionKind::Text, content, children: vec![] },
-        )
-        .map(|_| ())
-        .map_err(invalid)
+fn page_media(page: &Document) -> Vec<(Section, MediaAttachment)> {
+    media_under(page, None)
 }
 
-fn remove_media(document: &mut Document, id: &str, asset_id: &str) -> Result<(), CoreError> {
-    let found = media_children(document, id)
+/// Append a picture block to a task page: always last (owner 2026-12-12).
+fn insert_media(page: &mut Document, attachment: &MediaAttachment) -> Result<(), CoreError> {
+    let content = attachment.to_content().map_err(invalid)?;
+    page.insert_block(
+        None,
+        None,
+        &BlockSpec { kind: SectionKind::Text, content, children: vec![] },
+    )
+    .map(|_| ())
+    .map_err(invalid)
+}
+
+fn remove_media(page: &mut Document, asset_id: &str) -> Result<(), CoreError> {
+    let (section, _) = page_media(page)
         .into_iter()
         .find(|(_, attachment)| attachment.asset_id == asset_id)
         .ok_or(CoreError::NotFound)?;
-    document.remove_section(&found.0.id).map_err(invalid)
+    page.remove_section(&section.id).map_err(invalid)
 }
 
 /// Promote subtasks of a task that are about to be deleted together with it
@@ -1935,7 +2007,7 @@ fn promote_task_children(
 }
 
 /// Flatten a document into task rows with task-ancestor depth and parent.
-fn task_rows(document: &Document, media: &FileMediaStore) -> Vec<TaskRow> {
+fn task_rows(document: &Document, media: &FileMediaStore, pages: &PageStore) -> Vec<TaskRow> {
     let sections = document.sections();
     let by_id: HashMap<&str, &Section> = sections
         .iter()
@@ -1974,14 +2046,12 @@ fn task_rows(document: &Document, media: &FileMediaStore) -> Vec<TaskRow> {
             done,
             depth,
             parent,
-            images: sections
+            images: task_id_of(&section.content)
+                .and_then(|task_id| pages.get(&task_id))
+                .map(page_media)
+                .unwrap_or_default()
                 .iter()
-                .filter(|child| {
-                    matches!(child.kind, SectionKind::Text)
-                        && child.parent.as_deref() == Some(section.id.as_str())
-                })
-                .filter_map(|child| MediaAttachment::from_content(&child.content).ok().flatten())
-                .filter_map(|attachment| media.local_path(&attachment).ok())
+                .filter_map(|(_, attachment)| media.local_path(attachment).ok())
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
         });
@@ -2140,10 +2210,8 @@ mod tests {
 
         // Survives a restart and shows in the readable copy.
         board.flush().unwrap();
-        let md = fs::read_to_string(dir.join("columns").join("backlog.md")).unwrap();
-        assert!(md.contains("asset://") && md.contains("sub"), "{md}");
-        // Images go last in the task's text, after the subtask.
-        assert!(md.find("sub") < md.find("asset://"), "{md}");
+        let task_id = board.snapshot(ColumnId::Backlog)[0].task_id.clone();
+        assert!(dir.join("tasks").join(format!("{task_id}.ydoc")).is_file());
         drop(board);
         let board = Board::open(&dir).unwrap();
         assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);
@@ -2156,6 +2224,37 @@ mod tests {
             .dispatch(Command::AddImage { id: id.clone(), path: junk.to_string_lossy().into() })
             .is_err());
         assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);
+    }
+
+    #[test]
+    fn deleting_a_task_trashes_its_page_and_undo_brings_it_back() {
+        let (mut board, dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "task");
+        let row = board.snapshot(ColumnId::Backlog)[0].clone();
+        let file = dir.join("pic.png");
+        fs::write(&file, PNG).unwrap();
+        board
+            .dispatch(Command::AddImage { id: row.id.clone(), path: file.to_string_lossy().into() })
+            .unwrap();
+        board.flush().unwrap();
+        let page = dir.join("tasks").join(format!("{}.ydoc", row.task_id));
+        assert!(page.is_file());
+
+        board.dispatch(Command::Delete { ids: vec![row.id.clone()] }).unwrap();
+        board.flush().unwrap();
+        assert!(!page.exists());
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 1);
+        board.flush().unwrap();
+        assert!(page.is_file());
+        board.dispatch(Command::Redo).unwrap();
+        assert!(board.snapshot(ColumnId::Backlog).is_empty());
+
+        // Undoing the first picture leaves no empty page file behind.
+        board.dispatch(Command::Undo).unwrap();
+        board.dispatch(Command::Undo).unwrap();
+        board.flush().unwrap();
+        assert!(!page.exists());
     }
 
     #[test]
