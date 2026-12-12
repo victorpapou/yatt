@@ -85,6 +85,7 @@ final class SearchGlass: NSObject {
         let clock = DisplayClock()
         let spring = Tuning.search
         let magLayer = mag.layer
+        let magBounds = mag.bounds.size
         let motion = Animated(clock: clock, law: spring, x: 0) { [weak glass, weak field] p in
             let w = Self.folded + (Self.open - Self.folded) * p
             glass?.frame = NSRect(x: Self.open - w, y: 0, width: w, height: Self.height)
@@ -93,11 +94,18 @@ final class SearchGlass: NSObject {
             field?.isHidden = p < 0.01
             if let magLayer {
                 // CUSTOM-VIEW: layer scale, no native control animates a
-                // button image's size (v1 `bind::scale`).
+                // button image's size (v1 `bind::scale`: scaled about the
+                // centre, the layer's anchor left at its corner — a bare
+                // MakeScale rides the corner anchor and the icon drifts).
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 let s = 1.0 - (1.0 - 13.0 / 16.0) * min(max(p, 0.0), 1.0)
-                magLayer.transform = CATransform3DMakeScale(s, s, 1.0)
+                let cx = Double(magBounds.width / 2.0)
+                let cy = Double(magBounds.height / 2.0)
+                var t = CATransform3DMakeTranslation(cx, cy, 0)
+                t = CATransform3DScale(t, s, s, 1)
+                t = CATransform3DTranslate(t, -cx, -cy, 0)
+                magLayer.transform = t
                 CATransaction.commit()
             }
         }
