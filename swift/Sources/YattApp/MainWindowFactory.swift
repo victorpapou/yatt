@@ -251,7 +251,10 @@ final class MainWindowFactory {
         inspectorItem.canCollapse = true
         inspectorItem.canCollapseFromWindowResize = false
         inspectorItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-        inspectorItem.holdingPriority = .defaultHigh
+        // Just above the board's (250): the window resize still goes to the
+        // board, but the divider stays draggable. `.defaultHigh` pinned the
+        // pane at its width and the drag did nothing (PaneResizeTests).
+        inspectorItem.holdingPriority = NSLayoutConstraint.Priority(251)
         inspectorItem.titlebarSeparatorStyle = .none
         // Restore the collapsed state before the item joins the split view:
         // a collapsed item does not load its view until it is expanded.
