@@ -391,9 +391,10 @@ final class BoardView: NSView {
         columnsScroll.hasVerticalScroller = false
         columnsScroll.hasHorizontalScroller = true
         columnsScroll.autohidesScrollers = true
-        // The board either fits (nothing to reveal sideways — no bounce) or
-        // overflows under the inspector (rigid edges are fine for columns).
-        columnsScroll.horizontalScrollElasticity = .none
+        // Horizontal overshoot (owner feedback 2026-12-12: «должен быть
+        // овершут, сейчас плотно замыкается»): the board may overflow under
+        // the inspector (below the 300 pt minimums) and springs back.
+        columnsScroll.horizontalScrollElasticity = .allowed
         columnsScroll.drawsBackground = false
         columnsScroll.borderType = .noBorder
         columnsScroll.documentView = columnsContainer
@@ -518,11 +519,12 @@ private final class ColumnsContainerView: NSView {
             height: Layout.divider
         ).fill()
 
-        // Column dividers: 0.67 px between columns and after the last one,
-        // below the header (tokens §4: x = 299, 599, 899, 1199).
+        // Column dividers: 0.67 px between the columns only — no rule at the
+        // board's outer edges (owner feedback 2026-12-12; the mock's tokens §4
+        // list the three inner x's).
         let hairline = Layout.hairline
         let count = CGFloat(columnViews.count)
-        for index in 1...Int(count) {
+        for index in 1..<Int(count) {
             let x = CGFloat(index) * (bounds.width / count) - hairline / 2
             NSRect(
                 x: x,
