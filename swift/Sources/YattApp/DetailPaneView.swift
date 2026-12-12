@@ -158,6 +158,8 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     private var store: BoardStore?
     private var taskId = ""
     private var timer: Timer?
+    private let overlay = PictureOverlay()
+    private var wiggleTimer: Timer?
     var onMoveUpPastStart: (() -> Void)?
     var onEscape: (() -> Void)?
 
@@ -201,7 +203,65 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         view.insertionPointColor = Palette.textPrimary
         view.typingAttributes = textAttributes
         view.textLayoutManager?.delegate = view
+        view.isVerticallyResizable = false
+        view.minSize = .zero
+        view.overlay.owner = view
+        view.addSubview(view.overlay)
         return view
+    }
+
+    /// Every picture with the rectangle of the room its line reserved.
+    fileprivate func pictureFrames() -> [(Int, PictureAttachment, NSRect)] {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return [] }
+        manager.ensureLayout(for: manager.documentRange)
+        return pictures.compactMap { location, attachment in
+            guard let at = content.location(content.documentRange.location, offsetBy: location),
+                  let fragment = manager.textLayoutFragment(for: at),
+                  let line = fragment.textLineFragments.first
+            else { return nil }
+            let width = bounds.width
+            let rect = NSRect(
+                x: textContainerOrigin.x,
+                y: textContainerOrigin.y + fragment.layoutFragmentFrame.minY + line.typographicBounds.minY,
+                width: width, height: attachment.height(forWidth: width)
+            )
+            return (location, attachment, rect)
+        }
+    }
+
+    private func redrawPictures() {
+        overlay.frame = bounds
+        overlay.needsDisplay = true
+        let range = selectedRange()
+        let shaking = window?.firstResponder === self
+            && pictures.contains { NSLocationInRange($0.location, range) }
+        if shaking, wiggleTimer == nil {
+            wiggleTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.overlay.needsDisplay = true }
+            }
+        } else if !shaking {
+            wiggleTimer?.invalidate()
+            wiggleTimer = nil
+        }
+    }
+
+    /// Stays above the views TextKit adds lazily.
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview !== overlay, overlay.superview === self {
+            addSubview(overlay, positioned: .above, relativeTo: nil)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        redrawPictures()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        DispatchQueue.main.async { [weak self] in self?.redrawPictures() }
+        return ok
     }
 
     /// Glyphs centred in their line, as in the column; a picture's line is
@@ -314,6 +374,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         let selection = selectedRange()
         textStorage?.setAttributedString(fresh)
         restyle()
+        redrawPictures()
         setSelectedRange(NSRange(location: min(selection.location, fresh.length), length: 0))
         needsDisplay = true
         NotificationCenter.default.post(name: NSText.didChangeNotification, object: self)
@@ -343,6 +404,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
             formatMarker()
             restyle()
         }
+        redrawPictures()
         needsDisplay = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
@@ -462,7 +524,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     override func resignFirstResponder() -> Bool {
         flush()
         let done = super.resignFirstResponder()
-        markPictures(selected: false)
+        DispatchQueue.main.async { [weak self] in self?.redrawPictures() }
         return done
     }
 
@@ -473,15 +535,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     ) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         typingAttributes = Self.textAttributes
-        markPictures(selected: true)
-    }
-
-    /// Selected pictures shake, as in the column.
-    private func markPictures(selected: Bool) {
-        let range = selectedRange()
-        for (location, picture) in pictures {
-            picture.view?.isSelected = selected && NSLocationInRange(location, range)
-        }
+        redrawPictures()
     }
 
     override func cancelOperation(_ sender: Any?) { onEscape?() }
@@ -495,10 +549,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     // MARK: - Pictures: click, drag, paste
 
     private func picture(at point: NSPoint) -> (location: Int, picture: PictureAttachment)? {
-        pictures.first { entry in
-            guard let view = entry.picture.view, view.window != nil else { return false }
-            return view.convert(view.bounds, to: self).contains(point)
-        }
+        pictureFrames().first { $0.2.contains(point) }.map { ($0.0, $0.1) }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -513,7 +564,7 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if next.type == .leftMouseUp {
                 if dragged {
-                    movePicture(at: hit.location, to: characterIndexForInsertion(at: convert(next.locationInWindow, from: nil)))
+                    movePicture(at: hit.location, to: dropIndex(at: convert(next.locationInWindow, from: nil)))
                 }
                 break
             }
@@ -524,12 +575,26 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
         }
     }
 
-    /// Moves the picture at `location` to the line boundary nearest `target`.
+    /// The line boundary a drop at `point` means: the upper half of a line or
+    /// picture drops before it, the lower half after it. Only the height
+    /// counts, not where along the line the pointer is.
+    func dropIndex(at point: NSPoint) -> Int {
+        let end = (string as NSString).length
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return end }
+        let local = CGPoint(x: 1, y: point.y - textContainerOrigin.y)
+        if local.y <= 0 { return 0 }
+        guard let fragment = manager.textLayoutFragment(for: local),
+              let range = fragment.textElement?.elementRange
+        else { return end }
+        let edge = local.y > fragment.layoutFragmentFrame.midY ? range.endLocation : range.location
+        return content.offset(from: content.documentRange.location, to: edge)
+    }
+
+    /// Moves the picture at `location` to the line boundary `target`.
     func movePicture(at location: Int, to target: Int) {
         guard let textStorage, location < textStorage.length else { return }
         let text = textStorage.string as NSString
-        let line = text.lineRange(for: NSRange(location: min(target, text.length), length: 0))
-        var destination = target - line.location > line.length / 2 ? NSMaxRange(line) : line.location
+        var destination = min(max(target, 0), text.length)
         // The picture leaves with one of its separators.
         var source = NSRange(location: location, length: 1)
         if NSMaxRange(source) < text.length, text.character(at: NSMaxRange(source)) == 10 {
@@ -598,6 +663,16 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
                 movePicture(at: end, to: caret.location)
             } else {
                 insertText(Self.pictureText(PictureAttachment(block: added)), replacementRange: caret)
+                let after = selectedRange().location
+                let text = string as NSString
+                if after == text.length || text.character(at: after) != 10 {
+                    insertText(
+                        NSAttributedString(string: "\n", attributes: Self.textAttributes),
+                        replacementRange: NSRange(location: after, length: 0)
+                    )
+                } else {
+                    setSelectedRange(NSRange(location: after + 1, length: 0))
+                }
                 flush()
             }
         }
@@ -616,109 +691,74 @@ final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     }
 }
 
-/// A picture inside the page text: the full line width, its own proportions.
+/// A picture inside the page text: it only reserves the room (full line width,
+/// its own proportions); `PictureOverlay` draws it. Attachment views were
+/// dropped by TextKit on relayout: pictures blinked and vanished while typing.
 final class PictureAttachment: NSTextAttachment {
     let blockId: String
-    let pictureView: PictureView?
-    var view: PictureView? { pictureView }
+    let picture: NSImage?
 
     @MainActor
     init(block: PageBlock) {
         blockId = block.id
-        let loaded = TaskImages.thumbnail(block.path)
-        pictureView = loaded.map(PictureView.init)
+        picture = TaskImages.thumbnail(block.path)
         super.init(data: nil, ofType: nil)
-        allowsTextAttachmentView = true
+        image = NSImage(size: NSSize(width: 1, height: 1))
+        allowsTextAttachmentView = false
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override func viewProvider(
-        for parentView: NSView?, location: any NSTextLocation, textContainer: NSTextContainer?
-    ) -> NSTextAttachmentViewProvider? {
-        let provider = PictureProvider(
-            textAttachment: self, parentView: parentView,
-            textLayoutManager: textContainer?.textLayoutManager, location: location
-        )
-        provider.tracksTextAttachmentViewBounds = true
-        return provider
-    }
-}
-
-private final class PictureProvider: NSTextAttachmentViewProvider {
-    override func loadView() {
-        nonisolated(unsafe) let picture = textAttachment as? PictureAttachment
-        nonisolated(unsafe) var result: NSView?
-        MainActor.assumeIsolated { result = picture?.pictureView ?? NSView() }
-        view = result
+    nonisolated func height(forWidth width: CGFloat) -> CGFloat {
+        guard let size = picture?.size, size.width > 0 else { return 0 }
+        return floor(width * size.height / size.width)
     }
 
     override func attachmentBounds(
         for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
         textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint
     ) -> CGRect {
-        nonisolated(unsafe) let picture = textAttachment as? PictureAttachment
-        let size = MainActor.assumeIsolated {
-            picture?.pictureView?.image.size ?? NSSize(width: 1, height: 1)
-        }
         let width = max(1, proposedLineFragment.width - position.x)
-        return CGRect(x: 0, y: 0, width: width, height: floor(width * size.height / max(size.width, 1)))
+        return CGRect(x: 0, y: 0, width: width, height: height(forWidth: width))
     }
 }
 
-/// Draws one picture, rounded like the column's; shakes while selected.
-final class PictureView: NSView {
-    let image: NSImage
-    var isSelected = false {
-        didSet {
-            guard isSelected != oldValue else { return }
-            needsDisplay = true
-            shake()
-        }
-    }
-
-    init(image: NSImage) {
-        self.image = image
-        super.init(frame: .zero)
-        wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
+/// Draws the pictures over the text, rounded like the column's; the selected
+/// ones get a ring and shake. Takes no clicks.
+private final class PictureOverlay: NSView {
+    weak var owner: PageBodyTextView?
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private func shake() {
-        layer?.removeAnimation(forKey: "shake")
-        guard isSelected, bounds.width > 0 else { return }
-        let angle = min(0.008, 2 / bounds.width)
-        let values = [-1, 1, -1].map { (sign: CGFloat) -> NSValue in
-            var transform = CATransform3DMakeTranslation(bounds.midX, bounds.midY, 0)
-            transform = CATransform3DRotate(transform, sign * angle, 0, 0, 1)
-            return NSValue(caTransform3D: CATransform3DTranslate(transform, -bounds.midX, -bounds.midY, 0))
-        }
-        let animation = CAKeyframeAnimation(keyPath: "transform")
-        animation.values = values
-        animation.duration = 0.14
-        animation.repeatCount = .infinity
-        layer?.add(animation, forKey: "shake")
-    }
-
     override func draw(_ dirtyRect: NSRect) {
-        NSGraphicsContext.saveGraphicsState()
-        TaskImages.continuous(bounds, Layout.imageRadius).addClip()
-        image.draw(
-            in: bounds, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver,
-            fraction: 1, respectFlipped: true, hints: nil
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        if isSelected {
-            let ring = TaskImages.continuous(bounds.insetBy(dx: 1.5, dy: 1.5), Layout.imageRadius - 1.5)
-            ring.lineWidth = 3
-            NSColor.controlAccentColor.setStroke()
-            ring.stroke()
+        guard let owner, let context = NSGraphicsContext.current?.cgContext else { return }
+        let selection = owner.selectedRange()
+        let focused = window?.firstResponder === owner
+        for (location, attachment, rect) in owner.pictureFrames() {
+            guard let image = attachment.picture else { continue }
+            let selected = focused && NSLocationInRange(location, selection)
+            context.saveGState()
+            if selected {
+                let angle = sin(CACurrentMediaTime() * 2 * .pi * 7) * min(0.008, 2 / rect.width)
+                context.translateBy(x: rect.midX, y: rect.midY)
+                context.rotate(by: angle)
+                context.translateBy(x: -rect.midX, y: -rect.midY)
+            }
+            NSGraphicsContext.saveGraphicsState()
+            TaskImages.continuous(rect, Layout.imageRadius).addClip()
+            image.draw(
+                in: rect, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver,
+                fraction: 1, respectFlipped: true, hints: nil
+            )
+            NSGraphicsContext.restoreGraphicsState()
+            if selected {
+                let ring = TaskImages.continuous(rect.insetBy(dx: 1.5, dy: 1.5), Layout.imageRadius - 1.5)
+                ring.lineWidth = 3
+                NSColor.controlAccentColor.setStroke()
+                ring.stroke()
+            }
+            context.restoreGState()
         }
     }
 }
@@ -749,6 +789,7 @@ private final class PageBodyHost: NSView {
         guard let manager = text.textLayoutManager else { return Typography.taskLineHeight }
         manager.ensureLayout(for: manager.documentRange)
         // Where the last line ends (`usageBounds` never shrinks).
+        manager.ensureLayout(for: manager.documentRange)
         var height: CGFloat = 0
         manager.enumerateTextLayoutFragments(
             from: manager.documentRange.endLocation, options: [.reverse, .ensuresLayout]

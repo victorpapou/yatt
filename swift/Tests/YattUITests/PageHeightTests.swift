@@ -48,3 +48,26 @@ final class PageHeightTests: XCTestCase {
         XCTAssertEqual(heights().1, one.1, accuracy: 1, "\(one) \(heights())")
     }
 }
+
+/// Owner asked to hunt edge cases (2026-12-12): dragging a picture onto the
+/// right half of the line above dropped it back where it was.
+@MainActor
+final class PictureDropTests: XCTestCase {
+    func test_a_drop_depends_on_the_height_only() throws {
+        SharedBoardFixture.clearBoard()
+        defer { SharedBoardFixture.clearBoard() }
+        SharedBoardFixture.create("task", in: .inProgress)
+        let store = SharedBoardFixture.store
+        let root = store.snapshot(.inProgress)[0]
+        try store.dispatch([.setPageContent(id: root.id, items: [PageItem(block: "", text: "first line\nsecond")])])
+        let body = PageBodyTextView.make(store: store, taskId: root.taskId)
+        body.setFrameSize(NSSize(width: 300, height: 200))
+        body.textContainer?.size = NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
+        body.reload()
+        body.textLayoutManager?.ensureLayout(for: body.textLayoutManager!.documentRange)
+        for x in [2.0, 250.0] {
+            XCTAssertEqual(body.dropIndex(at: NSPoint(x: x, y: 4)), 0)
+            XCTAssertEqual(body.dropIndex(at: NSPoint(x: x, y: 20)), "first line\n".utf16.count)
+        }
+    }
+}
