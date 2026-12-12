@@ -471,23 +471,35 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     // MARK: - Snapshot -> text
 
-    /// A reordered picture stack changes with a short fade, not a jump.
-    private func fadeImages(to newRows: [TaskRow]) {
+    /// Stacks being re-dealt after their order changed: the order they had,
+    /// and when they started.
+    private var shuffles: [String: (from: [String], start: CFTimeInterval)] = [:]
+    private static let shuffleDuration: CFTimeInterval = 0.45
+
+    private func noteShuffles(to newRows: [TaskRow]) {
         let old = Dictionary(rows.map { ($0.taskId, $0.images) }, uniquingKeysWith: { a, _ in a })
-        guard newRows.contains(where: { row in old[row.taskId].map { $0 != row.images } ?? false })
-        else { return }
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = 0.25
-        overlay?.wantsLayer = true
-        overlay?.layer?.add(fade, forKey: "images")
+        for row in newRows where row.images.count > 1 {
+            guard let before = old[row.taskId], before.count > 1, before != row.images else { continue }
+            shuffles[row.taskId] = (before, CACurrentMediaTime())
+        }
+    }
+
+    /// The running shuffle of a task's stack, forgotten once it has landed.
+    private func shuffle(of taskId: String) -> (from: [String], progress: CGFloat)? {
+        guard let running = shuffles[taskId] else { return nil }
+        let progress = (CACurrentMediaTime() - running.start) / Self.shuffleDuration
+        if progress >= 1 {
+            shuffles[taskId] = nil
+            return nil
+        }
+        return (running.from, CGFloat(progress))
     }
 
     /// Replace the editor content with the column's authoritative snapshot.
     /// The focused paragraph keeps its live text while a `Rename` is pending,
     /// so an echo from another command cannot erase typing in progress.
     func apply(rows newRows: [TaskRow], caret: Int? = nil, forceFullRebuild: Bool = false) {
-        fadeImages(to: newRows)
+        noteShuffles(to: newRows)
         guard !isApplyingSnapshot else { return }
 
         var effective = newRows
@@ -1619,6 +1631,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             // images shake like iOS edit mode (owner 2026-12-12).
             let selected = paragraphIsSelected(index)
             if selected { wantsWiggle = true }
+            let dealing = shuffle(of: rows[rowIndex].taskId)
+            // The same timer as the shake redraws the cards while they move.
+            if dealing != nil { wantsWiggle = true }
             TaskImages.draw(
                 paths: rows[rowIndex].images,
                 at: CGPoint(
@@ -1627,6 +1642,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 ),
                 background: selected ? selectionFill : Palette.windowBG,
                 wiggle: selected ? CACurrentMediaTime() : nil,
+                shuffle: dealing,
                 in: context
             )
         }

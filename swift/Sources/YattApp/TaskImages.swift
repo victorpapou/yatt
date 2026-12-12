@@ -14,7 +14,7 @@ enum TaskImages {
     /// edit-mode shake), `nil` at rest.
     static func draw(
         paths: [String], at point: CGPoint, background: NSColor, wiggle: Double? = nil,
-        in context: CGContext
+        shuffle: (from: [String], progress: CGFloat)? = nil, in context: CGContext
     ) {
         // The outer ring is a cut-out, not a colour: everything is drawn in
         // a transparency layer and the ring clears the images behind it, so
@@ -22,7 +22,8 @@ enum TaskImages {
         // inactive, light theme). Owner 2026-12-12: «пробуй маски».
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         defer { context.endTransparencyLayer() }
-        for (index, item) in layout(paths).enumerated() {
+        let items = shuffle.map { moving(from: $0.from, to: paths, progress: $0.progress) } ?? layout(paths)
+        for (index, item) in items.enumerated() {
             context.saveGState()
             context.translateBy(x: point.x + item.rect.midX, y: point.y + item.rect.midY)
             // Sketch turns counter-clockwise for positive angles; the view is flipped.
@@ -34,6 +35,46 @@ enum TaskImages {
             )
             context.restoreGState()
         }
+    }
+
+    /// A stack being re-dealt, back to front: every card travels to its new
+    /// place; the one coming forward swings out to the side and lays itself
+    /// on top, changing its depth while it is clear of the others.
+    private static func moving(
+        from old: [String], to new: [String], progress: CGFloat
+    ) -> [(path: String, rect: CGRect, degrees: CGFloat)] {
+        let before = layout(old), after = layout(new)
+        // Smooth start and landing.
+        let t = progress * progress * (3 - 2 * progress)
+        let lift = sin(.pi * t)
+        let front = new.first
+        var items = after.map { card -> (path: String, rect: CGRect, degrees: CGFloat) in
+            let start = before.first { $0.path == card.path } ?? card
+            var center = CGPoint(
+                x: start.rect.midX + (card.rect.midX - start.rect.midX) * t,
+                y: start.rect.midY + (card.rect.midY - start.rect.midY) * t
+            )
+            var size = CGSize(
+                width: start.rect.width + (card.rect.width - start.rect.width) * t,
+                height: start.rect.height + (card.rect.height - start.rect.height) * t
+            )
+            var degrees = start.degrees + (card.degrees - start.degrees) * t
+            if card.path == front, old.first != front {
+                let side: CGFloat = start.rect.midX < card.rect.midX ? -1 : 1
+                center.x += side * 46 * lift
+                center.y -= 10 * lift
+                degrees -= side * 9 * lift
+                size = CGSize(width: size.width * (1 + 0.1 * lift), height: size.height * (1 + 0.1 * lift))
+            }
+            let rect = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+            return (card.path, rect, degrees)
+        }
+        if progress < 0.5 {
+            // Still in the old depth order.
+            let order = before.map(\.path)
+            items.sort { (order.firstIndex(of: $0.path) ?? -1) < (order.firstIndex(of: $1.path) ?? -1) }
+        }
+        return items
     }
 
     /// The owner's rule (2026-12-12): every picture is inscribed in a circle
@@ -82,27 +123,33 @@ enum TaskImages {
         return CGFloat(sin(clock * 2 * .pi * 7 + Double(index) * 1.9)) * 1.5 * .pi / 180
     }
 
-    /// A rounded rectangle with continuous (squircle) corners, like
-    /// `CALayer.cornerCurve = .continuous`.
+    /// A rounded rectangle with Apple's continuous corners (the curve of
+    /// `CALayer.cornerCurve = .continuous`: three Béziers per corner that
+    /// start 1.53 radii before it).
     static func continuous(_ r: CGRect, _ radius: CGFloat) -> NSBezierPath {
-        let rad = min(radius, min(r.width, r.height) / 2)
-        let k = min(rad * 1.528665, min(r.width, r.height) / 2)  // where the curve starts
+        let rad = max(0, min(radius, min(r.width, r.height) / 2 / 1.52866483))
         let p = NSBezierPath()
-        let (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
-        // Each corner: line to (corner - k), cubic to (corner - k) on the other
-        // side, with control points pulled toward the corner (Apple's ratio).
-        // Controls pulled toward the corner so the visible radius matches
-        // `radius` (0.36 read as ~11 pt for an 8 pt corner, owner 2026-12-12).
-        let b = k * 0.177
-        p.move(to: CGPoint(x: x0 + k, y: y0))
-        p.line(to: CGPoint(x: x1 - k, y: y0))
-        p.curve(to: CGPoint(x: x1, y: y0 + k), controlPoint1: CGPoint(x: x1 - b, y: y0), controlPoint2: CGPoint(x: x1, y: y0 + b))
-        p.line(to: CGPoint(x: x1, y: y1 - k))
-        p.curve(to: CGPoint(x: x1 - k, y: y1), controlPoint1: CGPoint(x: x1, y: y1 - b), controlPoint2: CGPoint(x: x1 - b, y: y1))
-        p.line(to: CGPoint(x: x0 + k, y: y1))
-        p.curve(to: CGPoint(x: x0, y: y1 - k), controlPoint1: CGPoint(x: x0 + b, y: y1), controlPoint2: CGPoint(x: x0, y: y1 - b))
-        p.line(to: CGPoint(x: x0, y: y0 + k))
-        p.curve(to: CGPoint(x: x0 + k, y: y0), controlPoint1: CGPoint(x: x0, y: y0 + b), controlPoint2: CGPoint(x: x0 + b, y: y0))
+        // Each corner: the point it turns at, and unit vectors back along the
+        // edge it comes from and on along the edge it leaves by.
+        let corners: [(CGPoint, CGVector, CGVector)] = [
+            (CGPoint(x: r.maxX, y: r.minY), CGVector(dx: -1, dy: 0), CGVector(dx: 0, dy: 1)),
+            (CGPoint(x: r.maxX, y: r.maxY), CGVector(dx: 0, dy: -1), CGVector(dx: -1, dy: 0)),
+            (CGPoint(x: r.minX, y: r.maxY), CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: -1)),
+            (CGPoint(x: r.minX, y: r.minY), CGVector(dx: 0, dy: 1), CGVector(dx: 1, dy: 0)),
+        ]
+        for (index, (corner, back, on)) in corners.enumerated() {
+            // `a` radii back along the incoming edge, `b` along the outgoing.
+            func at(_ a: CGFloat, _ b: CGFloat) -> CGPoint {
+                CGPoint(
+                    x: corner.x + (back.dx * a + on.dx * b) * rad,
+                    y: corner.y + (back.dy * a + on.dy * b) * rad
+                )
+            }
+            if index == 0 { p.move(to: at(1.52866483, 0)) } else { p.line(to: at(1.52866483, 0)) }
+            p.curve(to: at(0.63149399, 0.07491100), controlPoint1: at(1.08849323, 0), controlPoint2: at(0.86840689, 0))
+            p.curve(to: at(0.07491100, 0.63149399), controlPoint1: at(0.37282392, 0.16905899), controlPoint2: at(0.16905899, 0.37282392))
+            p.curve(to: at(0, 1.52866483), controlPoint1: at(0, 0.86840689), controlPoint2: at(0, 1.08849323))
+        }
         p.close()
         return p
     }
