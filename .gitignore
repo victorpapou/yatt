@@ -3,3 +3,5 @@ target/
 snapshots/
 swift/.build/
 dist/
+# Built by scripts/build_ffi.sh; too big for GitHub.
+*.a
