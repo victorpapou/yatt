@@ -297,11 +297,6 @@ int8_t uniffi_yatt_ffi_fn_method_core_can_undo(uint64_t ptr, RustCallStatus *_No
 RustBuffer uniffi_yatt_ffi_fn_method_core_children(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_DESCRIPTION
-#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_DESCRIPTION
-RustBuffer uniffi_yatt_ffi_fn_method_core_description(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_DISPATCH
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_DISPATCH
 uint64_t uniffi_yatt_ffi_fn_method_core_dispatch(uint64_t ptr, RustBuffer cmd, RustCallStatus *_Nonnull out_status
@@ -642,12 +637,6 @@ uint16_t uniffi_yatt_ffi_checksum_method_core_can_undo(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CHILDREN
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CHILDREN
 uint16_t uniffi_yatt_ffi_checksum_method_core_children(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_DESCRIPTION
-#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_DESCRIPTION
-uint16_t uniffi_yatt_ffi_checksum_method_core_description(void
     
 );
 #endif

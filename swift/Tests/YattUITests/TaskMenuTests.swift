@@ -240,6 +240,7 @@ final class TaskMenuTests: XCTestCase {
                 "Переместить в",
                 "Переместить в предыдущую колонку",
                 "Переместить в следующую колонку",
+                "Добавить картинку…",
                 "Удалить",
             ],
             "owner correction 2026-12-12: the neighbor items are titled by direction"
@@ -253,7 +254,7 @@ final class TaskMenuTests: XCTestCase {
         let shift = NSEvent.ModifierFlags.shift.rawValue
         let both = NSEvent.ModifierFlags([.command, .option]).rawValue
         XCTAssertEqual(
-            keys.prefix(7),
+            keys.prefix(8),
             [
                 ":0",
                 "\t:0",
@@ -263,6 +264,7 @@ final class TaskMenuTests: XCTestCase {
                 ":\(command)",
                 "\(String(UnicodeScalar(NSLeftArrowFunctionKey)!)):\(both)",
                 "\(String(UnicodeScalar(NSRightArrowFunctionKey)!)):\(both)",
+                ":0",
                 "\u{8}:\(command)",
             ]
         )

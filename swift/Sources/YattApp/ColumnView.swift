@@ -481,7 +481,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             // Один зазор между всеми соседними строками (владелец
             // 2026-12-12: «между всеми 8»): карточка→карточка,
             // родитель→первая подзадача и подзадача→подзадача одинаковы.
+            // A task with images keeps room for them under its text.
             let spacingAfter = Layout.rowSpacing
+                + (row.images.isEmpty ? 0 : Layout.imageBlockHeight)
             var attributes = attributes(forDepth: Int(row.depth), spacingAfter: spacingAfter)
             attributes[.yattTaskId] = row.taskId
             attributes[.yattDepth] = Int(row.depth)
@@ -567,7 +569,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     private var strideCache: [String: CGFloat] = [:]
 
     private func strideKey(for row: TaskRow) -> String {
-        "\(row.taskId):\(row.depth)"
+        "\(row.taskId):\(row.depth):\(row.images.isEmpty)"
     }
 
     /// Total document height without forcing layout: the sum of the measured
@@ -1006,6 +1008,45 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         performMove(to: ColumnId.all[index])
     }
 
+    /// «Добавить картинку…»: pick an image file for the task under the caret.
+    @objc func menuAddImage(_ sender: NSMenuItem?) {
+        guard let id = translator.touchedTaskIds(rows: liveRows(), selection: selectedRange()).first
+        else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        addImages(paths: panel.urls.map(\.path), to: id)
+    }
+
+    /// Imports the files into the task; the core refuses anything that is not
+    /// an image, which beeps and leaves the task as it was.
+    private func addImages(paths: [String], to id: String) {
+        flushPendingRename()
+        for path in paths {
+            do {
+                try store.dispatch([.addImage(id: id, path: path)])
+            } catch {
+                NSSound.beep()
+            }
+        }
+    }
+
+    /// ⌘V with an image (or image files) on the pasteboard adds it to the
+    /// task under the caret; anything else pastes as text.
+    override func paste(_ sender: Any?) {
+        guard !hasMarkedText(),
+              let id = translator.touchedTaskIds(rows: liveRows(), selection: selectedRange()).first,
+              let files = TaskImages.pasteboardImageFiles(NSPasteboard.general)
+        else {
+            super.paste(sender)
+            return
+        }
+        addImages(paths: files.paths, to: id)
+        files.cleanup()
+    }
+
     /// A text selection deletes like ⌫ over it; an empty selection deletes
     /// the task under the caret outright.
     @objc func menuDelete(_ sender: NSMenuItem?) {
@@ -1074,6 +1115,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             #selector(menuIndentLeft(_:)),
             #selector(menuMoveTo(_:)),
             #selector(menuMoveToNeighbor(_:)),
+            #selector(menuAddImage(_:)),
             #selector(menuDelete(_:)),
         ]
         guard let action = menuItem.action, taskActions.contains(action) else {
@@ -1227,7 +1269,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     /// Draw the checkbox and the subtask tree line for one paragraph.
     /// `origin` is the paragraph's fragment origin in view coordinates.
-    func drawTaskDecoration(paragraph index: Int, origin: CGPoint, in context: CGContext) {
+    func drawTaskDecoration(
+        paragraph index: Int, origin: CGPoint, textHeight: CGFloat = 0,
+        in context: CGContext
+    ) {
         let rowIndex = index - firstRowParagraph
         // A non-Backlog empty column has a single empty paragraph but no row.
         guard rowIndex < rows.count else { return }
@@ -1247,6 +1292,17 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         drawCheckbox(rect, state: state, in: context)
         if depth > 0 {
             drawTreeLine(depth: depth, row: rowIndex, origin: origin, in: context)
+        }
+        if rowIndex >= 0, !rows[rowIndex].images.isEmpty {
+            TaskImages.draw(
+                paths: rows[rowIndex].images,
+                at: CGPoint(
+                    x: origin.x + textLead + depth * Layout.nestingStep,
+                    y: origin.y + textHeight + Layout.imageGap
+                ),
+                background: Palette.contentBG,
+                in: context
+            )
         }
     }
 
@@ -1450,6 +1506,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 self.drawTaskDecoration(
                     paragraph: paragraph,
                     origin: CGPoint(x: origin.x, y: origin.y + frame.minY),
+                    textHeight: fragment.textLineFragments.reduce(0) {
+                        $0 + $1.typographicBounds.height
+                    },
                     in: context
                 )
             }

@@ -94,6 +94,15 @@ enum TaskMenu {
 
         items.append(
             item(
+                "Добавить картинку…",
+                action: #selector(ColumnTextView.menuAddImage(_:)),
+                key: "",
+                mask: [],
+                target: target
+            )
+        )
+        items.append(
+            item(
                 "Удалить",
                 action: #selector(ColumnTextView.menuDelete(_:)),
                 key: "\u{8}",

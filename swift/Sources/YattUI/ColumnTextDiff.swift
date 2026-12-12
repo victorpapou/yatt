@@ -171,6 +171,7 @@ public enum ColumnTextDiff {
                 let newRow = new[newIndex]
                 if row.title != newRow.title
                     || row.depth != newRow.depth
+                    || row.images.count != newRow.images.count
                     || oldRange.length != newRange.length
                 {
                     let appended = append(
