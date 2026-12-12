@@ -325,6 +325,112 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
     }
 
+    // MARK: - ⌘ hover and press
+
+    /// With ⌘ held, the task under the mouse shows what a click will open
+    /// (owner 2026-12-12): a soft fill on hover, a stronger one pressed.
+    private(set) var commandHover: (row: Int, pressed: Bool)? {
+        didSet {
+            if oldValue?.row != commandHover?.row || oldValue?.pressed != commandHover?.pressed {
+                needsDisplay = true
+            }
+        }
+    }
+    private var flagsMonitor: Any?
+
+    /// The task's area: its text and pictures, inside the column's margins.
+    func rowArea(_ index: Int) -> NSRect? {
+        let paragraph = index + firstRowParagraph
+        guard rows.indices.contains(index), paragraph < paragraphStarts.count,
+              let manager = textLayoutManager, let content = manager.textContentManager,
+              let location = content.location(content.documentRange.location, offsetBy: paragraphStarts[paragraph]),
+              let fragment = manager.textLayoutFragment(for: location)
+        else { return nil }
+        let textHeight = fragment.textLineFragments.reduce(0) { $0 + $1.typographicBounds.height }
+        let left = Layout.listPadX + CGFloat(rows[index].depth) * Layout.nestingStep
+        return NSRect(
+            x: left,
+            y: textContainerOrigin.y + fragment.layoutFragmentFrame.minY - 8,
+            width: bounds.width - Layout.listPadX - left,
+            height: textHeight + TaskImages.blockHeight(rows[index].images) + 16
+        )
+    }
+
+    private func row(at point: NSPoint) -> Int? {
+        rows.indices.first { rowArea($0)?.contains(point) == true }
+    }
+
+    func updateCommandHover(command: Bool, at point: NSPoint) {
+        guard !isPage, command, visibleRect.contains(point), let index = row(at: point) else {
+            commandHover = nil
+            return
+        }
+        commandHover = (index, false)
+    }
+
+    private func updateCommandHover(flags: NSEvent.ModifierFlags) {
+        guard let window else { return }
+        updateCommandHover(
+            command: flags.contains(.command) && window.isKeyWindow,
+            at: convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        )
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.userInfo?["command"] != nil }.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self, userInfo: ["command": true]
+        ))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateCommandHover(flags: event.modifierFlags)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        commandHover = nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
+            self.flagsMonitor = nil
+        }
+        guard window != nil, !isPage else { return }
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated { self?.updateCommandHover(flags: event.modifierFlags) }
+            return event
+        }
+    }
+
+    /// ⌘ pressed on a task: it stays pressed while the button is held, and
+    /// opens on a release inside it.
+    private func pressToOpen(_ index: Int) {
+        commandHover = (index, true)
+        displayIfNeeded()
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let inside = rowArea(index)?.contains(convert(next.locationInWindow, from: nil)) == true
+            if next.type == .leftMouseUp {
+                commandHover = inside ? (index, false) : nil
+                if inside, rows.indices.contains(index) { onTaskTap?(rows[index].id) }
+                return
+            }
+            commandHover = (index, inside)
+            displayIfNeeded()
+        }
+    }
+
+    private func drawCommandHover() {
+        guard let hover = commandHover, let area = rowArea(hover.row) else { return }
+        NSColor.labelColor.withAlphaComponent(hover.pressed ? 0.09 : 0.05).setFill()
+        TaskImages.continuous(area, Layout.cardRadius).fill()
+    }
+
     /// A task was pulled by its checkbox or pictures: the board takes over.
     var onDragTask: ((String, NSEvent) -> Void)?
 
@@ -1642,6 +1748,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             return
         }
 
+        if !isPage, event.modifierFlags.contains(.command), event.clickCount == 1,
+           let index = row(at: point)
+        {
+            pressToOpen(index)
+            return
+        }
+
         if !isPage, let index = pictureRow(at: point), startsDrag(event) {
             onDragTask?(rootTaskId(at: index), event)
             return
@@ -1974,6 +2087,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // visible paragraphs, then the Backlog placeholder label.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        // Under the text: its fragments are subviews.
+        drawCommandHover()
         overlay?.setNeedsDisplay(dirtyRect)
         // Scrolling laid out more fragments: refine the height estimate so
         // the scrollbar thumb approaches its exact size (no forced layout).
