@@ -395,7 +395,7 @@ impl Board {
         timer.settings = settings.timer;
         let timelog = TimeLog::open(data_dir).map_err(|error| CoreError::Storage(error.to_string()))?;
 
-        Ok(Self {
+        let mut board = Self {
             docs: Docs { columns },
             pages: PageStore::open(data_dir).map_err(storage)?,
             root: data_dir.to_path_buf(),
@@ -413,7 +413,61 @@ impl Board {
             version: 0,
             next_command: 0,
             pending_op: None,
-        })
+        };
+        board.migrate_images()?;
+        Ok(board)
+    }
+
+    /// Pictures used to live inside the task's section of the column
+    /// document; move them into task pages (once, after a backup of
+    /// `columns/`). Safe to repeat: a picture already in the page is only
+    /// removed from the column.
+    fn migrate_images(&mut self) -> Result<(), CoreError> {
+        let mut found: Vec<(ColumnId, String)> = Vec::new();
+        for column in ColumnId::ALL {
+            let document = self.docs.get(column);
+            for section in document.sections() {
+                if section.kind.is_list_item() && !media_under(document, Some(&section.id)).is_empty() {
+                    found.push((column, section.id));
+                }
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        let backup = self
+            .root
+            .join("backup")
+            .join(format!("pre-pages-{}", Timestamp::now().as_second()));
+        fs::create_dir_all(&backup).map_err(storage)?;
+        for entry in fs::read_dir(&self.dir).map_err(storage)? {
+            let path = entry.map_err(storage)?.path();
+            if let (true, Some(name)) = (path.is_file(), path.file_name()) {
+                fs::copy(&path, backup.join(name)).map_err(storage)?;
+            }
+        }
+        for (column, id) in &found {
+            ensure_task_ids(self.docs.get_mut(*column));
+            let section = find_section(self.docs.get(*column), id).ok_or(CoreError::NotFound)?;
+            let task_id = task_id_of(&section.content).ok_or(CoreError::NotFound)?;
+            for (_, attachment) in media_under(self.docs.get(*column), Some(id)) {
+                let page = self.pages.edit(&task_id);
+                if !page_media(page).iter().any(|(_, a)| a.asset_id == attachment.asset_id) {
+                    insert_media(page, &attachment)?;
+                }
+            }
+        }
+        // Pages reach the disk before the columns lose the pictures.
+        self.pages.flush().map_err(storage)?;
+        for (column, id) in found {
+            let document = self.docs.get_mut(column);
+            for (section, _) in media_under(document, Some(&id)) {
+                document.remove_section(&section.id).map_err(invalid)?;
+            }
+            document.stop_capturing();
+            self.dirty[column.index()] = true;
+        }
+        self.flush()
     }
 
     /// Current settings snapshot.
@@ -2224,6 +2278,40 @@ mod tests {
             .dispatch(Command::AddImage { id: id.clone(), path: junk.to_string_lossy().into() })
             .is_err());
         assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);
+    }
+
+    #[test]
+    fn old_pictures_move_from_the_column_into_task_pages_once() {
+        let (mut board, dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "task");
+        let row = board.snapshot(ColumnId::Backlog)[0].clone();
+        // The old layout: the picture inside the task's section.
+        let file = dir.join("pic.png");
+        fs::write(&file, PNG).unwrap();
+        let attachment = board.media.import_file(&file, Some(MediaKind::Image)).unwrap();
+        let spec = BlockSpec {
+            kind: SectionKind::Text,
+            content: attachment.to_content().unwrap(),
+            children: vec![],
+        };
+        board
+            .docs
+            .get_mut(ColumnId::Backlog)
+            .insert_block(Some(&row.id), None, &spec)
+            .unwrap();
+        board.dirty[ColumnId::Backlog.index()] = true;
+        board.flush().unwrap();
+        drop(board);
+
+        let board = Board::open(&dir).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 1);
+        assert!(media_under(board.docs.get(ColumnId::Backlog), Some(&row.id)).is_empty());
+        assert!(dir.join("tasks").join(format!("{}.ydoc", row.task_id)).is_file());
+        assert_eq!(fs::read_dir(dir.join("backup")).unwrap().count(), 1);
+        drop(board);
+        let board = Board::open(&dir).unwrap();
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 1);
+        assert_eq!(fs::read_dir(dir.join("backup")).unwrap().count(), 1);
     }
 
     #[test]
