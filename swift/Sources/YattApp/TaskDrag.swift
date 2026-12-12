@@ -354,3 +354,91 @@ final class TaskDrag {
         lanes = []
     }
 }
+
+/// The same glide for a task moved by the keys: pictures of the blocks travel
+/// from where they were to where the change put them.
+@MainActor
+final class TaskSlide {
+    private static let duration: TimeInterval = 0.18
+
+    private var stages: [DragStage] = []
+    private var card: NSImageView?
+
+    /// Runs `change` (which must leave the columns redrawn) and animates it.
+    func run(taskId: String, editors: [ColumnTextView], change: () -> Void) {
+        finish()
+        guard let root = editors.first?.window?.contentView else { return change() }
+        var old: [[String: (frame: NSRect, image: NSImage)]] = []
+        var lifted: (image: NSImage, frame: NSRect)?
+        for editor in editors {
+            var lane: [String: (NSRect, NSImage)] = [:]
+            for block in editor.blocks() {
+                guard let rep = editor.bitmapImageRepForCachingDisplay(in: block.frame) else { continue }
+                editor.cacheDisplay(in: block.frame, to: rep)
+                let image = NSImage(size: block.frame.size)
+                image.addRepresentation(rep)
+                lane[block.taskId] = (block.frame, image)
+                if block.taskId == taskId { lifted = (image, editor.convert(block.frame, to: root)) }
+            }
+            old.append(lane)
+        }
+
+        change()
+
+        guard let lifted else { return }
+        var moves: [(view: NSView, to: NSPoint)] = []
+        let flying = NSImageView(frame: lifted.frame)
+        flying.image = lifted.image
+        flying.imageScaling = .scaleNone
+        for (editor, before) in zip(editors, old) {
+            let after = editor.blocks()
+            guard after.contains(where: { before[$0.taskId]?.frame.minY != $0.frame.minY || $0.taskId == taskId })
+                || after.count != before.count
+            else { continue }
+            let top = editor.blocksTop
+            let bottom = max(
+                after.map(\.frame.maxY).max() ?? top, before.values.map(\.frame.maxY).max() ?? top,
+                editor.bounds.height
+            )
+            let stage = DragStage(frame: NSRect(x: 1, y: top, width: editor.bounds.width - 2, height: bottom - top))
+            stage.wantsLayer = true
+            editor.effectiveAppearance.performAsCurrentDrawingAppearance {
+                stage.layer?.backgroundColor = Palette.contentBG.cgColor
+            }
+            for block in after {
+                if block.taskId == taskId {
+                    let landing = editor.convert(block.frame, to: root)
+                    moves.append((flying, landing.origin))
+                    continue
+                }
+                guard let was = before[block.taskId] else { continue }
+                let view = NSImageView(frame: was.frame.offsetBy(dx: -1, dy: -top))
+                view.image = was.image
+                view.imageScaling = .scaleNone
+                stage.addSubview(view)
+                moves.append((view, NSPoint(x: -1, y: block.frame.minY - top)))
+            }
+            editor.addSubview(stage)
+            stages.append(stage)
+        }
+        root.addSubview(flying)
+        card = flying
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            moves.forEach { $0.view.animator().setFrameOrigin($0.to) }
+        } completionHandler: { [weak self, weak flying] in
+            MainActor.assumeIsolated {
+                // A later press has its own pictures by now.
+                if let self, self.card === flying { self.finish() }
+            }
+        }
+    }
+
+    private func finish() {
+        card?.removeFromSuperview()
+        card = nil
+        stages.forEach { $0.removeFromSuperview() }
+        stages = []
+    }
+}

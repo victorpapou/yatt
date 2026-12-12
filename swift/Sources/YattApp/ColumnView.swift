@@ -279,6 +279,52 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
     }
 
+    /// Where a task stood in the columns it has left, by its neighbours, so
+    /// that sending it back puts it where it was (owner 2026-12-12).
+    private static var leftPlaces: [String: [ColumnId: (previous: String?, next: String?)]] = [:]
+
+    /// Animates a move made by the keys; set by the board.
+    var onSlide: ((String, () -> Void) -> Void)?
+
+    private func slide(_ taskId: String, _ change: () -> Void) {
+        if let onSlide { onSlide(taskId, change) } else { change() }
+    }
+
+    /// Moves the whole task under the caret to `target`: back to its old
+    /// place there if it has one, else to the end.
+    private func performTransfer(to target: ColumnId, taskId: String) {
+        let rootOf = { (list: [TaskRow]) in list.filter { $0.depth == 0 } }
+        let here = rootOf(rows)
+        guard let index = rows.firstIndex(where: { $0.taskId == taskId }),
+              let root = rows[...index].last(where: { $0.depth == 0 }),
+              let place = here.firstIndex(where: { $0.taskId == root.taskId })
+        else { return }
+        Self.leftPlaces[root.taskId, default: [:]][column] = (
+            place > 0 ? here[place - 1].taskId : nil,
+            place + 1 < here.count ? here[place + 1].taskId : nil
+        )
+
+        let there = rootOf(store.visibleSnapshot(target))
+        var before: String?
+        if let left = Self.leftPlaces[root.taskId]?[target] {
+            if let next = there.first(where: { $0.taskId == left.next }) {
+                before = next.id
+            } else if let previous = there.firstIndex(where: { $0.taskId == left.previous }) {
+                before = previous + 1 < there.count ? there[previous + 1].id : nil
+            }
+        }
+        slide(root.taskId) {
+            do {
+                try store.dispatch([.place(ids: [root.id], to: target, before: before)])
+            } catch {
+                NSSound.beep()
+                store.reloadAll()
+                return
+            }
+            boardView?.focusTask(taskId: taskId, in: target)
+        }
+    }
+
     /// A task was pulled by its checkbox or pictures: the board takes over.
     var onDragTask: ((String, NSEvent) -> Void)?
 
@@ -1200,14 +1246,15 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let before: String? = down
             ? (place + 2 < roots.count ? roots[place + 2].id : nil)
             : roots[place - 1].id
-        do {
-            try store.dispatch([.place(ids: [roots[place].id], to: column, before: before)])
-        } catch {
-            NSSound.beep()
-            store.reloadAll()
-            return
+        slide(roots[place].taskId) {
+            do {
+                try store.dispatch([.place(ids: [roots[place].id], to: column, before: before)])
+            } catch {
+                NSSound.beep()
+                store.reloadAll()
+            }
+            apply(rows: fetchRows())
         }
-        apply(rows: fetchRows())
         guard let row = rows.firstIndex(where: { $0.taskId == taskId }) else { return }
         setSelectedRange(NSRange(location: paragraphStarts[row + firstRowParagraph] + within, length: 0))
         scrollRangeToVisible(selectedRange())
@@ -1457,25 +1504,8 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// фаза 3b), matched by TaskId.
     private func performMove(to target: ColumnId) {
         flushPendingRename()
-        let selection = selectedRange()
-        let taskId = touchedRows.first?.taskId
-        let decision = translator.moveTasks(
-            rows: liveRows(),
-            selection: selection,
-            to: target
-        )
-        guard case let .dispatch(commands, caretAfter, expectedText) = decision,
-              !commands.isEmpty
-        else { return }
-        perform(
-            commands: commands,
-            caretAfter: caretAfter,
-            expectedText: expectedText,
-            pendingRename: nil
-        )
-        if let taskId {
-            boardView?.focusTask(taskId: taskId, in: target)
-        }
+        guard let taskId = touchedRows.first?.taskId else { return }
+        performTransfer(to: target, taskId: taskId)
     }
 
     /// Board coordination: focus this editor on a task by TaskId (the column

@@ -448,6 +448,7 @@ private final class ColumnsContainerView: NSView {
     private let store: BoardStore
     private var columnViews: [ColumnView] = []
     private var drag: TaskDrag?
+    private let slide = TaskSlide()
     /// Tap on any task row in any column.
     var onTaskTap: ((String) -> Void)? {
         didSet { columnViews.forEach { $0.onTaskTap = onTaskTap } }
@@ -462,6 +463,10 @@ private final class ColumnsContainerView: NSView {
             let view = ColumnView(column: column, store: store)
             columnViews.append(view)
             addSubview(view)
+            view.editor.onSlide = { [weak self] taskId, change in
+                guard let self else { return change() }
+                self.slide.run(taskId: taskId, editors: self.columnViews.map(\.editor), change: change)
+            }
             view.editor.onDragTask = { [weak self] taskId, event in
                 self?.dragTask(taskId, from: column, event: event)
             }
