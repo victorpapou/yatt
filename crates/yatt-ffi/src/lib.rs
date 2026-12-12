@@ -100,6 +100,7 @@ pub struct PageBlock {
     pub asset_id: String,
     pub name: String,
     pub path: String,
+    pub text: String,
 }
 
 #[derive(uniffi::Enum, Clone, Debug)]
@@ -372,6 +373,7 @@ impl Core {
                     asset_id: b.asset_id,
                     name: b.name,
                     path: b.path,
+                    text: b.text,
                 })
                 .collect()
         })

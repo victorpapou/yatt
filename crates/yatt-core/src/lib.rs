@@ -22,11 +22,14 @@ use gpui_kit_block_editor::{
 use jiff::Timestamp;
 use serde_json::Value;
 
+mod blocks;
 mod pages;
 mod timer;
 mod timelog;
 
 use pages::PageStore;
+
+pub use blocks::md_dialect;
 
 pub use timer::{
     Effect, Mode, Outcome, Phase, SessionKind, Timer, TimerSettings,
@@ -284,6 +287,8 @@ pub struct PageBlock {
     pub asset_id: String,
     pub name: String,
     pub path: String,
+    /// The text of a textual block; empty for a picture.
+    pub text: String,
 }
 
 /// One subtree participating in a cross-column move. `insert` is what lands
@@ -526,19 +531,43 @@ impl Board {
         let Some(page) = task_id_of(&section.content).and_then(|t| self.pages.get(&t)) else {
             return Vec::new();
         };
-        page_media(page)
+        page.children(None)
             .into_iter()
-            .filter_map(|(section, attachment)| {
-                let path = self.media.local_path(&attachment).ok()?;
-                Some(PageBlock {
-                    id: section.id,
-                    kind: "image".into(),
-                    asset_id: attachment.asset_id,
-                    name: attachment.file_name,
-                    path: path.to_string_lossy().into_owned(),
-                })
-            })
+            .filter_map(|section| self.page_block(page, section))
             .collect()
+    }
+
+    /// One root section of a page as a block of the schema.
+    fn page_block(&self, page: &Document, section: Section) -> Option<PageBlock> {
+        let mut block = PageBlock {
+            id: section.id.clone(),
+            kind: String::new(),
+            asset_id: String::new(),
+            name: String::new(),
+            path: String::new(),
+            text: String::new(),
+        };
+        let named = section.content.blocks.iter().find_map(|node| {
+            node.attrs.get(blocks::KIND_ATTR).and_then(Value::as_str)
+        });
+        if let Ok(Some(attachment)) = MediaAttachment::from_content(&section.content) {
+            block.kind = "image".into();
+            block.path = self.media.local_path(&attachment).ok()?.to_string_lossy().into_owned();
+            block.asset_id = attachment.asset_id;
+            block.name = attachment.file_name;
+        } else if section.kind == SectionKind::Quote {
+            block.kind = named.unwrap_or("quote").into();
+            block.text = page
+                .children(Some(&section.id))
+                .iter()
+                .map(|child| child.content.plain_text())
+                .collect::<Vec<_>>()
+                .join("\n");
+        } else {
+            block.kind = named.unwrap_or("paragraph").into();
+            block.text = section.content.plain_text();
+        }
+        Some(block)
     }
 
     /// Markdown of one task: title, state, subtasks (linking their pages) and
@@ -575,7 +604,7 @@ impl Board {
             out.push('\n');
         }
         for block in blocks {
-            out.push_str(&image_markdown(&block.name, &block.path));
+            out.push_str(&blocks::to_markdown(&block));
             out.push_str(&mark("b", &block.id));
             out.push('\n');
         }
@@ -590,7 +619,9 @@ impl Board {
             let check = if row.done { "x" } else { " " };
             out.push_str(&format!("{indent}- [{check}] {}\n", row.title));
             for block in self.page(&row.id) {
-                out.push_str(&format!("{indent}  {}\n", image_markdown(&block.name, &block.path)));
+                for line in blocks::to_markdown(&block).lines() {
+                    out.push_str(&format!("{indent}  {line}\n"));
+                }
             }
         }
         out
@@ -1893,12 +1924,6 @@ fn column_title(column: ColumnId) -> &'static str {
         ColumnId::Review => "На ревью",
         ColumnId::Done => "Готово",
     }
-}
-
-/// A picture link relative to `columns/` and `tasks/`.
-fn image_markdown(name: &str, path: &str) -> String {
-    let file = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
-    format!("![{name}](../attachments/{file})")
 }
 
 /// Read `settings.json`; missing or malformed fields fall back to defaults.

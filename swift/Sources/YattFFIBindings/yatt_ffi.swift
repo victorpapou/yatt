@@ -1206,15 +1206,17 @@ public struct PageBlock: Equatable, Hashable {
     public var assetId: String
     public var name: String
     public var path: String
+    public var text: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: String, assetId: String, name: String, path: String) {
+    public init(id: String, kind: String, assetId: String, name: String, path: String, text: String) {
         self.id = id
         self.kind = kind
         self.assetId = assetId
         self.name = name
         self.path = path
+        self.text = text
     }
 
     
@@ -1237,7 +1239,8 @@ public struct FfiConverterTypePageBlock: FfiConverterRustBuffer {
                 kind: FfiConverterString.read(from: &buf), 
                 assetId: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                path: FfiConverterString.read(from: &buf)
+                path: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -1247,6 +1250,7 @@ public struct FfiConverterTypePageBlock: FfiConverterRustBuffer {
         FfiConverterString.write(value.assetId, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
     }
 }
 
