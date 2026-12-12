@@ -333,6 +333,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // MARK: - Configuration
 
     private func configure() {
+        if isPage {
+            // The host sets the height from the text; AppKit's own growing
+            // never gives it back.
+            isVerticallyResizable = false
+            minSize = .zero
+        }
         delegate = self
         textLayoutManager?.delegate = self
         isEditable = true
@@ -728,9 +734,26 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             // A page is short and sits inside the pane's scroll view: lay it
             // out in full and take exactly its height.
             layoutManager.ensureLayout(for: layoutManager.documentRange)
+            // Not `usageBoundsForTextContainer`: it only grows, so deleted
+            // lines left a hole. Measure where the last line ends.
+            var last: NSTextLayoutFragment?
+            layoutManager.enumerateTextLayoutFragments(
+                from: layoutManager.documentRange.endLocation, options: [.reverse, .ensuresLayout]
+            ) { fragment in
+                last = fragment
+                return false
+            }
+            var bottom = last?.layoutFragmentFrame.maxY ?? 0
+            // An empty last line has no fragment of its own; the previous
+            // one already includes it as an extra line when the text ends in
+            // a newline.
+            if let last, string.hasSuffix("\n"),
+               last.textLineFragments.last?.characterRange.length != 0
+            {
+                bottom += Layout.rowSpacing + Typography.taskLineHeight
+            }
             let height = max(
-                Typography.detailTitleLineHeight,
-                ceil(layoutManager.usageBoundsForTextContainer.maxY)
+                Typography.detailTitleLineHeight, ceil(bottom)
             ) + textContainerInset.height * 2
             if abs(frame.height - height) > 0.5 {
                 frame.size.height = height
@@ -1002,6 +1025,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             store.reloadAll()
             return
         }
+
+        // The board redraws its columns inside `dispatch`; the pane hears of
+        // it only later, so the caret below would be set in the old text
+        // (one line behind: the hint sat on the wrong row, owner 2026-12-12).
+        if isPage { apply(rows: fetchRows()) }
 
         #if DEBUG
         // `Toggle` is the one command whose text prediction the translator

@@ -101,6 +101,20 @@ final class TaskPageTests: XCTestCase {
         XCTAssertEqual(again.string, body.string)
     }
 
+    /// The pane is redrawn late, so the editor itself must have the new text
+    /// before it places the caret.
+    func test_repeated_returns_keep_the_caret_on_the_new_line() throws {
+        defer { SharedBoardFixture.clearBoard() }
+        let view = try page()
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        for _ in 0..<4 {
+            view.insertNewline(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(view.selectedRange().location, (view.string as NSString).length)
+        }
+        XCTAssertEqual(view.string, "task\nsub\n\n\n\n")
+    }
+
     func test_return_at_the_title_end_makes_a_first_subtask() throws {
         defer { SharedBoardFixture.clearBoard() }
         let view = try page()

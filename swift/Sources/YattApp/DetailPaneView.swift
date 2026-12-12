@@ -732,7 +732,14 @@ private final class PageBodyHost: NSView {
     private var textHeight: CGFloat {
         guard let manager = text.textLayoutManager else { return Typography.taskLineHeight }
         manager.ensureLayout(for: manager.documentRange)
-        var height = ceil(manager.usageBoundsForTextContainer.maxY)
+        // Where the last line ends (`usageBounds` never shrinks).
+        var height: CGFloat = 0
+        manager.enumerateTextLayoutFragments(
+            from: manager.documentRange.endLocation, options: [.reverse, .ensuresLayout]
+        ) { fragment in
+            height = ceil(fragment.layoutFragmentFrame.maxY)
+            return false
+        }
         // The empty last line has no fragment of its own.
         if text.string.hasSuffix("\n") { height += Typography.taskLineHeight }
         return max(Typography.taskLineHeight * 3, height)
