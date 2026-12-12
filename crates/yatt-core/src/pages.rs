@@ -78,6 +78,10 @@ impl PageStore {
         }
     }
 
+    pub(crate) fn is_dirty(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
     /// Write the changed pages (temp + rename); empty pages lose their file.
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         for task_id in self.dirty.iter() {

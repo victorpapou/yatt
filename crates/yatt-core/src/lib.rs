@@ -117,6 +117,17 @@ pub struct TaskRow {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Reorder a block on the page of task `id`: before `before`, or last.
+    MoveBlock {
+        id: String,
+        block: String,
+        before: Option<String>,
+    },
+    /// Set the done flag; does nothing when it already has this value.
+    SetDone {
+        id: String,
+        done: bool,
+    },
     /// One user action, possibly several text edits. Executed as a single
     /// undo step; if any sub-command fails the batch stops with the error and
     /// has no effect on the undo stack (the failed sub-command leaves the
@@ -262,6 +273,17 @@ struct MoveRecord {
     restored_ids: Option<Vec<String>>,
     /// Whether the tasks currently sit in `to`.
     in_target: bool,
+}
+
+/// One block of a task page, for the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageBlock {
+    pub id: String,
+    /// `image` today; the block schema adds more.
+    pub kind: String,
+    pub asset_id: String,
+    pub name: String,
+    pub path: String,
 }
 
 /// One subtree participating in a cross-column move. `insert` is what lands
@@ -480,6 +502,131 @@ impl Board {
         task_rows(self.docs.get(column), &self.media, &self.pages)
     }
 
+    /// The task `id` and all its descendants, in document order.
+    pub fn subtree(&self, id: &str) -> Vec<TaskRow> {
+        for column in ColumnId::ALL {
+            let rows = self.snapshot(column);
+            if let Some(start) = rows.iter().position(|row| row.id == id) {
+                let depth = rows[start].depth;
+                let end = rows[start + 1..]
+                    .iter()
+                    .position(|row| row.depth <= depth)
+                    .map_or(rows.len(), |offset| start + 1 + offset);
+                return rows[start..end].to_vec();
+            }
+        }
+        Vec::new()
+    }
+
+    /// The blocks of the page of task `id`, in order.
+    pub fn page(&self, id: &str) -> Vec<PageBlock> {
+        let Ok((_, section)) = Self::locate(&self.docs, id) else {
+            return Vec::new();
+        };
+        let Some(page) = task_id_of(&section.content).and_then(|t| self.pages.get(&t)) else {
+            return Vec::new();
+        };
+        page_media(page)
+            .into_iter()
+            .filter_map(|(section, attachment)| {
+                let path = self.media.local_path(&attachment).ok()?;
+                Some(PageBlock {
+                    id: section.id,
+                    kind: "image".into(),
+                    asset_id: attachment.asset_id,
+                    name: attachment.file_name,
+                    path: path.to_string_lossy().into_owned(),
+                })
+            })
+            .collect()
+    }
+
+    /// Markdown of one task: title, state, subtasks (linking their pages) and
+    /// page blocks. `with_ids` marks blocks and tasks for an agent.
+    pub fn task_markdown(&self, id: &str, with_ids: bool) -> Option<String> {
+        let column = Self::locate(&self.docs, id).ok()?.0;
+        let rows = self.subtree(id);
+        let task = rows.first()?;
+        let mark = |kind: &str, id: &str| {
+            if with_ids { format!(" <!-- {kind}:{id} -->") } else { String::new() }
+        };
+        let state = if task.done { "Выполнена" } else { "Не выполнена" };
+        let mut out = format!(
+            "# {}{}\nКолонка: {} · {state}\n",
+            task.title,
+            mark("task", &task.id),
+            column_title(column),
+        );
+        if rows.len() > 1 {
+            out.push('\n');
+        }
+        for row in &rows[1..] {
+            let indent = "  ".repeat((row.depth - task.depth - 1) as usize);
+            let check = if row.done { "x" } else { " " };
+            out.push_str(&format!("{indent}- [{check}] {}", row.title));
+            if self.pages.get(&row.task_id).is_some_and(|p| !p.sections().is_empty()) {
+                out.push_str(&format!(" → tasks/{}.md", row.task_id));
+            }
+            out.push_str(&mark("task", &row.id));
+            out.push('\n');
+        }
+        let blocks = self.page(id);
+        if !blocks.is_empty() {
+            out.push('\n');
+        }
+        for block in blocks {
+            out.push_str(&image_markdown(&block.name, &block.path));
+            out.push_str(&mark("b", &block.id));
+            out.push('\n');
+        }
+        Some(out)
+    }
+
+    /// The readable copy of a column: every task, pictures under each.
+    fn column_markdown(&self, column: ColumnId) -> String {
+        let mut out = String::new();
+        for row in self.snapshot(column) {
+            let indent = "  ".repeat(row.depth as usize);
+            let check = if row.done { "x" } else { " " };
+            out.push_str(&format!("{indent}- [{check}] {}\n", row.title));
+            for block in self.page(&row.id) {
+                out.push_str(&format!("{indent}  {}\n", image_markdown(&block.name, &block.path)));
+            }
+        }
+        out
+    }
+
+    /// `tasks/<TaskId>.md` for every task with a page; copies of tasks that
+    /// lost their page are removed. Written only when the text changes.
+    fn write_task_copies(&self) -> Result<(), CoreError> {
+        let dir = self.root.join("tasks");
+        let mut live = HashSet::new();
+        for column in ColumnId::ALL {
+            for row in self.snapshot(column) {
+                if !self.pages.get(&row.task_id).is_some_and(|p| !p.sections().is_empty()) {
+                    continue;
+                }
+                let Some(text) = self.task_markdown(&row.id, false) else {
+                    continue;
+                };
+                let name = format!("{}.md", row.task_id);
+                let path = dir.join(&name);
+                if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+                    fs::create_dir_all(&dir).map_err(storage)?;
+                    fs::write(&path, text).map_err(storage)?;
+                }
+                live.insert(name);
+            }
+        }
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".md") && !live.contains(&name) {
+                fs::remove_file(entry.path()).map_err(storage)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the shared history stack has something to undo. Timer and
     /// settings changes never enter the stack (only `after_mutation` ops).
     pub fn can_undo(&self) -> bool {
@@ -514,6 +661,16 @@ impl Board {
                     .import_file(Path::new(&path), Some(MediaKind::Image))
                     .map_err(invalid)?;
                 Command::InsertMedia { id, attachment }
+            }
+            Command::SetDone { id, done } => {
+                let (_, section) = Self::locate(&self.docs, &id)?;
+                let SectionKind::ListItem { checked } = section.kind else {
+                    return Err(CoreError::InvalidMove);
+                };
+                if checked.unwrap_or(false) == done {
+                    return Ok(self.next_id());
+                }
+                Command::Toggle { id }
             }
             other => other,
         };
@@ -642,6 +799,13 @@ impl Board {
             Command::RemoveImage { id, asset_id } => {
                 self.edit_page(command_id, id, |page| remove_media(page, asset_id))?;
             }
+            Command::MoveBlock { id, block, before } => {
+                self.edit_page(command_id, id, |page| {
+                    page.move_section(block, before.as_deref()).map_err(invalid)
+                })?;
+            }
+            // Turned into `Toggle` before this match.
+            Command::SetDone { .. } => return Err(CoreError::InvalidCommand),
             Command::Create { .. }
             | Command::Rename { .. }
             | Command::Toggle { .. }
@@ -853,7 +1017,9 @@ impl Board {
                 // Images live in task pages, never inside a batch.
                 Command::AddImage { .. }
                 | Command::InsertMedia { .. }
-                | Command::RemoveImage { .. } => return Err(CoreError::InvalidCommand),
+                | Command::RemoveImage { .. }
+                | Command::MoveBlock { .. }
+                | Command::SetDone { .. } => return Err(CoreError::InvalidCommand),
                 Command::Delete { ids } => {
                     for id in ids {
                         columns.push(Self::locate(&self.docs, id)?.0);
@@ -1091,6 +1257,7 @@ impl Board {
 
     /// Persist every dirty column. Atomic per file: temp + rename.
     pub fn flush(&mut self) -> Result<(), CoreError> {
+        let changed = self.dirty.contains(&true) || self.pages.is_dirty();
         for column in ColumnId::ALL {
             if !self.dirty[column.index()] {
                 continue;
@@ -1103,10 +1270,13 @@ impl Board {
             // A readable copy for people and agents; `.ydoc` stays the source
             // of truth and this file is never read back.
             let md = self.dir.join(format!("{}.md", column.file_name()));
-            fs::write(&md, self.docs.get(column).markdown()).map_err(storage)?;
+            fs::write(&md, self.column_markdown(column)).map_err(storage)?;
             self.dirty[column.index()] = false;
         }
         self.pages.flush().map_err(storage)?;
+        if changed {
+            self.write_task_copies()?;
+        }
         // The timer state is persisted too, so a quit without further ticks
         // does not lose the phase.
         self.save_timer_state()?;
@@ -1716,6 +1886,21 @@ fn root_task_id(document: &Document, id: &str) -> Option<String> {
     Some(root)
 }
 
+fn column_title(column: ColumnId) -> &'static str {
+    match column {
+        ColumnId::Backlog => "Бэклог",
+        ColumnId::InProgress => "В работе",
+        ColumnId::Review => "На ревью",
+        ColumnId::Done => "Готово",
+    }
+}
+
+/// A picture link relative to `columns/` and `tasks/`.
+fn image_markdown(name: &str, path: &str) -> String {
+    let file = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+    format!("![{name}](../attachments/{file})")
+}
+
 /// Read `settings.json`; missing or malformed fields fall back to defaults.
 fn load_settings(path: &Path) -> Settings {
     let Ok(bytes) = fs::read(path) else {
@@ -2312,6 +2497,61 @@ mod tests {
         let board = Board::open(&dir).unwrap();
         assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 1);
         assert_eq!(fs::read_dir(dir.join("backup")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn page_blocks_reorder_and_show_in_the_task_copy() {
+        let (mut board, dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "task");
+        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(id.clone()),
+                title: "sub".into(),
+            })
+            .unwrap();
+        for name in ["a.png", "b.png"] {
+            let file = dir.join(name);
+            fs::write(&file, PNG).unwrap();
+            board
+                .dispatch(Command::AddImage { id: id.clone(), path: file.to_string_lossy().into() })
+                .unwrap();
+        }
+        let names = |board: &Board| -> Vec<String> {
+            board.page(&id).iter().map(|b| b.name.clone()).collect()
+        };
+        let blocks = board.page(&id);
+        board
+            .dispatch(Command::MoveBlock {
+                id: id.clone(),
+                block: blocks[1].id.clone(),
+                before: Some(blocks[0].id.clone()),
+            })
+            .unwrap();
+        assert_eq!(names(&board), ["b.png", "a.png"]);
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(names(&board), ["a.png", "b.png"]);
+        board.dispatch(Command::Redo).unwrap();
+
+        let sub = board.subtree(&id)[1].id.clone();
+        assert_eq!(board.subtree(&id).len(), 2);
+        board.dispatch(Command::SetDone { id: sub.clone(), done: true }).unwrap();
+        board.dispatch(Command::SetDone { id: sub, done: true }).unwrap();
+        assert!(board.subtree(&id)[1].done);
+
+        board.flush().unwrap();
+        let task_id = board.snapshot(ColumnId::Backlog)[0].task_id.clone();
+        let md = fs::read_to_string(dir.join("tasks").join(format!("{task_id}.md"))).unwrap();
+        assert!(md.starts_with("# task\nКолонка: Бэклог · Не выполнена"), "{md}");
+        assert!(md.contains("- [x] sub") && md.find("b.png") < md.find("a.png"), "{md}");
+        let column = fs::read_to_string(dir.join("columns/backlog.md")).unwrap();
+        assert!(column.contains("![b.png](../attachments/"), "{column}");
+        drop(board);
+        let board = Board::open(&dir).unwrap();
+        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        assert_eq!(board.page(&id)[0].name, "b.png");
     }
 
     #[test]
