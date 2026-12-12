@@ -302,6 +302,16 @@ impl Core {
         .unwrap_or_default()
     }
 
+    /// Whether the shared history stack has something to undo.
+    pub fn can_undo(&self) -> bool {
+        with_board(|board| board.can_undo()).unwrap_or(false)
+    }
+
+    /// Whether the shared history stack has something to redo.
+    pub fn can_redo(&self) -> bool {
+        with_board(|board| board.can_redo()).unwrap_or(false)
+    }
+
     pub fn children(&self, id: String) -> Vec<TaskRow> {
         with_board(|board| {
             board

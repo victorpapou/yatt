@@ -282,6 +282,16 @@ void uniffi_yatt_ffi_fn_free_core(uint64_t handle, RustCallStatus *_Nonnull out_
 uint64_t uniffi_yatt_ffi_fn_constructor_core_open(RustBuffer data_dir, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_CAN_REDO
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_CAN_REDO
+int8_t uniffi_yatt_ffi_fn_method_core_can_redo(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_CAN_UNDO
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_CAN_UNDO
+int8_t uniffi_yatt_ffi_fn_method_core_can_undo(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_CHILDREN
 #define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_FN_METHOD_CORE_CHILDREN
 RustBuffer uniffi_yatt_ffi_fn_method_core_children(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
@@ -610,6 +620,18 @@ void ffi_yatt_ffi_rust_future_free_void(uint64_t handle
 #ifndef UNIFFI_FFIDEF_FFI_YATT_FFI_RUST_FUTURE_COMPLETE_VOID
 #define UNIFFI_FFIDEF_FFI_YATT_FFI_RUST_FUTURE_COMPLETE_VOID
 void ffi_yatt_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CAN_REDO
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CAN_REDO
+uint16_t uniffi_yatt_ffi_checksum_method_core_can_redo(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CAN_UNDO
+#define UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CAN_UNDO
+uint16_t uniffi_yatt_ffi_checksum_method_core_can_undo(void
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YATT_FFI_CHECKSUM_METHOD_CORE_CHILDREN

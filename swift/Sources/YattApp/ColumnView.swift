@@ -881,7 +881,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         )
     }
 
-    private func performUndo(redo: Bool) {
+    /// Undo/redo in the shared Rust stack. Public within the app target:
+    /// `BoardView.performUndo(redo:)` routes the app-wide menu path here when
+    /// this editor holds the focus.
+    func performUndo(redo: Bool) {
         flushPendingRename()
         // Owner rule (2026-12-12): references are TaskId-based. An undone
         // cross-column move recreates the section with a fresh SectionId, so

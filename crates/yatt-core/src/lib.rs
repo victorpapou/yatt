@@ -381,6 +381,17 @@ impl Board {
         task_rows(self.docs.get(column))
     }
 
+    /// Whether the shared history stack has something to undo. Timer and
+    /// settings changes never enter the stack (only `after_mutation` ops).
+    pub fn can_undo(&self) -> bool {
+        !self.undo_ops.is_empty()
+    }
+
+    /// Whether the shared history stack has something to redo.
+    pub fn can_redo(&self) -> bool {
+        !self.redo_ops.is_empty()
+    }
+
     /// Direct child tasks of `id`, in order. Searches every column.
     pub fn children(&self, id: &str) -> Vec<TaskRow> {
         let mut rows = Vec::new();
@@ -1955,6 +1966,38 @@ mod tests {
         assert!(board.snapshot(ColumnId::Backlog).is_empty());
         board.dispatch(Command::Redo).unwrap();
         assert_eq!(board.snapshot(ColumnId::Backlog).len(), 1);
+    }
+
+    /// Phase 4d: the app-wide menu needs the stack state (`canUndo` /
+    /// `canRedo`) without trying an undo. Timer and settings commands never
+    /// enter the stack.
+    #[test]
+    fn can_undo_can_redo_reflect_the_stack() {
+        let (mut board, _dir) = temp_board();
+        assert!(!board.can_undo());
+        assert!(!board.can_redo());
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: None,
+                title: "x".into(),
+            })
+            .unwrap();
+        assert!(board.can_undo());
+        assert!(!board.can_redo());
+        board.dispatch(Command::Undo).unwrap();
+        assert!(!board.can_undo());
+        assert!(board.can_redo());
+        board.dispatch(Command::Redo).unwrap();
+        assert!(board.can_undo());
+        assert!(!board.can_redo());
+        // Settings changes do not push undo ops.
+        board
+            .dispatch(Command::SetAutoMoveDone { enabled: false })
+            .unwrap();
+        assert!(board.can_undo());
+        assert!(!board.can_redo());
     }
 
     #[test]

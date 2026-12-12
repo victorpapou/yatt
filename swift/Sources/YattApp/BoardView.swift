@@ -259,6 +259,40 @@ final class BoardView: NSView {
         }
     #endif
 
+    /// Undo/redo against the single Rust history stack (phase 4d: works from
+    /// anywhere — the app menu, the header, the inspector, no first responder).
+    /// When a column editor of this board holds the focus, its pending Rename
+    /// is flushed first and it restores the caret by TaskId afterwards.
+    func performUndo(redo: Bool) {
+        let editor = focusedColumnEditor()
+        editor?.performUndo(redo: redo)
+        guard editor == nil else { return }
+        // No column focus (inspector, header, no first responder): the
+        // command still goes through the shared stack; the editors re-apply
+        // their snapshots through `store.onChange`. A pending Rename (typing
+        // followed by an immediate menu click) is flushed first, so it lands
+        // on the stack before the undo and is what the undo reverts.
+        flushPendingEdits()
+        do {
+            try store.dispatch([redo ? Command.redo : Command.undo])
+        } catch {
+            NSSound.beep()
+            store.reloadAll()
+        }
+    }
+
+    /// The focused column editor, or `nil` when the first responder is not an
+    /// editor of this board.
+    private func focusedColumnEditor() -> ColumnTextView? {
+        guard let editor = window?.firstResponder as? ColumnTextView else { return nil }
+        var view: NSView? = editor
+        while let current = view {
+            if current === self { return editor }
+            view = current.superview
+        }
+        return nil
+    }
+
     /// Commit any text still waiting for the 300 ms `Rename` debounce.
     func flushPendingEdits() {
         columnsContainer.flushPendingEdits()

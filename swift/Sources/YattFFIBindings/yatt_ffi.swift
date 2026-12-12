@@ -618,6 +618,16 @@ fileprivate struct FfiConverterString: FfiConverter {
  */
 public protocol CoreProtocol: AnyObject, Sendable {
     
+    /**
+     * Whether the shared history stack has something to redo.
+     */
+    func canRedo()  -> Bool
+    
+    /**
+     * Whether the shared history stack has something to undo.
+     */
+    func canUndo()  -> Bool
+    
     func children(id: String)  -> [TaskRow]
     
     func dispatch(cmd: Command) throws  -> UInt64
@@ -719,6 +729,30 @@ public static func `open`(dataDir: String, listener: CoreListener)throws  -> Cor
 }
     
 
+    
+    /**
+     * Whether the shared history stack has something to redo.
+     */
+open func canRedo() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_can_redo(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the shared history stack has something to undo.
+     */
+open func canUndo() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yatt_ffi_fn_method_core_can_undo(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
     
 open func children(id: String) -> [TaskRow]  {
     return try!  FfiConverterSequenceTypeTaskRow.lift(try! rustCall() {
@@ -2192,6 +2226,12 @@ private let initializationResult: InitializationResult = {
     let scaffolding_contract_version = ffi_yatt_ffi_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_core_can_redo() != 65360) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yatt_ffi_checksum_method_core_can_undo() != 46906) {
+        return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yatt_ffi_checksum_method_core_children() != 26400) {
         return InitializationResult.apiChecksumMismatch

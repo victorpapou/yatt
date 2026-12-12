@@ -277,6 +277,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         appItem.submenu = appMenu
 
+        // Phase 4d (owner 2026-12-12): app-wide undo/redo in the single Rust
+        // history stack. The items target the delegate — `NSWindow` answers
+        // `undo:` in the responder chain and would swallow a target-less
+        // route before it reached the app delegate.
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Правка")
+        let undoItem = NSMenuItem(
+            title: "Отменить",
+            action: #selector(undoAction(_:)),
+            keyEquivalent: "z"
+        )
+        undoItem.target = self
+        editMenu.addItem(undoItem)
+        let redoItem = NSMenuItem(
+            title: "Повторить",
+            action: #selector(redoAction(_:)),
+            keyEquivalent: "z"
+        )
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        redoItem.target = self
+        editMenu.addItem(redoItem)
+        editItem.submenu = editMenu
+
         let viewItem = NSMenuItem()
         mainMenu.addItem(viewItem)
         let viewMenu = NSMenu(title: "Вид")
@@ -306,10 +330,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
     }
 
-    /// Keep the settings checkmark in sync every time the menu opens.
+    // MARK: - App-wide undo/redo (phase 4d)
+
+    @objc func undoAction(_ sender: Any?) {
+        scene?.board.performUndo(redo: false)
+    }
+
+    @objc func redoAction(_ sender: Any?) {
+        scene?.board.performUndo(redo: true)
+    }
+
+    /// Keep the settings checkmark in sync every time the menu opens, and
+    /// gate undo/redo by the Rust history stack.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(toggleAutoMoveDone(_:)) else { return false }
-        menuItem.state = store?.autoMoveDone == true ? .on : .off
-        return true
+        switch menuItem.action {
+        case #selector(toggleAutoMoveDone(_:)):
+            menuItem.state = store?.autoMoveDone == true ? .on : .off
+            return true
+        case #selector(undoAction(_:)):
+            return store?.core.canUndo() ?? false
+        case #selector(redoAction(_:)):
+            return store?.core.canRedo() ?? false
+        default:
+            // Delegate-targeted items without special state (Настройки…,
+            // pomodoro settings) stay enabled.
+            return true
+        }
     }
 }

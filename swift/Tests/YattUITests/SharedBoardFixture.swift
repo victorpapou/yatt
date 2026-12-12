@@ -33,9 +33,13 @@ enum SharedBoardFixture {
         }
     }
 
+    /// Creates a task at the bottom of the column (explicit anchor), so test
+    /// seeds read in creation order. (`Create{after: nil}` now prepends —
+    /// the Backlog placeholder rule — which is not what the seeds want.)
     static func create(_ title: String, in column: ColumnId = .backlog) {
+        let last = store.snapshot(column).last?.id
         try? store.dispatch([
-            .create(column: column, after: nil, parent: nil, title: title)
+            .create(column: column, after: last, parent: nil, title: title)
         ])
     }
 }
