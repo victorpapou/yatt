@@ -1323,13 +1323,18 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             drawTreeLine(depth: depth, row: rowIndex, origin: origin, in: context)
         }
         if rowIndex >= 0, !rows[rowIndex].images.isEmpty {
+            // Selected: the outer ring takes the selection colour and the
+            // images shake like iOS edit mode (owner 2026-12-12).
+            let selected = paragraphIsSelected(index)
+            if selected { wantsWiggle = true }
             TaskImages.draw(
                 paths: rows[rowIndex].images,
                 at: CGPoint(
                     x: origin.x + textLead + depth * Layout.nestingStep,
                     y: origin.y + textHeight + Layout.imageGap
                 ),
-                background: Palette.windowBG,
+                background: selected ? selectionFill : Palette.windowBG,
+                wiggle: selected ? CACurrentMediaTime() : nil,
                 in: context
             )
         }
@@ -1541,7 +1546,46 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         return ok
     }
 
+    /// Set while painting when a selected task has images; drives the timer.
+    private var wantsWiggle = false
+    private var wiggleTimer: Timer?
+
+    private var selectionFill: NSColor {
+        (selectedTextAttributes[.backgroundColor] as? NSColor) ?? .selectedTextBackgroundColor
+    }
+
+    private func paragraphIsSelected(_ paragraph: Int) -> Bool {
+        guard paragraph < paragraphStarts.count else { return false }
+        let start = paragraphStarts[paragraph]
+        let end = paragraph + 1 < paragraphStarts.count ? paragraphStarts[paragraph + 1] : (string as NSString).length
+        let range = NSRange(location: start, length: max(end - start, 1))
+        return selectedRanges.contains { value in
+            let r = value.rangeValue
+            return r.length > 0 && NSIntersectionRange(r, range).length > 0
+        }
+    }
+
+    private func updateWiggleTimer() {
+        if wantsWiggle, wiggleTimer == nil {
+            wiggleTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.overlay?.needsDisplay = true }
+            }
+        } else if !wantsWiggle {
+            wiggleTimer?.invalidate()
+            wiggleTimer = nil
+        }
+    }
+
+    override func setSelectedRanges(
+        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool
+    ) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        overlay?.needsDisplay = true
+    }
+
     fileprivate func paintDecorations(in dirtyRect: NSRect, context: CGContext) {
+        wantsWiggle = false
+        defer { updateWiggleTimer() }
         drawDecorations(in: dirtyRect, context: context)
         // After Return at the end the caret sits on TextKit's extra line,
         // which has no paragraph yet: give it a checkbox too.

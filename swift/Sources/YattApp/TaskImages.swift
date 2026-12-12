@@ -10,10 +10,15 @@ enum TaskImages {
 
     /// Draws the block whose top-left is `point` (the stack's top, i.e. under
     /// the gap below the text). The view is flipped (y grows downwards).
-    static func draw(paths: [String], at point: CGPoint, background: NSColor, in context: CGContext) {
+    /// `wiggle` is a clock in seconds while the task is selected (the iOS
+    /// edit-mode shake), `nil` at rest.
+    static func draw(
+        paths: [String], at point: CGPoint, background: NSColor, wiggle: Double? = nil,
+        in context: CGContext
+    ) {
         let pad = Layout.imageStackPad
         if paths.count >= 2 {
-            drawStack(Array(paths.prefix(3)), at: point, background: background, in: context)
+            drawStack(Array(paths.prefix(3)), at: point, background: background, wiggle: wiggle, in: context)
             return
         }
         let single = Layout.imageSingleSize
@@ -25,24 +30,37 @@ enum TaskImages {
                 width: width,
                 height: single.height
             )
-            drawImage(path, in: rect, radius: Layout.imageRadius, background: background, context: context)
+            context.saveGState()
+            context.translateBy(x: rect.midX, y: rect.midY)
+            context.rotate(by: shake(wiggle, index))
+            drawImage(
+                path, in: rect.offsetBy(dx: -rect.midX, dy: -rect.midY),
+                radius: Layout.imageRadius, background: background, context: context
+            )
+            context.restoreGState()
         }
     }
 
     /// Sketch: front image straight at (20, 20), the others turned +6° (45.9, 12)
     /// and −5° (1.6, 3.5); all 82×40. Centres below come from those frames.
-    private static func drawStack(_ paths: [String], at point: CGPoint, background: NSColor, in context: CGContext) {
+    /// ±1.5° at ~7 Hz, each image out of phase with the next (iOS jiggle).
+    private static func shake(_ clock: Double?, _ index: Int) -> CGFloat {
+        guard let clock else { return 0 }
+        return CGFloat(sin(clock * 2 * .pi * 7 + Double(index) * 1.9)) * 1.5 * .pi / 180
+    }
+
+    private static func drawStack(_ paths: [String], at point: CGPoint, background: NSColor, wiggle: Double?, in context: CGContext) {
         let size = Layout.imageStackSize
         // Back to front: −5° (third), +6° (second), straight (first).
         var layers: [(path: String, center: CGPoint, degrees: CGFloat)] = []
         if paths.count > 2 { layers.append((paths[2], CGPoint(x: 36.5, y: 20.7), -5)) }
         layers.append((paths[1], CGPoint(x: 74.5, y: 28.0), 6))
         layers.append((paths[0], CGPoint(x: 52.3, y: 34.9), 0))
-        for layer in layers {
+        for (index, layer) in layers.enumerated() {
             context.saveGState()
             context.translateBy(x: point.x + layer.center.x, y: point.y + layer.center.y)
             // Sketch turns counter-clockwise for positive angles; the view is flipped.
-            context.rotate(by: -layer.degrees * .pi / 180)
+            context.rotate(by: -layer.degrees * .pi / 180 + shake(wiggle, index))
             let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
             drawImage(layer.path, in: rect, radius: Layout.imageStackRadius, background: background, context: context)
             context.restoreGState()
@@ -58,7 +76,9 @@ enum TaskImages {
         let (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
         // Each corner: line to (corner - k), cubic to (corner - k) on the other
         // side, with control points pulled toward the corner (Apple's ratio).
-        let b = k * 0.36
+        // Controls pulled toward the corner so the visible radius matches
+        // `radius` (0.36 read as ~11 pt for an 8 pt corner, owner 2026-12-12).
+        let b = k * 0.177
         p.move(to: CGPoint(x: x0 + k, y: y0))
         p.line(to: CGPoint(x: x1 - k, y: y0))
         p.curve(to: CGPoint(x: x1, y: y0 + k), controlPoint1: CGPoint(x: x1 - b, y: y0), controlPoint2: CGPoint(x: x1, y: y0 + b))
