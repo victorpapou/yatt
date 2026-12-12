@@ -403,6 +403,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         } else {
             clampSelection()
         }
+        // The caret may not move at all, so no selection change would refresh
+        // its indent.
+        syncTypingAttributes()
 
         needsDisplay = true
     }
@@ -1625,7 +1628,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
               range.length == 0
         else { return }
         let rowIndex = paragraphIndex(atOffset: range.location) - firstRowParagraph
-        guard rowIndex >= 0, rowIndex < rows.count else { return }
+        guard rowIndex >= 0, rowIndex < rows.count else {
+            // A line without a task sits at the top level: keep no indent
+            // from the task the caret just left (the caret drifted one step
+            // right after the column's tasks were moved away).
+            typingAttributes = attributes(forDepth: 0)
+            return
+        }
         let row = rows[rowIndex]
         var attributes = attributes(forDepth: Int(row.depth), spacingAfter: Layout.rowSpacing
             + (row.images.isEmpty ? 0 : Layout.imageBlockHeight))
