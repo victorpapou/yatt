@@ -104,6 +104,8 @@ final class DetailPaneView: NSView {
             host.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
         host.reload()
+        // The body is its own section after the subtasks.
+        contentStack.setCustomSpacing(host.editor.fetchRows().count > 1 ? 24 : 16, after: host)
 
         // The page body (text with pictures), under the subtasks.
         let bodyHost = body ?? PageBodyHost(store: store, taskId: taskId)
@@ -147,6 +149,8 @@ final class PageBodyTextView: NSTextView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = Typography.taskLineHeight
         paragraph.maximumLineHeight = Typography.taskLineHeight
+        // Prose rhythm: 8 between paragraphs, 12 around a picture.
+        paragraph.paragraphSpacing = 8
         return [
             .font: NSFont.systemFont(ofSize: Typography.taskSize),
             .foregroundColor: Palette.textPrimary,
@@ -157,8 +161,8 @@ final class PageBodyTextView: NSTextView {
     /// A picture's line takes the picture's height, not the text's.
     private static func pictureText(_ picture: PictureAttachment) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.paragraphSpacing = 8
-        paragraph.paragraphSpacingBefore = 8
+        paragraph.paragraphSpacing = 6
+        paragraph.paragraphSpacingBefore = 6
         let text = NSMutableAttributedString(attachment: picture)
         text.addAttributes(
             [.font: NSFont.systemFont(ofSize: Typography.taskSize), .paragraphStyle: paragraph],

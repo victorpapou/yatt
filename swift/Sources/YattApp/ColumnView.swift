@@ -435,13 +435,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// Room under a row: the common gap, its pictures, and under a page's
     /// title the «Подзадачи» header.
     private func spacingAfter(_ index: Int, in list: [TaskRow]) -> CGFloat {
-        // Sketch sidebar: 20 between subtasks, the column keeps 8.
-        (isPage && index > 0 ? 20 : Layout.rowSpacing)
+        // Subtasks in the pane read as a list in prose (owner 2026-12-12);
+        // the column keeps its own gap.
+        (isPage && index > 0 ? 8 : Layout.rowSpacing)
             + (list[index].images.isEmpty ? 0 : Layout.imageBlockHeight)
             + (isTitleRow(index) && list.count > 1 ? Self.subtasksHeaderHeight : 0)
     }
 
-    private static let subtasksHeaderHeight: CGFloat = 66
+    private static let subtasksHeaderHeight: CGFloat = 54
 
     /// Attributes of the row's paragraph.
     private func rowAttributes(_ index: Int, in list: [TaskRow]) -> [NSAttributedString.Key: Any] {
