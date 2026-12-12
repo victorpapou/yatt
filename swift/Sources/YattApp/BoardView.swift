@@ -447,6 +447,7 @@ final class BoardView: NSView {
 private final class ColumnsContainerView: NSView {
     private let store: BoardStore
     private var columnViews: [ColumnView] = []
+    private var drag: TaskDrag?
     /// Tap on any task row in any column.
     var onTaskTap: ((String) -> Void)? {
         didSet { columnViews.forEach { $0.onTaskTap = onTaskTap } }
@@ -461,6 +462,9 @@ private final class ColumnsContainerView: NSView {
             let view = ColumnView(column: column, store: store)
             columnViews.append(view)
             addSubview(view)
+            view.editor.onDragTask = { [weak self] taskId, event in
+                self?.dragTask(taskId, from: column, event: event)
+            }
         }
         applySnapshots(columns: ColumnId.all)
     }
@@ -474,6 +478,13 @@ private final class ColumnsContainerView: NSView {
             // The search narrows the board (v1 SetFilter): the filtered rows.
             view.apply(snapshot: store.visibleSnapshot(view.column))
         }
+    }
+
+    private func dragTask(_ taskId: String, from column: ColumnId, event: NSEvent) {
+        flushPendingEdits()
+        let drag = TaskDrag(store: store, editors: columnViews.map { ($0.column, $0.editor) })
+        self.drag = drag
+        drag.run(taskId: taskId, from: column, event: event)
     }
 
     func flushPendingEdits() {

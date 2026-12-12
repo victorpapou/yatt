@@ -1816,6 +1816,8 @@ public indirect enum Command: Equatable, Hashable {
     )
     case move(ids: [String], to: ColumnId, after: String?
     )
+    case place(ids: [String], to: ColumnId, before: String?
+    )
     case setAutoMoveDone(enabled: Bool
     )
     case setWorkingColumn(column: ColumnId
@@ -1888,26 +1890,29 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         case 13: return .move(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 14: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
+        case 14: return .place(ids: try FfiConverterSequenceString.read(from: &buf), to: try FfiConverterTypeColumnId.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 15: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
+        case 15: return .setAutoMoveDone(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 16: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        case 16: return .setWorkingColumn(column: try FfiConverterTypeColumnId.read(from: &buf)
         )
         
-        case 17: return .timerStartPause
+        case 17: return .setTimerSettings(settings: try FfiConverterTypeTimerSettings.read(from: &buf)
+        )
         
-        case 18: return .timerStopwatch
+        case 18: return .timerStartPause
         
-        case 19: return .timerStop
+        case 19: return .timerStopwatch
         
-        case 20: return .timerSkip
+        case 20: return .timerStop
         
-        case 21: return .undo
+        case 21: return .timerSkip
         
-        case 22: return .redo
+        case 22: return .undo
+        
+        case 23: return .redo
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1994,43 +1999,50 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             FfiConverterOptionString.write(after, into: &buf)
             
         
-        case let .setAutoMoveDone(enabled):
+        case let .place(ids,to,before):
             writeInt(&buf, Int32(14))
+            FfiConverterSequenceString.write(ids, into: &buf)
+            FfiConverterTypeColumnId.write(to, into: &buf)
+            FfiConverterOptionString.write(before, into: &buf)
+            
+        
+        case let .setAutoMoveDone(enabled):
+            writeInt(&buf, Int32(15))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setWorkingColumn(column):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterTypeColumnId.write(column, into: &buf)
             
         
         case let .setTimerSettings(settings):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(17))
             FfiConverterTypeTimerSettings.write(settings, into: &buf)
             
         
         case .timerStartPause:
-            writeInt(&buf, Int32(17))
-        
-        
-        case .timerStopwatch:
             writeInt(&buf, Int32(18))
         
         
-        case .timerStop:
+        case .timerStopwatch:
             writeInt(&buf, Int32(19))
         
         
-        case .timerSkip:
+        case .timerStop:
             writeInt(&buf, Int32(20))
         
         
-        case .undo:
+        case .timerSkip:
             writeInt(&buf, Int32(21))
         
         
-        case .redo:
+        case .undo:
             writeInt(&buf, Int32(22))
+        
+        
+        case .redo:
+            writeInt(&buf, Int32(23))
         
         }
     }

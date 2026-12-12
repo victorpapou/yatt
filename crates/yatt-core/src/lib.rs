@@ -201,6 +201,13 @@ pub enum Command {
         to: ColumnId,
         after: Option<String>,
     },
+    /// Like `Move`, but names the task to land in front of (`None` = at the
+    /// end), so the top of a column can be named too. Used by dragging.
+    Place {
+        ids: Vec<String>,
+        to: ColumnId,
+        before: Option<String>,
+    },
     SetAutoMoveDone {
         enabled: bool,
     },
@@ -372,6 +379,7 @@ fn is_batch_command(command: &Command) -> bool {
             | Command::Indent { .. }
             | Command::Outdent { .. }
             | Command::Move { .. }
+            | Command::Place { .. }
     )
 }
 
@@ -731,7 +739,7 @@ impl Board {
             Command::Redo => {
                 self.redo(command_id)?;
             }
-            Command::Move { ids, to, after } => {
+            Command::Move { ids, to, .. } | Command::Place { ids, to, .. } => {
                 if ids.is_empty() {
                     return Ok(command_id);
                 }
@@ -757,8 +765,16 @@ impl Board {
                         return Err(CoreError::InvalidMove);
                     }
                 }
+                let before = match &command {
+                    Command::Place { before, .. } => before.clone(),
+                    Command::Move { after: Some(after), .. } => next_sibling(self.docs.get(*to), after)?,
+                    _ => None,
+                };
+                if before.as_ref().is_some_and(|b| ids.contains(b)) {
+                    return Ok(command_id);
+                }
                 let moved_columns = if from == *to {
-                    Self::move_within(&mut self.docs, from, ids, after.as_deref())?;
+                    Self::move_within(&mut self.docs, from, ids, before.as_deref())?;
                     vec![from]
                 } else {
                     Self::move_across(
@@ -767,7 +783,7 @@ impl Board {
                         from,
                         *to,
                         ids,
-                        after.as_deref(),
+                        before.as_deref(),
                     )?
                 };
                 // `move_within` produced a doc-level change; `move_across`
@@ -1074,7 +1090,7 @@ impl Board {
                         columns.push(Self::locate(&self.docs, id)?.0);
                     }
                 }
-                Command::Move { ids, to, .. } => {
+                Command::Move { ids, to, .. } | Command::Place { ids, to, .. } => {
                     // `run` with empty ids is a no-op.
                     for id in ids {
                         columns.push(Self::locate(&self.docs, id)?.0);
@@ -1656,17 +1672,13 @@ impl Board {
         docs: &mut Docs,
         column: ColumnId,
         ids: &[String],
-        after: Option<&str>,
+        before: Option<&str>,
     ) -> Result<(), CoreError> {
         let doc = docs.get_mut(column);
         doc.stop_capturing();
         let list = ensure_root_list(doc)?;
-        let before = after
-            .map(|id| next_sibling(doc, id))
-            .transpose()?
-            .flatten();
-        check_sibling(doc, &list, before.as_deref())?;
-        doc.move_sections(ids, Some(&list), before.as_deref())
+        check_sibling(doc, &list, before)?;
+        doc.move_sections(ids, Some(&list), before)
             .map_err(invalid)?;
         Ok(())
     }
@@ -1678,7 +1690,7 @@ impl Board {
         from: ColumnId,
         to: ColumnId,
         ids: &[String],
-        after: Option<&str>,
+        before: Option<&str>,
     ) -> Result<Vec<ColumnId>, CoreError> {
         // Read phase: specs and restore anchors, before anything is removed.
         let (items, anchor_dst) = {
@@ -1695,14 +1707,11 @@ impl Board {
                 });
             }
             let dst = docs.get(to);
-            let anchor_dst = match after {
-                Some(id) => {
-                    let list = root_list_id(dst).ok_or(CoreError::InvalidMove)?;
-                    check_sibling(dst, &list, Some(id))?;
-                    next_sibling(dst, id)?
-                }
-                None => None,
-            };
+            if before.is_some() {
+                let list = root_list_id(dst).ok_or(CoreError::InvalidMove)?;
+                check_sibling(dst, &list, before)?;
+            }
+            let anchor_dst = before.map(str::to_owned);
             (items, anchor_dst)
         };
         Self::commit_move(docs, pending, from, to, items, anchor_dst)?;
@@ -2791,6 +2800,30 @@ mod tests {
             .unwrap();
         assert!(board.can_undo());
         assert!(!board.can_redo());
+    }
+
+    #[test]
+    fn place_puts_a_task_at_the_top_and_across() {
+        let (mut board, _dir) = temp_board();
+        create(&mut board, ColumnId::Backlog, "a");
+        create(&mut board, ColumnId::Backlog, "b");
+        let titles = |board: &Board, column| {
+            board.snapshot(column).into_iter().map(|t| t.title).collect::<Vec<_>>()
+        };
+        let rows = board.snapshot(ColumnId::Backlog);
+        let (a, b) = (rows[0].id.clone(), rows[1].id.clone());
+        board
+            .dispatch(Command::Place { ids: vec![b.clone()], to: ColumnId::Backlog, before: Some(a) })
+            .unwrap();
+        assert_eq!(titles(&board, ColumnId::Backlog), ["b", "a"]);
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(titles(&board, ColumnId::Backlog), ["a", "b"]);
+        let b = board.snapshot(ColumnId::Backlog)[1].id.clone();
+        board
+            .dispatch(Command::Place { ids: vec![b], to: ColumnId::Review, before: None })
+            .unwrap();
+        assert_eq!(titles(&board, ColumnId::Review), ["b"]);
+        assert_eq!(titles(&board, ColumnId::Backlog), ["a"]);
     }
 
     #[test]

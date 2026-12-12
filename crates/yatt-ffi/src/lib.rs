@@ -165,6 +165,11 @@ pub enum Command {
         to: ColumnId,
         after: Option<String>,
     },
+    Place {
+        ids: Vec<String>,
+        to: ColumnId,
+        before: Option<String>,
+    },
     SetAutoMoveDone {
         enabled: bool,
     },
@@ -504,6 +509,11 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             ids,
             to: to_core_column(to),
             after,
+        },
+        Command::Place { ids, to, before } => CoreCommand::Place {
+            ids,
+            to: to_core_column(to),
+            before,
         },
         Command::SetAutoMoveDone { enabled } => CoreCommand::SetAutoMoveDone { enabled },
         Command::SetWorkingColumn { column } => CoreCommand::SetWorkingColumn {

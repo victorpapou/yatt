@@ -279,6 +279,86 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         }
     }
 
+    /// A task was pulled by its checkbox or pictures: the board takes over.
+    var onDragTask: ((String, NSEvent) -> Void)?
+
+    /// A top-level task with its subtasks, as one piece of the column.
+    struct Block {
+        let taskId: String
+        let rowId: String
+        /// In the editor's coordinates; neighbours touch.
+        var frame: NSRect
+    }
+
+    /// Where the first block starts (under the Backlog's placeholder line).
+    var blocksTop: CGFloat {
+        textContainerOrigin.y - Layout.rowSpacing / 2
+            + (showsPlaceholder ? Typography.taskLineHeight + Layout.rowSpacing : 0)
+    }
+
+    func blocks() -> [Block] {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return [] }
+        manager.ensureLayout(for: manager.documentRange)
+        var result: [Block] = []
+        for (index, row) in rows.enumerated() {
+            let paragraph = index + firstRowParagraph
+            guard paragraph < paragraphStarts.count,
+                  let location = content.location(
+                      content.documentRange.location, offsetBy: paragraphStarts[paragraph]
+                  ),
+                  let fragment = manager.textLayoutFragment(for: location)
+            else { continue }
+            let textHeight = fragment.textLineFragments.reduce(0) { $0 + $1.typographicBounds.height }
+            let top = textContainerOrigin.y + fragment.layoutFragmentFrame.minY - Layout.rowSpacing / 2
+            let bottom = top + textHeight + TaskImages.blockHeight(row.images) + Layout.rowSpacing
+            if row.depth == 0 || result.isEmpty {
+                result.append(Block(
+                    taskId: row.taskId, rowId: row.id,
+                    frame: NSRect(x: 0, y: top, width: bounds.width, height: bottom - top)
+                ))
+            } else {
+                result[result.count - 1].frame.size.height = bottom - result[result.count - 1].frame.minY
+            }
+        }
+        return result
+    }
+
+    /// The task owning the row at `index`.
+    private func rootTaskId(at index: Int) -> String {
+        rows[...index].last { $0.depth == 0 }?.taskId ?? rows[index].taskId
+    }
+
+    /// Waits to see whether the press at `event` becomes a drag; consumes
+    /// the events up to then.
+    private func startsDrag(_ event: NSEvent) -> Bool {
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp { return false }
+            if hypot(
+                next.locationInWindow.x - event.locationInWindow.x,
+                next.locationInWindow.y - event.locationInWindow.y
+            ) > 4 { return true }
+        }
+        return false
+    }
+
+    /// The row whose pictures are at `point`.
+    private func pictureRow(at point: NSPoint) -> Int? {
+        guard let paragraph = paragraphIndex(at: point), paragraph >= firstRowParagraph,
+              paragraph - firstRowParagraph < rows.count,
+              !rows[paragraph - firstRowParagraph].images.isEmpty,
+              let manager = textLayoutManager,
+              let fragment = manager.textLayoutFragment(for: NSPoint(
+                  x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y
+              ))
+        else { return nil }
+        let index = paragraph - firstRowParagraph
+        let textHeight = fragment.textLineFragments.reduce(0) { $0 + $1.typographicBounds.height }
+        let top = textContainerOrigin.y + fragment.layoutFragmentFrame.minY + textHeight
+        let left = textContainerOrigin.x + textLead + CGFloat(rows[index].depth) * Layout.nestingStep
+        let area = NSRect(x: left, y: top, width: 160, height: TaskImages.blockHeight(rows[index].images))
+        return area.contains(point) ? index : nil
+    }
+
     /// Tap on a task row — opens the inspector.
     var onTaskTap: ((String) -> Void)?
 
@@ -1472,6 +1552,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if let row = checkboxRow(at: point) {
+            if !isPage, let index = rows.firstIndex(where: { $0.id == row.id }), startsDrag(event) {
+                onDragTask?(rootTaskId(at: index), event)
+                return
+            }
             flushPendingRename()
             do {
                 try store.dispatch([.toggle(id: row.id)])
@@ -1479,6 +1563,11 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                 NSSound.beep()
                 store.reloadAll()
             }
+            return
+        }
+
+        if !isPage, let index = pictureRow(at: point), startsDrag(event) {
+            onDragTask?(rootTaskId(at: index), event)
             return
         }
 
@@ -1823,7 +1912,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// selection views lazily.
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
-        if let overlay, subview !== overlay, overlay.superview === self {
+        if let overlay, subview !== overlay, !(subview is DragStage), overlay.superview === self {
             addSubview(overlay, positioned: .above, relativeTo: nil)
         }
     }
