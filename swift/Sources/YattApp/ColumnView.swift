@@ -1344,7 +1344,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         context.saveGState()
         switch state {
         case .unchecked:
-            context.setFillColor(Palette.checkboxOffBG.cgColor)
+            // The custom dynamic fill (owner exception 2026-12-12) must
+            // resolve in this view's appearance, not a stale current one;
+            // the cgColor conversion happens inside the block too.
+            var offFill = CGColor(gray: 0, alpha: 0)
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                offFill = Palette.checkboxOffFill.cgColor
+            }
+            context.setFillColor(offFill)
             context.addPath(path)
             context.fillPath()
             context.setStrokeColor(Palette.checkboxOffBorder.cgColor)

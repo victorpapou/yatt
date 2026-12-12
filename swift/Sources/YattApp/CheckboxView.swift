@@ -93,7 +93,7 @@ final class CheckboxView: NSView {
         }
         switch state {
         case .unchecked:
-            layer?.backgroundColor = resolved(Palette.checkboxOffBG)
+            layer?.backgroundColor = resolved(Palette.checkboxOffFill)
         case .checked:
             layer?.backgroundColor = resolved(Palette.checkboxOn)
         case .placeholder:

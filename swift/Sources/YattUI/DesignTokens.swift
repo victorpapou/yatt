@@ -42,12 +42,20 @@ public enum Palette {
     public static let checkboxOn = NSColor.controlAccentColor
     /// Checkmark on a filled checkbox — as in the system checkbox (white).
     public static let checkmark = NSColor.alternateSelectedControlTextColor
-    /// Interior of an unchecked checkbox. Live Sketch (2026-12-11):
-    /// `#121212`, i.e. the same value as `window_bg`; mapped to the window
-    /// background (dark `#1E1E1E`) — the nearest semantic system color
-    /// (owner decision 2026-12-11: «системные, ближе к макету»).
-    /// `Type new task`'s placeholder stays fill-less.
-    public static let checkboxOffBG = NSColor.windowBackgroundColor
+    /// Interior of an unchecked checkbox. Live Sketch (2026-12-11): `#121212`
+    /// on dark, white on light. Owner-approved exception (2026-12-12,
+    /// фаза 4d) to the «system colors only» rule: a custom dynamic color —
+    /// dark `#121212`, light `#FFFFFF` — because no semantic system color
+    /// matches the mock in both appearances. `Type new task`'s placeholder
+    /// stays fill-less.
+    public static let checkboxOffFill = NSColor(name: nil) { appearance in
+        switch appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]) {
+        case .darkAqua, .vibrantDark:
+            return NSColor(srgbRed: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1)
+        default:
+            return NSColor.white
+        }
+    }
     /// Live Sketch: both Active/False and Inactive/False use `#4D4D4D`
     /// (1.5 Inside), so both borders map to the same system color.
     public static let checkboxOffBorder = NSColor.tertiaryLabelColor
