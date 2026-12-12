@@ -55,14 +55,15 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_enter_mid_task_renames_left_and_creates_right() {
         let rows = [row("a", "hello"), row("b", "world")]
-        let decision = translator.translate(rows: rows, edit: edit(2, 0, "\n"), caret: 2)
+        // "\nhello\nworld": the placeholder owns offset 0, caret mid-«hello».
+        let decision = translator.translate(rows: rows, edit: edit(3, 0, "\n"), caret: 3)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: "he"),
                 .create(column: .backlog, after: "a", parent: nil, title: "llo"),
             ],
-            caretAfter: 3, // start of the new task
-            expectedText: "he\nllo\nworld\n"
+            caretAfter: 4, // start of the new task
+            expectedText: "\nhe\nllo\nworld"
         )
         XCTAssertEqual(decision, expected)
         assertDispatchSafe(decision)
@@ -70,40 +71,41 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_enter_at_end_creates_empty_task() {
         let rows = [row("a", "hello")]
-        let decision = translator.translate(rows: rows, edit: edit(5, 0, "\n"), caret: 5)
+        let decision = translator.translate(rows: rows, edit: edit(6, 0, "\n"), caret: 6)
         let expected: Decision = .dispatch(
             [.create(column: .backlog, after: "a", parent: nil, title: "")],
-            caretAfter: 6,
-            expectedText: "hello\n\n"
+            caretAfter: 7,
+            expectedText: "\nhello\n"
         )
         XCTAssertEqual(decision, expected)
     }
 
     func test_enter_at_start_moves_text_to_new_task() {
         let rows = [row("a", "hello")]
-        let decision = translator.translate(rows: rows, edit: edit(0, 0, "\n"), caret: 0)
+        // Enter at the start of the first row (offset 1; 0 is the placeholder).
+        let decision = translator.translate(rows: rows, edit: edit(1, 0, "\n"), caret: 1)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: ""),
                 .create(column: .backlog, after: "a", parent: nil, title: "hello"),
             ],
-            caretAfter: 1,
-            expectedText: "\nhello\n"
+            caretAfter: 2,
+            expectedText: "\n\nhello"
         )
         XCTAssertEqual(decision, expected)
     }
 
     func test_enter_in_subtask_creates_sibling_subtask() {
         let rows = [row("p", "parent"), row("s", "sub", depth: 1, parent: "p")]
-        // "parent\nsub", caret after the first letter of "sub".
-        let decision = translator.translate(rows: rows, edit: edit(8, 0, "\n"), caret: 8)
+        // "\nparent\nsub", caret after the first letter of "sub".
+        let decision = translator.translate(rows: rows, edit: edit(9, 0, "\n"), caret: 9)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "s", title: "s"),
                 .create(column: .backlog, after: "s", parent: "p", title: "ub"),
             ],
-            caretAfter: 9,
-            expectedText: "parent\ns\nub\n"
+            caretAfter: 10,
+            expectedText: "\nparent\ns\nub"
         )
         XCTAssertEqual(decision, expected)
     }
@@ -112,15 +114,15 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_backspace_at_start_of_second_task_joins_and_deletes() {
         let rows = [row("a", "a"), row("b", "b")]
-        // Deletes the newline at offset 1.
-        let decision = translator.translate(rows: rows, edit: edit(1, 1, ""), caret: 2)
+        // "\na\nb": deletes the newline at offset 2.
+        let decision = translator.translate(rows: rows, edit: edit(2, 1, ""), caret: 3)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: "ab"),
                 .delete(ids: ["b"]),
             ],
-            caretAfter: 1, // seam
-            expectedText: "ab\n"
+            caretAfter: 2, // seam
+            expectedText: "\nab"
         )
         XCTAssertEqual(decision, expected)
         assertDispatchSafe(decision)
@@ -128,21 +130,22 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_backspace_in_empty_task_deletes_it() {
         let rows = [row("a", "a"), row("b", "")]
-        let decision = translator.translate(rows: rows, edit: edit(1, 1, ""), caret: 2)
+        let decision = translator.translate(rows: rows, edit: edit(2, 1, ""), caret: 3)
         let expected: Decision = .dispatch(
             [.delete(ids: ["b"])],
-            caretAfter: 1,
-            expectedText: "a\n"
+            caretAfter: 2,
+            expectedText: "\na"
         )
         XCTAssertEqual(decision, expected)
     }
 
     func test_backspace_at_start_of_first_task_does_nothing() {
         let rows = [row("a", "a"), row("b", "b")]
-        let decision = translator.translate(rows: rows, edit: edit(0, 0, ""), caret: 0)
+        // Backspace with nothing to delete at the start of the first row.
+        let decision = translator.translate(rows: rows, edit: edit(1, 0, ""), caret: 1)
         XCTAssertEqual(
             decision,
-            .dispatch([], caretAfter: 0, expectedText: "a\nb\n")
+            .dispatch([], caretAfter: 1, expectedText: "\na\nb")
         )
     }
 
@@ -150,16 +153,16 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_delete_selection_mid_a_to_mid_c() {
         let rows = [row("a", "aa"), row("b", "bb"), row("c", "cc")]
-        // "aa\nbb\ncc": from offset 1 (mid A) to offset 7 (mid C).
-        let decision = translator.translate(rows: rows, edit: edit(1, 6, ""), caret: 1)
+        // "\naa\nbb\ncc": from offset 2 (mid A) to offset 8 (mid C).
+        let decision = translator.translate(rows: rows, edit: edit(2, 6, ""), caret: 2)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: "ac"),
                 .delete(ids: ["b"]),
                 .delete(ids: ["c"]),
             ],
-            caretAfter: 1,
-            expectedText: "ac\n"
+            caretAfter: 2,
+            expectedText: "\nac"
         )
         XCTAssertEqual(decision, expected)
         assertDispatchSafe(decision)
@@ -172,8 +175,8 @@ final class EditTranslatorTests: XCTestCase {
             row("b1", "bb1", depth: 1, parent: "b"),
             row("c", "cc"),
         ]
-        // "aa\nbb\nbb1\ncc": mid A (1) to mid C (11).
-        let decision = translator.translate(rows: rows, edit: edit(1, 10, ""), caret: 1)
+        // "\naa\nbb\nbb1\ncc": mid A (2) to mid C (12).
+        let decision = translator.translate(rows: rows, edit: edit(2, 10, ""), caret: 2)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: "ac"),
@@ -181,23 +184,24 @@ final class EditTranslatorTests: XCTestCase {
                 .delete(ids: ["b1"]),
                 .delete(ids: ["c"]),
             ],
-            caretAfter: 1,
-            expectedText: "ac\n"
+            caretAfter: 2,
+            expectedText: "\nac"
         )
         XCTAssertEqual(decision, expected)
     }
 
     func test_delete_whole_column_keeps_first_task_empty() {
         let rows = [row("a", "a"), row("b", "b"), row("c", "c")]
-        // "a\nb\nc" length 5, whole column selected.
-        let decision = translator.translate(rows: rows, edit: edit(0, 5, ""), caret: 0)
+        // "\na\nb\nc": the selection covers every row but not the
+        // placeholder's leading newline.
+        let decision = translator.translate(rows: rows, edit: edit(1, 5, ""), caret: 1)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: ""),
                 .delete(ids: ["b"]),
                 .delete(ids: ["c"]),
             ],
-            caretAfter: 0,
+            caretAfter: 1,
             expectedText: "\n"
         )
         XCTAssertEqual(decision, expected)
@@ -209,15 +213,15 @@ final class EditTranslatorTests: XCTestCase {
             row("s", "sub", depth: 1, parent: "p"),
             row("q", "q"),
         ]
-        // "p\nsub\nq": from offset 4 (inside "sub") to offset 7 (end of q).
-        let decision = translator.translate(rows: rows, edit: edit(4, 3, ""), caret: 4)
+        // "\np\nsub\nq": from offset 5 (inside "sub") to offset 8 (end of q).
+        let decision = translator.translate(rows: rows, edit: edit(5, 3, ""), caret: 5)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "s", title: "su"),
                 .delete(ids: ["q"]),
             ],
-            caretAfter: 4,
-            expectedText: "p\nsu\n"
+            caretAfter: 5,
+            expectedText: "\np\nsu"
         )
         XCTAssertEqual(decision, expected)
     }
@@ -227,15 +231,15 @@ final class EditTranslatorTests: XCTestCase {
             row("p", "p"),
             row("s", "sub", depth: 1, parent: "p"),
         ]
-        // "p\nsub": from offset 1 (end of p) into "sub" after its first letter.
-        let decision = translator.translate(rows: rows, edit: edit(1, 2, ""), caret: 1)
+        // "\np\nsub": from offset 2 (end of p) into "sub" after its first letter.
+        let decision = translator.translate(rows: rows, edit: edit(2, 2, ""), caret: 2)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "p", title: "pub"),
                 .delete(ids: ["s"]),
             ],
-            caretAfter: 1,
-            expectedText: "pub\n"
+            caretAfter: 2,
+            expectedText: "\npub"
         )
         XCTAssertEqual(decision, expected)
     }
@@ -244,7 +248,7 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_multiline_insert_splits_into_one_batch() {
         let rows = [row("a", "hello")]
-        let decision = translator.translate(rows: rows, edit: edit(2, 0, "x\ny\nz"), caret: 2)
+        let decision = translator.translate(rows: rows, edit: edit(3, 0, "x\ny\nz"), caret: 3)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: "hex"),
@@ -252,8 +256,8 @@ final class EditTranslatorTests: XCTestCase {
                 .create(column: .backlog, after: "a", parent: nil, title: "zllo"),
                 .create(column: .backlog, after: "a", parent: nil, title: "y"),
             ],
-            caretAfter: 7,
-            expectedText: "hex\ny\nzllo\n"
+            caretAfter: 8,
+            expectedText: "\nhex\ny\nzllo"
         )
         XCTAssertEqual(decision, expected)
         assertDispatchSafe(decision)
@@ -261,15 +265,15 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_multiline_insert_preserves_empty_lines() {
         let rows = [row("a", "hello")]
-        let decision = translator.translate(rows: rows, edit: edit(2, 0, "a\n\nb"), caret: 2)
+        let decision = translator.translate(rows: rows, edit: edit(3, 0, "a\n\nb"), caret: 3)
         let expected: Decision = .dispatch(
             [
                 .rename(id: "a", title: "hea"),
                 .create(column: .backlog, after: "a", parent: nil, title: "bllo"),
                 .create(column: .backlog, after: "a", parent: nil, title: ""),
             ],
-            caretAfter: 6,
-            expectedText: "hea\n\nbllo\n"
+            caretAfter: 7,
+            expectedText: "\nhea\n\nbllo"
         )
         XCTAssertEqual(decision, expected)
     }
@@ -280,12 +284,12 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "a"), row("b", "b")]
         let decision = translator.indent(
             rows: rows,
-            selection: NSRange(location: 2, length: 0),
+            selection: NSRange(location: 3, length: 0),
             outdent: false
         )
         XCTAssertEqual(
             decision,
-            .dispatch([.indent(id: "b")], caretAfter: 2, expectedText: "a\nb\n")
+            .dispatch([.indent(id: "b")], caretAfter: 3, expectedText: "\na\nb")
         )
     }
 
@@ -293,12 +297,12 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "a"), row("b", "b", depth: 1, parent: "a")]
         let decision = translator.indent(
             rows: rows,
-            selection: NSRange(location: 2, length: 0),
+            selection: NSRange(location: 3, length: 0),
             outdent: true
         )
         XCTAssertEqual(
             decision,
-            .dispatch([.outdent(id: "b")], caretAfter: 2, expectedText: "a\nb\n")
+            .dispatch([.outdent(id: "b")], caretAfter: 3, expectedText: "\na\nb")
         )
     }
 
@@ -306,28 +310,28 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "a")]
         let decision = translator.indent(
             rows: rows,
-            selection: NSRange(location: 0, length: 0),
+            selection: NSRange(location: 1, length: 0),
             outdent: true
         )
-        XCTAssertEqual(decision, .dispatch([], caretAfter: 0, expectedText: "a\n"))
+        XCTAssertEqual(decision, .dispatch([], caretAfter: 1, expectedText: "\na"))
     }
 
     func test_tab_on_first_task_does_nothing() {
         let rows = [row("a", "a")]
         let decision = translator.indent(
             rows: rows,
-            selection: NSRange(location: 0, length: 0),
+            selection: NSRange(location: 1, length: 0),
             outdent: false
         )
-        XCTAssertEqual(decision, .dispatch([], caretAfter: 0, expectedText: "a\n"))
+        XCTAssertEqual(decision, .dispatch([], caretAfter: 1, expectedText: "\na"))
     }
 
     func test_command_enter_toggles_done() {
         let rows = [row("a", "a"), row("b", "b")]
-        let decision = translator.toggleDone(rows: rows, selection: NSRange(location: 0, length: 0))
+        let decision = translator.toggleDone(rows: rows, selection: NSRange(location: 1, length: 0))
         XCTAssertEqual(
             decision,
-            .dispatch([.toggle(id: "a")], caretAfter: 0, expectedText: "a\nb\n")
+            .dispatch([.toggle(id: "a")], caretAfter: 1, expectedText: "\na\nb")
         )
     }
 
@@ -336,19 +340,19 @@ final class EditTranslatorTests: XCTestCase {
     func test_typing_inside_one_title_stays_local() {
         let rows = [row("a", "hello"), row("b", "world")]
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(1, 0, "X"), caret: 1),
+            translator.translate(rows: rows, edit: edit(2, 0, "X"), caret: 2),
             .allowLocal(taskId: "A")
         )
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(5, 0, "X"), caret: 5),
+            translator.translate(rows: rows, edit: edit(6, 0, "X"), caret: 6),
             .allowLocal(taskId: "A")
         )
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(7, 1, "X"), caret: 7),
+            translator.translate(rows: rows, edit: edit(8, 1, "X"), caret: 8),
             .allowLocal(taskId: "B")
         )
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(7, 1, ""), caret: 7),
+            translator.translate(rows: rows, edit: edit(8, 1, ""), caret: 8),
             .allowLocal(taskId: "B")
         )
     }
@@ -356,7 +360,7 @@ final class EditTranslatorTests: XCTestCase {
     func test_replacing_selection_inside_one_title_stays_local() {
         let rows = [row("a", "hello")]
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(1, 3, "y"), caret: 1),
+            translator.translate(rows: rows, edit: edit(2, 3, "y"), caret: 2),
             .allowLocal(taskId: "A")
         )
     }
@@ -364,8 +368,8 @@ final class EditTranslatorTests: XCTestCase {
     func test_empty_edit_is_a_noop() {
         let rows = [row("a", "hello")]
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(2, 0, ""), caret: 2),
-            .dispatch([], caretAfter: 2, expectedText: "hello\n")
+            translator.translate(rows: rows, edit: edit(3, 0, ""), caret: 3),
+            .dispatch([], caretAfter: 3, expectedText: "\nhello")
         )
     }
 
@@ -377,8 +381,8 @@ final class EditTranslatorTests: XCTestCase {
             decision,
             .dispatch(
                 [.create(column: .backlog, after: nil, parent: nil, title: "abc")],
-                caretAfter: 3,
-                expectedText: "abc\n"
+                caretAfter: 4,
+                expectedText: "\nabc"
             )
         )
     }
@@ -403,11 +407,12 @@ final class EditTranslatorTests: XCTestCase {
             decision,
             .dispatch(
                 [
-                    .create(column: .backlog, after: nil, parent: nil, title: "a"),
+                    // No anchor prepends: create in reverse to keep the order.
                     .create(column: .backlog, after: nil, parent: nil, title: "b"),
+                    .create(column: .backlog, after: nil, parent: nil, title: "a"),
                 ],
-                caretAfter: 3,
-                expectedText: "a\nb\n"
+                caretAfter: 4,
+                expectedText: "\na\nb"
             )
         )
     }
@@ -451,35 +456,34 @@ final class EditTranslatorTests: XCTestCase {
 
     // MARK: - Rule 3: Backlog placeholder with existing tasks
 
-    func test_placeholder_typing_appends_after_last_top_level() {
+    func test_placeholder_typing_creates_task_at_top() {
         let rows = [row("a", "A"), row("b", "B")]
-        // "A\nB\n": the placeholder starts at offset 4.
-        let decision = translator.translate(rows: rows, edit: edit(4, 0, "new"), caret: 4)
+        // The placeholder is offset 0; the created task lands right below it.
+        let decision = translator.translate(rows: rows, edit: edit(0, 0, "new"), caret: 0)
         XCTAssertEqual(
             decision,
             .dispatch(
-                [.create(column: .backlog, after: "b", parent: nil, title: "new")],
-                caretAfter: 7,
-                expectedText: "A\nB\nnew\n"
+                [.create(column: .backlog, after: nil, parent: nil, title: "new")],
+                caretAfter: 4,
+                expectedText: "\nnew\nA\nB"
             )
         )
     }
 
-    func test_placeholder_typing_appends_after_last_top_level_subtree() {
+    func test_placeholder_typing_creates_task_at_top_above_subtrees() {
         let rows = [
             row("a", "A"),
             row("a1", "A1", depth: 1, parent: "a"),
             row("b", "B"),
             row("b1", "B1", depth: 1, parent: "b"),
         ]
-        // "A\nA1\nB\nB1\n": the placeholder starts at offset 10.
-        let decision = translator.translate(rows: rows, edit: edit(10, 0, "new"), caret: 10)
+        let decision = translator.translate(rows: rows, edit: edit(0, 0, "new"), caret: 0)
         XCTAssertEqual(
             decision,
             .dispatch(
-                [.create(column: .backlog, after: "b", parent: nil, title: "new")],
-                caretAfter: 13,
-                expectedText: "A\nA1\nB\nB1\nnew\n"
+                [.create(column: .backlog, after: nil, parent: nil, title: "new")],
+                caretAfter: 4,
+                expectedText: "\nnew\nA\nA1\nB\nB1"
             )
         )
     }
@@ -487,33 +491,33 @@ final class EditTranslatorTests: XCTestCase {
     func test_placeholder_enter_does_nothing() {
         let rows = [row("a", "A")]
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(2, 0, "\n"), caret: 2),
-            .dispatch([], caretAfter: 2, expectedText: "A\n")
+            translator.translate(rows: rows, edit: edit(0, 0, "\n"), caret: 0),
+            .dispatch([], caretAfter: 0, expectedText: "\nA")
         )
     }
 
     func test_placeholder_backspace_does_nothing() {
         let rows = [row("a", "A")]
-        // Backspace at the start of the placeholder deletes the preceding
+        // Backspace at the start of the first row deletes the placeholder's
         // newline; the translator rejects it.
         XCTAssertEqual(
-            translator.translate(rows: rows, edit: edit(1, 1, ""), caret: 2),
-            .dispatch([], caretAfter: 2, expectedText: "A\n")
+            translator.translate(rows: rows, edit: edit(0, 1, ""), caret: 1),
+            .dispatch([], caretAfter: 0, expectedText: "\nA")
         )
     }
 
     func test_placeholder_multiline_inserts_in_order() {
         let rows = [row("a", "A")]
-        let decision = translator.translate(rows: rows, edit: edit(2, 0, "x\ny"), caret: 2)
+        let decision = translator.translate(rows: rows, edit: edit(0, 0, "x\ny"), caret: 0)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [
-                    .create(column: .backlog, after: "a", parent: nil, title: "y"),
-                    .create(column: .backlog, after: "a", parent: nil, title: "x"),
+                    .create(column: .backlog, after: nil, parent: nil, title: "y"),
+                    .create(column: .backlog, after: nil, parent: nil, title: "x"),
                 ],
-                caretAfter: 5,
-                expectedText: "A\nx\ny\n"
+                caretAfter: 4,
+                expectedText: "\nx\ny\nA"
             )
         )
     }
@@ -521,16 +525,16 @@ final class EditTranslatorTests: XCTestCase {
     func test_structural_commands_ignore_placeholder() {
         let rows = [row("a", "A")]
         XCTAssertEqual(
-            translator.toggleDone(rows: rows, selection: NSRange(location: 2, length: 0)),
-            .dispatch([], caretAfter: 2, expectedText: "A\n")
+            translator.toggleDone(rows: rows, selection: NSRange(location: 0, length: 0)),
+            .dispatch([], caretAfter: 0, expectedText: "\nA")
         )
         XCTAssertEqual(
             translator.indent(
                 rows: rows,
-                selection: NSRange(location: 2, length: 0),
+                selection: NSRange(location: 0, length: 0),
                 outdent: false
             ),
-            .dispatch([], caretAfter: 2, expectedText: "A\n")
+            .dispatch([], caretAfter: 0, expectedText: "\nA")
         )
     }
 
@@ -538,7 +542,7 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_enter_mid_task_with_subtasks_creates_first_subtask() {
         let rows = [row("a", "hello"), row("s", "sub", depth: 1, parent: "a")]
-        let decision = translator.translate(rows: rows, edit: edit(2, 0, "\n"), caret: 2)
+        let decision = translator.translate(rows: rows, edit: edit(3, 0, "\n"), caret: 3)
         XCTAssertEqual(
             decision,
             .dispatch(
@@ -546,21 +550,21 @@ final class EditTranslatorTests: XCTestCase {
                     .rename(id: "a", title: "he"),
                     .create(column: .backlog, after: nil, parent: "a", title: "llo"),
                 ],
-                caretAfter: 3,
-                expectedText: "he\nllo\nsub\n"
+                caretAfter: 4,
+                expectedText: "\nhe\nllo\nsub"
             )
         )
     }
 
     func test_enter_at_end_of_task_with_subtasks_creates_empty_first_subtask() {
         let rows = [row("a", "hello"), row("s", "sub", depth: 1, parent: "a")]
-        let decision = translator.translate(rows: rows, edit: edit(5, 0, "\n"), caret: 5)
+        let decision = translator.translate(rows: rows, edit: edit(6, 0, "\n"), caret: 6)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.create(column: .backlog, after: nil, parent: "a", title: "")],
-                caretAfter: 6,
-                expectedText: "hello\n\nsub\n"
+                caretAfter: 7,
+                expectedText: "\nhello\n\nsub"
             )
         )
     }
@@ -571,7 +575,7 @@ final class EditTranslatorTests: XCTestCase {
             row("a", "hello", depth: 1, parent: "p"),
             row("a1", "x", depth: 2, parent: "a"),
         ]
-        let decision = translator.translate(rows: rows, edit: edit(4, 0, "\n"), caret: 4)
+        let decision = translator.translate(rows: rows, edit: edit(5, 0, "\n"), caret: 5)
         XCTAssertEqual(
             decision,
             .dispatch(
@@ -579,15 +583,15 @@ final class EditTranslatorTests: XCTestCase {
                     .rename(id: "a", title: "he"),
                     .create(column: .backlog, after: nil, parent: "a", title: "llo"),
                 ],
-                caretAfter: 5,
-                expectedText: "P\nhe\nllo\nx\n"
+                caretAfter: 6,
+                expectedText: "\nP\nhe\nllo\nx"
             )
         )
     }
 
     func test_multiline_insert_into_task_with_subtasks() {
         let rows = [row("a", "hello"), row("s", "sub", depth: 1, parent: "a")]
-        let decision = translator.translate(rows: rows, edit: edit(2, 0, "x\ny\nz"), caret: 2)
+        let decision = translator.translate(rows: rows, edit: edit(3, 0, "x\ny\nz"), caret: 3)
         XCTAssertEqual(
             decision,
             .dispatch(
@@ -596,8 +600,8 @@ final class EditTranslatorTests: XCTestCase {
                     .create(column: .backlog, after: nil, parent: "a", title: "zllo"),
                     .create(column: .backlog, after: nil, parent: "a", title: "y"),
                 ],
-                caretAfter: 7,
-                expectedText: "hex\ny\nzllo\nsub\n"
+                caretAfter: 8,
+                expectedText: "\nhex\ny\nzllo\nsub"
             )
         )
     }
@@ -606,17 +610,18 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_tab_multi_selection_skips_first_immovable_task() {
         let rows = [row("a", "A"), row("b", "B"), row("c", "C")]
+        // "\nA\nB\nC": selection from the start of A to the end of B.
         let decision = translator.indent(
             rows: rows,
-            selection: NSRange(location: 0, length: 5),
+            selection: NSRange(location: 1, length: 5),
             outdent: false
         )
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.indent(id: "b"), .indent(id: "c")],
-                caretAfter: 0,
-                expectedText: "A\nB\nC\n"
+                caretAfter: 1,
+                expectedText: "\nA\nB\nC"
             )
         )
     }
@@ -629,15 +634,15 @@ final class EditTranslatorTests: XCTestCase {
         ]
         let decision = translator.indent(
             rows: rows,
-            selection: NSRange(location: 0, length: 7),
+            selection: NSRange(location: 1, length: 7),
             outdent: true
         )
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.outdent(id: "s1"), .outdent(id: "s2")],
-                caretAfter: 0,
-                expectedText: "A\nS1\nS2\n"
+                caretAfter: 1,
+                expectedText: "\nA\nS1\nS2"
             )
         )
     }
@@ -646,31 +651,31 @@ final class EditTranslatorTests: XCTestCase {
         let rows = [row("a", "A"), row("b", "B"), row("c", "C")]
         let decision = translator.toggleDone(
             rows: rows,
-            selection: NSRange(location: 0, length: 5)
-        )
-        XCTAssertEqual(
-            decision,
-            .dispatch(
-                [.toggle(id: "a"), .toggle(id: "b"), .toggle(id: "c")],
-                caretAfter: 0,
-                expectedText: "A\nB\nC\n"
-            )
-        )
-    }
-
-    func test_selection_mid_to_mid_touches_all_three_tasks() {
-        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
-        // "AA\nBB\nCC": selection from 1 to 7 touches A, B and C.
-        let decision = translator.toggleDone(
-            rows: rows,
-            selection: NSRange(location: 1, length: 6)
+            selection: NSRange(location: 1, length: 5)
         )
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.toggle(id: "a"), .toggle(id: "b"), .toggle(id: "c")],
                 caretAfter: 1,
-                expectedText: "AA\nBB\nCC\n"
+                expectedText: "\nA\nB\nC"
+            )
+        )
+    }
+
+    func test_selection_mid_to_mid_touches_all_three_tasks() {
+        let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
+        // "\nAA\nBB\nCC": selection from 2 to 8 touches A, B and C.
+        let decision = translator.toggleDone(
+            rows: rows,
+            selection: NSRange(location: 2, length: 6)
+        )
+        XCTAssertEqual(
+            decision,
+            .dispatch(
+                [.toggle(id: "a"), .toggle(id: "b"), .toggle(id: "c")],
+                caretAfter: 2,
+                expectedText: "\nAA\nBB\nCC"
             )
         )
     }
@@ -679,32 +684,32 @@ final class EditTranslatorTests: XCTestCase {
     // ⌫ deletes the selection — the translator sees the resulting deletion)
 
     func test_shift_down_selection_backspace_joins_and_deletes() {
-        // Shift+↓ from mid-«AA» to the end of «BB»: range 1..<5 of
-        // "AA\nBB\nCC\n"; ⌫ joins the remainder into A and deletes B.
+        // Shift+↓ from mid-«AA» to the end of «BB»: range 2..<6 of
+        // "\nAA\nBB\nCC"; ⌫ joins the remainder into A and deletes B.
         let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
-        let decision = translator.translate(rows: rows, edit: edit(1, 4, ""), caret: 1)
+        let decision = translator.translate(rows: rows, edit: edit(2, 4, ""), caret: 2)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.rename(id: "a", title: "A"), .delete(ids: ["b"])],
-                caretAfter: 1,
-                expectedText: "A\nCC\n"
+                caretAfter: 2,
+                expectedText: "\nA\nCC"
             )
         )
         assertDispatchSafe(decision)
     }
 
     func test_shift_up_selection_backspace_joins_and_deletes() {
-        // Shift+↑ from the start of «CC» back into «BB»: range 4..<6;
+        // Shift+↑ from the start of «CC» back into «BB»: range 5..<7;
         // ⌫ merges the selected tail of B with the untouched C.
         let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
-        let decision = translator.translate(rows: rows, edit: edit(4, 2, ""), caret: 4)
+        let decision = translator.translate(rows: rows, edit: edit(5, 2, ""), caret: 5)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.rename(id: "b", title: "BCC"), .delete(ids: ["c"])],
-                caretAfter: 4,
-                expectedText: "AA\nBCC\n"
+                caretAfter: 5,
+                expectedText: "\nAA\nBCC"
             )
         )
         assertDispatchSafe(decision)
@@ -712,7 +717,7 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_select_all_backspace_deletes_every_task() {
         // ⌘A selects the whole column text including the virtual placeholder
-        // newline: "AA\nBB\nCC\n" is 9 units. ⌫ must leave an empty column,
+        // newline: "\nAA\nBB\nCC" is 9 units. ⌫ must leave an empty column,
         // not keep the first task's title.
         let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
         let decision = translator.translate(rows: rows, edit: edit(0, 9, ""), caret: 0)
@@ -756,14 +761,14 @@ final class EditTranslatorTests: XCTestCase {
 
     func test_move_tasks_sends_one_move_command() {
         let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
-        // Caret inside «BB» (paragraph 1): one task moves, one command.
-        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 3, length: 0), to: .review)
+        // Caret inside «BB» (paragraph 2): one task moves, one command.
+        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 4, length: 0), to: .review)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.move(ids: ["b"], to: .review, after: nil)],
-                caretAfter: 3,
-                expectedText: "AA\nCC\n"
+                caretAfter: 4,
+                expectedText: "\nAA\nCC"
             )
         )
         if case let .dispatch(commands, _, _) = decision {
@@ -779,26 +784,26 @@ final class EditTranslatorTests: XCTestCase {
             row("s1", "S1", depth: 1, parent: "a"),
             row("b", "BB"),
         ]
-        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 3, length: 0), to: .done)
+        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 4, length: 0), to: .done)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.move(ids: ["s1"], to: .done, after: nil)],
-                caretAfter: 3,
-                expectedText: "BB\n"
+                caretAfter: 4,
+                expectedText: "\nBB"
             )
         )
     }
 
     func test_move_tasks_multi_selection_moves_every_touched_task() {
         let rows = [row("a", "AA"), row("b", "BB"), row("c", "CC")]
-        // The same touching rule as toggleDone: 1..<7 touches all three.
-        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 1, length: 6), to: .inProgress)
+        // The same touching rule as toggleDone: 2..<8 touches all three.
+        let decision = translator.moveTasks(rows: rows, selection: NSRange(location: 2, length: 6), to: .inProgress)
         XCTAssertEqual(
             decision,
             .dispatch(
                 [.move(ids: ["a", "b", "c"], to: .inProgress, after: nil)],
-                caretAfter: 1,
+                caretAfter: 2,
                 expectedText: ""
             )
         )
@@ -809,15 +814,15 @@ final class EditTranslatorTests: XCTestCase {
     func test_every_decision_only_dispatches_batch_safe_commands() {
         let rows = [row("a", "aa"), row("b", "bb"), row("c", "cc")]
         let decisions: [Decision] = [
-            translator.translate(rows: rows, edit: edit(1, 0, "x"), caret: 1),
-            translator.translate(rows: rows, edit: edit(1, 0, "\n"), caret: 1),
-            translator.translate(rows: rows, edit: edit(2, 1, ""), caret: 2),
-            translator.translate(rows: rows, edit: edit(0, 8, ""), caret: 0),
-            translator.translate(rows: rows, edit: edit(1, 0, "x\ny"), caret: 1),
-            translator.translate(rows: rows, edit: edit(8, 0, "p"), caret: 8),
-            translator.indent(rows: rows, selection: NSRange(location: 0, length: 8), outdent: false),
-            translator.indent(rows: rows, selection: NSRange(location: 0, length: 8), outdent: true),
-            translator.toggleDone(rows: rows, selection: NSRange(location: 0, length: 8)),
+            translator.translate(rows: rows, edit: edit(2, 0, "x"), caret: 2),
+            translator.translate(rows: rows, edit: edit(2, 0, "\n"), caret: 2),
+            translator.translate(rows: rows, edit: edit(3, 1, ""), caret: 3),
+            translator.translate(rows: rows, edit: edit(0, 9, ""), caret: 0),
+            translator.translate(rows: rows, edit: edit(2, 0, "x\ny"), caret: 2),
+            translator.translate(rows: rows, edit: edit(9, 0, "p"), caret: 9),
+            translator.indent(rows: rows, selection: NSRange(location: 0, length: 9), outdent: false),
+            translator.indent(rows: rows, selection: NSRange(location: 0, length: 9), outdent: true),
+            translator.toggleDone(rows: rows, selection: NSRange(location: 0, length: 9)),
         ]
         for decision in decisions {
             assertDispatchSafe(decision)

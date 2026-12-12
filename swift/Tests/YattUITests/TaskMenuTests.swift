@@ -51,8 +51,9 @@ final class TaskMenuTests: XCTestCase {
         let betaTaskId = rows[1].taskId
 
         window.makeFirstResponder(backlogEditor)
-        // Caret inside «beta» (paragraph 1), 2 units into the title.
-        backlogEditor.setCaretForProbe(("alpha" as NSString).length + 1 + 2)
+        // Caret inside «beta» (paragraph 2: the placeholder is paragraph 0),
+        // 2 units into the title.
+        backlogEditor.setCaretForProbe(("alpha" as NSString).length + 1 + 1 + 2)
 
         let moveToInProgress = NSMenuItem(
             title: "В работе",
@@ -86,7 +87,8 @@ final class TaskMenuTests: XCTestCase {
             window.firstResponder === backlogEditor,
             "the focus returns to the column the undo brought the task to"
         )
-        let start = ("alpha" as NSString).length + 1
+        // «beta» starts after the placeholder newline and «alpha».
+        let start = ("alpha" as NSString).length + 1 + 1
         XCTAssertEqual(backlogEditor.selectedRange().location, start)
     }
 
@@ -98,7 +100,8 @@ final class TaskMenuTests: XCTestCase {
         let window = try XCTUnwrap(window)
         let backlogEditor = try XCTUnwrap(board.editorForProbe(.backlog))
         window.makeFirstResponder(backlogEditor)
-        backlogEditor.setCaretForProbe(0)
+        // Caret inside «alpha» (paragraph 1; offset 0 is the placeholder).
+        backlogEditor.setCaretForProbe(1)
 
         func moveItem(_ column: ColumnId) -> NSMenuItem {
             let item = NSMenuItem(
@@ -146,7 +149,8 @@ final class TaskMenuTests: XCTestCase {
         XCTAssertFalse(backlogEditor.validateMenuItem(toggle))
 
         SharedBoardFixture.create("alpha")
-        backlogEditor.setCaretForProbe(0)
+        // Caret inside «alpha» (paragraph 1; offset 0 is the placeholder).
+        backlogEditor.setCaretForProbe(1)
         XCTAssertTrue(backlogEditor.validateMenuItem(toggle))
     }
 
@@ -159,7 +163,8 @@ final class TaskMenuTests: XCTestCase {
         let window = try XCTUnwrap(window)
         let backlogEditor = try XCTUnwrap(board.editorForProbe(.backlog))
         window.makeFirstResponder(backlogEditor)
-        backlogEditor.setCaretForProbe(0)
+        // Caret inside «alpha» (paragraph 1; offset 0 is the placeholder).
+        backlogEditor.setCaretForProbe(1)
 
         func indentItem(_ title: String, shift: Bool) -> NSMenuItem {
             let item = NSMenuItem(
@@ -211,7 +216,8 @@ final class TaskMenuTests: XCTestCase {
         let window = try XCTUnwrap(window)
         let backlogEditor = try XCTUnwrap(board.editorForProbe(.backlog))
         window.makeFirstResponder(backlogEditor)
-        backlogEditor.setCaretForProbe(("alpha" as NSString).length + 1)
+        // Caret at the start of «beta» (paragraph 2; the placeholder owns 0).
+        backlogEditor.setCaretForProbe(("alpha" as NSString).length + 1 + 1)
 
         backlogEditor.menuDelete(nil)
         XCTAssertEqual(

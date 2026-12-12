@@ -227,6 +227,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         column.presentation.showsPlaceholder
     }
 
+    /// Paragraph index of the first task row: 1 in the Backlog, where the
+    /// virtual placeholder is the empty paragraph 0; 0 elsewhere.
+    private var firstRowParagraph: Int { showsPlaceholder ? 1 : 0 }
+
     init(column: ColumnId, store: BoardStore) {
         self.column = column
         self.store = store
@@ -309,7 +313,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         var effective = newRows
         if let pending = pendingRename,
            let index = newRows.firstIndex(where: { $0.taskId == pending.taskId }),
-           let live = paragraphTitle(at: index),
+           let live = paragraphTitle(at: index + firstRowParagraph),
            live != pending.title
         {
             effective[index].title = live
@@ -346,10 +350,14 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         if let caret {
             setCaret(caret)
         } else if let focus,
-                  let index = rows.firstIndex(where: { $0.taskId == focus.taskId })
+                  let index = rows.firstIndex(where: { $0.taskId == focus.taskId }),
+                  index + firstRowParagraph < paragraphStarts.count
         {
             let titleLength = (rows[index].title as NSString).length
-            setCaret(paragraphStarts[index] + min(focus.offset, titleLength))
+            setCaret(
+                paragraphStarts[index + firstRowParagraph]
+                    + min(focus.offset, titleLength)
+            )
         } else {
             clampSelection()
         }
@@ -457,15 +465,16 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     private func render(_ rows: [TaskRow]) -> String {
         let joined = rows.map(\.title).joined(separator: "\n")
         guard showsPlaceholder else { return joined }
-        // The virtual «Type new task…» line is always the last paragraph.
-        return rows.isEmpty ? "" : joined + "\n"
+        // The virtual «Type new task…» line is always the first paragraph.
+        return rows.isEmpty ? "" : "\n" + joined
     }
 
     private func attributedText(_ rows: [TaskRow]) -> NSAttributedString {
         let text = render(rows)
         let result = NSMutableAttributedString(string: text, attributes: attributes(forDepth: 0))
         let length = (text as NSString).length
-        var start = 0
+        // Rows start after the placeholder's leading newline in the Backlog.
+        var start = firstRowParagraph
 
         for row in rows {
             let titleLength = (row.title as NSString).length
@@ -597,10 +606,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         ) { fragment in
             defer { lastFragment = fragment }
             let minY = fragment.layoutFragmentFrame.minY
-            guard let index = self.paragraphIndex(for: fragment.rangeInElement.location),
-                  index < self.rows.count
+            guard let paragraph = self.paragraphIndex(for: fragment.rangeInElement.location),
+                  paragraph >= self.firstRowParagraph
             else { return true }
-            let row = self.rows[index]
+            let row = self.rows[paragraph - self.firstRowParagraph]
             if let previousMinY, let previousRow {
                 self.strideCache[self.strideKey(for: previousRow)] = minY - previousMinY
             }
@@ -684,22 +693,15 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// snapshot; only titles can differ locally.
     private func liveRows() -> [TaskRow] {
         let count = paragraphStarts.count
-        if count == rows.count {
-            return rows.enumerated().map { index, row in
-                var row = row
-                row.title = paragraphTitle(at: index) ?? row.title
-                return row
-            }
+        guard count == rows.count + firstRowParagraph else {
+            // Stale structure (a rebuild is about to arrive): use the snapshot.
+            return rows
         }
-        if showsPlaceholder, count == rows.count + 1 {
-            return rows.enumerated().map { index, row in
-                var row = row
-                row.title = paragraphTitle(at: index) ?? row.title
-                return row
-            }
+        return rows.enumerated().map { index, row in
+            var row = row
+            row.title = paragraphTitle(at: index + firstRowParagraph) ?? row.title
+            return row
         }
-        // Stale structure (a rebuild is about to arrive): use the snapshot.
-        return rows
     }
 
     // MARK: - Edit translation
@@ -753,7 +755,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
         guard let taskId = lastLocalTaskID,
               let index = rows.firstIndex(where: { $0.taskId == taskId }),
-              let title = paragraphTitle(at: index)
+              let title = paragraphTitle(at: index + firstRowParagraph)
         else { return }
         scheduleRename(taskId: taskId, title: title)
     }
@@ -941,19 +943,21 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     private func focusRow(_ id: String) {
         guard let index = rows.firstIndex(where: { $0.id == id }),
-              index < paragraphStarts.count
+              index + firstRowParagraph < paragraphStarts.count
         else { return }
-        setCaret(paragraphStarts[index])
+        setCaret(paragraphStarts[index + firstRowParagraph])
     }
 
     /// Focus a task by `TaskId` (owner rule 2026-12-12): the section may have
     /// been recreated by an undone move, the TaskId survives.
     private func focusTask(taskId: String, offset: Int = 0) {
         guard let index = rows.firstIndex(where: { $0.taskId == taskId }),
-              index < paragraphStarts.count
+              index + firstRowParagraph < paragraphStarts.count
         else { return }
         let titleLength = (rows[index].title as NSString).length
-        setCaret(paragraphStarts[index] + min(offset, titleLength))
+        setCaret(
+            paragraphStarts[index + firstRowParagraph] + min(offset, titleLength)
+        )
     }
 
     /// The hosting `BoardView` up the responder chain (`nil` in unit tests
@@ -1118,9 +1122,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     private func currentFocus() -> (taskId: String, offset: Int)? {
         guard window?.firstResponder === self else { return nil }
         let selection = selectedRange()
-        let index = paragraphIndex(atOffset: selection.location)
-        guard index < rows.count, index < paragraphStarts.count else { return nil }
-        return (rows[index].taskId, max(0, selection.location - paragraphStarts[index]))
+        let paragraph = paragraphIndex(atOffset: selection.location)
+        guard paragraph >= firstRowParagraph,
+              paragraph - firstRowParagraph < rows.count
+        else { return nil }
+        let index = paragraph - firstRowParagraph
+        return (rows[index].taskId, max(0, selection.location - paragraphStarts[paragraph]))
     }
 
     private func setCaret(_ offset: Int) {
@@ -1175,7 +1182,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             return
         }
 
-        let hitTask = paragraphIndex(at: point).map { $0 < rows.count } ?? false
+        let hitParagraph = paragraphIndex(at: point) ?? -1
+        let hitTask = hitParagraph >= firstRowParagraph
+            && hitParagraph - firstRowParagraph < rows.count
         super.mouseDown(with: event)
         // The inspector opens on double-click or ⌘-click only (owner decision);
         // a single click places the cursor, a checkbox click toggles (above).
@@ -1191,9 +1200,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             y: point.y - textContainerOrigin.y
         )
         guard let fragment = layoutManager.textLayoutFragment(for: containerPoint),
-              let index = paragraphIndex(for: fragment.rangeInElement.location),
-              index < rows.count
+              let paragraph = paragraphIndex(for: fragment.rangeInElement.location),
+              paragraph >= firstRowParagraph
         else { return nil }
+        let index = paragraph - firstRowParagraph
 
         let depth = CGFloat(rows[index].depth)
         let rect = CGRect(
@@ -1211,14 +1221,15 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// Draw the checkbox and the subtask tree line for one paragraph.
     /// `origin` is the paragraph's fragment origin in view coordinates.
     func drawTaskDecoration(paragraph index: Int, origin: CGPoint, in context: CGContext) {
+        let rowIndex = index - firstRowParagraph
         // A non-Backlog empty column has a single empty paragraph but no row.
-        guard index < rows.count || showsPlaceholder else { return }
+        guard rowIndex < rows.count else { return }
 
-        let isPlaceholder = index >= rows.count
-        let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[index].depth)
+        let isPlaceholder = rowIndex < 0
+        let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[rowIndex].depth)
         let state: CheckboxState = isPlaceholder
             ? .placeholder
-            : (rows[index].done ? .checked : .unchecked)
+            : (rows[rowIndex].done ? .checked : .unchecked)
 
         let rect = CGRect(
             x: origin.x + checkboxLead + depth * Layout.nestingStep,
@@ -1228,7 +1239,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         )
         drawCheckbox(rect, state: state, in: context)
         if depth > 0 {
-            drawTreeLine(depth: depth, paragraph: index, origin: origin, in: context)
+            drawTreeLine(depth: depth, row: rowIndex, origin: origin, in: context)
         }
     }
 
@@ -1238,7 +1249,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// края ряда; Path 2 334AE31F — скругление к чекбоксу подзадачи).
     private func drawTreeLine(
         depth: CGFloat,
-        paragraph index: Int,
+        row index: Int,
         origin: CGPoint,
         in context: CGContext
     ) {
@@ -1291,12 +1302,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         while parent >= 0, Int(rows[parent].depth) >= depth {
             parent -= 1
         }
+        let parentParagraph = parent + firstRowParagraph
         guard parent >= 0,
-              parent < paragraphStarts.count,
+              parentParagraph < paragraphStarts.count,
               let content = textLayoutManager?.textContentManager,
               let location = content.location(
                   content.documentRange.location,
-                  offsetBy: paragraphStarts[parent]
+                  offsetBy: paragraphStarts[parentParagraph]
               ),
               let fragment = textLayoutManager?.textLayoutFragment(for: location)
         else { return nil }
@@ -1417,11 +1429,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             let frame = fragment.layoutFragmentFrame
             if frame.minY >= relativeRect.maxY { return false }
             if frame.maxY >= relativeRect.minY,
-               let index = self.paragraphIndex(for: fragment.rangeInElement.location),
-               index < self.rows.count
+               let paragraph = self.paragraphIndex(for: fragment.rangeInElement.location),
+               paragraph >= self.firstRowParagraph,
+               paragraph - self.firstRowParagraph < self.rows.count
             {
                 self.drawTaskDecoration(
-                    paragraph: index,
+                    paragraph: paragraph,
                     origin: CGPoint(x: origin.x, y: origin.y + frame.minY),
                     in: context
                 )
@@ -1458,16 +1471,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         label.draw(at: CGPoint(x: origin.x + textLead, y: baseline - font.ascender))
     }
 
-    /// Top of the virtual Backlog line in text-container coordinates.
-    ///
-    /// The trailing empty paragraph has no glyphs, so TextKit 2 creates no
-    /// layout fragment for it; the last real paragraph's fragment swallows
-    /// its line box. With viewport layout the last row may not be laid out,
-    /// so this uses the same stride estimate as the document height: the
-    /// placeholder sits one row gap above the summed strides
-    /// (`Σ strides − rowSpacing`, which equals the old
-    /// `lastFrame.maxY − taskLineHeight` when everything is laid out).
+    /// Top of the virtual Backlog line in text-container coordinates: the
+    /// placeholder is the first paragraph, so the very top of the container.
     private func placeholderLineTop() -> CGFloat {
-        max(0, documentHeightEstimate() - Layout.rowSpacing)
+        0
     }
 }

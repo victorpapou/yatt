@@ -32,9 +32,9 @@ public enum Decision: Equatable, Sendable {
 /// Maps raw text edits in one column to Rust commands.
 ///
 /// Pure Swift: no AppKit, no text view. The column text is the rows' titles in
-/// snapshot order joined by `"\n"`. In `.backlog` a virtual empty last line
-/// (the «Type new task...» placeholder) always follows the rows, even when the
-/// column has tasks; it is not part of `rows`, the translator adds it.
+/// snapshot order joined by `"\n"`. In `.backlog` a virtual empty first line
+/// (the «Type new task...» placeholder) always precedes the rows, even when
+/// the column has tasks; it is not part of `rows`, the translator adds it.
 /// Every dispatched command is one that Rust accepts inside `Command::batch`
 /// (`Create`, `Rename`, `Toggle`, `Delete`, `Indent`, `Outdent`, `Move`).
 public struct EditTranslator: Sendable {
@@ -94,7 +94,7 @@ public struct EditTranslator: Sendable {
 
         if let placeholderIndex = lines.firstIndex(where: { $0.row == nil }) {
             let placeholder = lines[placeholderIndex]
-            if touchesPlaceholder(start: start, end: end, edit: edit, placeholder: placeholder) {
+            if touchesPlaceholder(start: start, placeholder: placeholder) {
                 return placeholderDecision(
                     rows: rows,
                     placeholder: placeholder,
@@ -106,7 +106,9 @@ public struct EditTranslator: Sendable {
 
         let startLocation = locate(start, in: lines)
         let endLocation = locate(end, in: lines)
-        guard let startRow = lines[startLocation.index].row else {
+        guard let startRowIndex = lines[startLocation.index].rowIndex,
+              let startRow = lines[startLocation.index].row
+        else {
             return .dispatch([], caretAfter: start, expectedText: render(rows))
         }
         let endLine = lines[endLocation.index]
@@ -122,8 +124,8 @@ public struct EditTranslator: Sendable {
             }
             return joinDecision(
                 rows: rows,
-                startIndex: startLocation.index,
-                endIndex: endLocation.index,
+                startRowIndex: startRowIndex,
+                endRowIndex: lines[endLocation.index].rowIndex ?? startRowIndex,
                 startLine: lines[startLocation.index],
                 left: left,
                 right: right,
@@ -133,8 +135,8 @@ public struct EditTranslator: Sendable {
 
         return splitDecision(
             rows: rows,
-            startIndex: startLocation.index,
-            endIndex: endLocation.index,
+            startRowIndex: startRowIndex,
+            endRowIndex: lines[endLocation.index].rowIndex ?? startRowIndex,
             startLine: lines[startLocation.index],
             left: left,
             right: right,
@@ -251,8 +253,10 @@ public struct EditTranslator: Sendable {
         )
     }
 
-    /// The Backlog placeholder is an always-present empty last line. Typing in
-    /// it appends a new top-level task; Enter and Backspace do nothing.
+    /// The Backlog placeholder is an always-present empty first line (owner
+    /// 2026-12-12, фаза 4d). Typing in it creates a new top-level task right
+    /// below it — at the very top of the column; Enter and Backspace do
+    /// nothing.
     private func placeholderDecision(
         rows: [TaskRow],
         placeholder: Line,
@@ -279,23 +283,20 @@ public struct EditTranslator: Sendable {
             titles = [""]
         }
 
-        // The new tasks go after the last top-level task, i.e. at the very end
-        // of the column (after its whole subtree). Creating in reverse with a
-        // fixed anchor keeps the pasted line order.
-        let anchor = rows.last(where: { $0.depth == 0 })?.id
-        // With no anchor every Create appends, so forward order is correct.
-        // With a fixed anchor each Create inserts before the previous one, so
-        // the lines are created in reverse to keep their order.
-        let ordered = anchor == nil ? titles : Array(titles.reversed())
+        // `Create` without an anchor prepends (owner 2026-12-12, фаза 4d), so
+        // every Create lands above the previously created one: the lines go
+        // out in reverse to keep the pasted order.
         var commands: [Command] = []
-        for title in ordered {
-            commands.append(.create(column: column, after: anchor, parent: nil, title: title))
+        for title in titles.reversed() {
+            commands.append(.create(column: column, after: nil, parent: nil, title: title))
         }
         let joined = titles.joined(separator: "\n")
+        // The created rows sit right below the placeholder: the first row
+        // starts after its newline, the caret at the end of the typed text.
         return .dispatch(
             commands,
-            caretAfter: placeholder.start + joined.utf16.count,
-            expectedText: render(titles: rows.map(\.title) + titles)
+            caretAfter: placeholder.start + 1 + joined.utf16.count,
+            expectedText: render(titles: titles + rows.map(\.title))
         )
     }
 
@@ -305,8 +306,8 @@ public struct EditTranslator: Sendable {
     /// placeholder contributes no task of its own.
     private func joinDecision(
         rows: [TaskRow],
-        startIndex: Int,
-        endIndex: Int,
+        startRowIndex: Int,
+        endRowIndex: Int,
         startLine: Line,
         left: String,
         right: String,
@@ -321,13 +322,13 @@ public struct EditTranslator: Sendable {
             commands.append(.rename(id: startRow.id, title: merged))
         }
         commands.append(
-            contentsOf: deletions(lines: makeLines(rows), startIndex: startIndex, endIndex: endIndex)
+            contentsOf: deletions(rows: rows, startRowIndex: startRowIndex, endRowIndex: endRowIndex)
         )
 
-        var titles = rows[..<startIndex].map(\.title)
+        var titles = rows[..<startRowIndex].map(\.title)
         titles.append(merged)
-        if endIndex + 1 <= rows.count {
-            titles.append(contentsOf: rows[(endIndex + 1)...].map(\.title))
+        if endRowIndex + 1 <= rows.count {
+            titles.append(contentsOf: rows[(endRowIndex + 1)...].map(\.title))
         }
         return .dispatch(
             commands,
@@ -342,8 +343,8 @@ public struct EditTranslator: Sendable {
     /// in the original order.
     private func splitDecision(
         rows: [TaskRow],
-        startIndex: Int,
-        endIndex: Int,
+        startRowIndex: Int,
+        endRowIndex: Int,
         startLine: Line,
         left: String,
         right: String,
@@ -360,7 +361,7 @@ public struct EditTranslator: Sendable {
             commands.append(.rename(id: startRow.id, title: firstTitle))
         }
         commands.append(
-            contentsOf: deletions(lines: makeLines(rows), startIndex: startIndex, endIndex: endIndex)
+            contentsOf: deletions(rows: rows, startRowIndex: startRowIndex, endRowIndex: endRowIndex)
         )
 
         // The last new line absorbs the text that followed the selection.
@@ -385,11 +386,11 @@ public struct EditTranslator: Sendable {
         // New tasks always land immediately after the start task in text
         // order: before its existing subtasks when it has them, before the
         // next sibling when it does not.
-        var titles = rows[..<startIndex].map(\.title)
+        var titles = rows[..<startRowIndex].map(\.title)
         titles.append(firstTitle)
         titles.append(contentsOf: bodies)
-        if endIndex + 1 <= rows.count {
-            titles.append(contentsOf: rows[(endIndex + 1)...].map(\.title))
+        if endRowIndex + 1 <= rows.count {
+            titles.append(contentsOf: rows[(endRowIndex + 1)...].map(\.title))
         }
 
         return .dispatch(
@@ -404,12 +405,13 @@ public struct EditTranslator: Sendable {
         )
     }
 
-    /// One `Delete` per removed real row, in document order.
-    private func deletions(lines: [Line], startIndex: Int, endIndex: Int) -> [Command] {
-        guard endIndex > startIndex else { return [] }
-        return lines[(startIndex + 1)...endIndex].compactMap { line in
-            line.row.map { .delete(ids: [$0.id]) }
-        }
+    /// One `Delete` per removed real row, in document order. The indexes are
+    /// row indexes; the start row itself is kept (it absorbs the edit).
+    private func deletions(
+        rows: [TaskRow], startRowIndex: Int, endRowIndex: Int
+    ) -> [Command] {
+        guard endRowIndex > startRowIndex else { return [] }
+        return rows[(startRowIndex + 1)...endRowIndex].map { .delete(ids: [$0.id]) }
     }
 
     private func splitCaret(
@@ -434,36 +436,31 @@ public struct EditTranslator: Sendable {
 
     // MARK: - Text layout
 
-    /// True when the proposed edit starts in the placeholder (typing/paste),
-    /// or is the one-character Backspace/forward-delete against it.
-    private func touchesPlaceholder(start: Int, end: Int, edit: Edit, placeholder: Line) -> Bool {
-        if edit.range.length == 0 {
-            return start >= placeholder.start
-        }
-        if start >= placeholder.start {
-            return true
-        }
-        if edit.replacement.isEmpty,
-           edit.range.location == placeholder.start - 1,
-           edit.range.length == 1 {
-            return true
-        }
-        return false
+    /// True when the proposed edit starts in the placeholder paragraph: it
+    /// is the first line at offset 0, so any edit whose range begins there
+    /// (typing, paste, a Backspace reaching its newline from the first row)
+    /// belongs to it.
+    private func touchesPlaceholder(start: Int, placeholder: Line) -> Bool {
+        start == placeholder.start
     }
 
     private func render(_ rows: [TaskRow]) -> String {
         render(titles: rows.map(\.title))
     }
 
-    /// The full column text. A non-empty Backlog always ends with the newline
-    /// that starts its virtual empty placeholder line.
+    /// The full column text. In the Backlog the virtual placeholder is an
+    /// empty first paragraph: with rows present the text starts with the
+    /// placeholder's newline.
     private func render(titles: [String]) -> String {
         guard !titles.isEmpty else { return "" }
         let base = titles.joined(separator: "\n")
-        return showsPlaceholder ? base + "\n" : base
+        return showsPlaceholder ? "\n" + base : base
     }
 
     private struct Line {
+        /// The row's index in `rows`; `nil` for the virtual Backlog
+        /// placeholder line.
+        let rowIndex: Int?
         /// `nil` for the virtual Backlog placeholder line.
         let row: TaskRow?
         let start: Int
@@ -476,21 +473,22 @@ public struct EditTranslator: Sendable {
         var lines: [Line] = []
         lines.reserveCapacity(rows.count + (showsPlaceholder ? 1 : 0))
         var offset = 0
-        for row in rows {
-            let length = row.title.utf16.count
-            lines.append(Line(row: row, start: offset, end: offset + length))
-            offset += length + 1
-        }
         if showsPlaceholder {
-            let start = rows.isEmpty ? 0 : offset
-            lines.append(Line(row: nil, start: start, end: start))
+            // The virtual placeholder is an empty first paragraph; it owns
+            // the leading newline at offset 0.
+            lines.append(Line(rowIndex: nil, row: nil, start: 0, end: 0))
+            offset = 1
+        }
+        for (index, row) in rows.enumerated() {
+            let length = row.title.utf16.count
+            lines.append(Line(rowIndex: index, row: row, start: offset, end: offset + length))
+            offset += length + 1
         }
         return lines
     }
 
     /// Maps a UTF-16 offset to its line and offset inside it. An offset on a
-    /// line terminator belongs to the line before it; the placeholder starts
-    /// exactly where the last row's terminator ends.
+    /// line terminator belongs to the line before it.
     private func locate(_ offset: Int, in lines: [Line]) -> (index: Int, offset: Int) {
         var index = 0
         for (candidate, line) in lines.enumerated() where line.start <= offset {

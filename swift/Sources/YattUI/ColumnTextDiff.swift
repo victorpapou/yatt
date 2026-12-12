@@ -8,9 +8,11 @@ import YattFFIBindings
 /// rebuilding the whole document.
 ///
 /// The rendered column text is the row titles joined by newlines; with the
-/// virtual placeholder line visible one more newline follows the last row.
-/// Row ranges (title plus the newline that terminates it) partition the
-/// whole text exactly, which makes the diff a pure sequence edit over rows.
+/// virtual placeholder line visible one more newline precedes the first row
+/// (the placeholder is an empty first paragraph). Row ranges (a row's title
+/// plus the newline that terminates it) plus the leading placeholder newline
+/// partition the whole text exactly, which makes the diff a pure sequence
+/// edit over rows.
 public enum ColumnTextDiff {
     /// One point edit: replace `range` of the old rendered text with the
     /// slice `newRange` of the new rendered text (zero length on either
@@ -28,16 +30,17 @@ public enum ColumnTextDiff {
     ) -> String {
         let joined = rows.map(\.title).joined(separator: "\n")
         guard placeholderVisible else { return joined }
-        return rows.isEmpty ? "" : joined + "\n"
+        return rows.isEmpty ? "" : "\n" + joined
     }
 
     /// Start offset of every row (title plus its terminating newline),
-    /// computed in one pass. The diff asks for per-row ranges for hundreds
-    /// of rows; a per-call scan made it quadratic (visible in the sampled
-    /// stress profile, step A).
-    static func rowStarts(_ rows: [TaskRow]) -> [Int] {
+    /// computed in one pass. With the placeholder line visible the first row
+    /// starts after its leading newline. The diff asks for per-row ranges
+    /// for hundreds of rows; a per-call scan made it quadratic (visible in
+    /// the sampled stress profile, step A).
+    static func rowStarts(_ rows: [TaskRow], placeholderVisible: Bool) -> [Int] {
         var starts = [Int](repeating: 0, count: rows.count)
-        var cursor = 0
+        var cursor = placeholderVisible ? 1 : 0
         for index in rows.indices {
             starts[index] = cursor
             cursor += (rows[index].title as NSString).length + 1
@@ -46,13 +49,10 @@ public enum ColumnTextDiff {
     }
 
     /// Range of one row's rendered text: title plus its terminating
-    /// newline, from precomputed `rowStarts`. The last row of a column
-    /// without the placeholder line has no trailing newline (`render`
-    /// joins with "\n").
-    private static func rowRange(
-        starts: [Int], rows: [TaskRow], index: Int, placeholderVisible: Bool
-    ) -> NSRange {
-        let trailing = index < rows.count - 1 || placeholderVisible
+    /// newline. The last row has no trailing newline (the placeholder is
+    /// the leading empty paragraph now).
+    private static func rowRange(starts: [Int], rows: [TaskRow], index: Int) -> NSRange {
+        let trailing = index < rows.count - 1
         return NSRange(
             location: starts[index],
             length: (rows[index].title as NSString).length + (trailing ? 1 : 0)
@@ -69,8 +69,8 @@ public enum ColumnTextDiff {
         let newText = render(new, placeholderVisible: placeholderVisible)
         let oldLength = (oldText as NSString).length
         let newLength = (newText as NSString).length
-        let oldStarts = rowStarts(old)
-        let newStarts = rowStarts(new)
+        let oldStarts = rowStarts(old, placeholderVisible: placeholderVisible)
+        let newStarts = rowStarts(new, placeholderVisible: placeholderVisible)
 
         if old.isEmpty || new.isEmpty {
             // One trivial edit: drop everything or insert everything.
@@ -120,16 +120,14 @@ public enum ColumnTextDiff {
                 if let oldRows {
                     let range = span(
                         starts: oldStarts, rows: old,
-                        from: oldRows.lowerBound, to: oldRows.upperBound,
-                        placeholderVisible: placeholderVisible
+                        from: oldRows.lowerBound, to: oldRows.upperBound
                     )
                     if let newRows {
                         let appended = append(
                             oldRange: range,
                             newRange: span(
                                 starts: newStarts, rows: new,
-                                from: newRows.lowerBound, to: newRows.upperBound,
-                                placeholderVisible: placeholderVisible
+                                from: newRows.lowerBound, to: newRows.upperBound
                             ),
                             to: &merged
                         )
@@ -148,8 +146,7 @@ public enum ColumnTextDiff {
                         oldRange: NSRange(location: min(anchor, oldLength), length: 0),
                         newRange: span(
                             starts: newStarts, rows: new,
-                            from: newRows.lowerBound, to: newRows.upperBound,
-                            placeholderVisible: placeholderVisible
+                            from: newRows.lowerBound, to: newRows.upperBound
                         ),
                         to: &merged
                     )
@@ -165,12 +162,10 @@ public enum ColumnTextDiff {
                 // newline flag is part of the rendered text and may change
                 // when rows are appended after the former last row.
                 let oldRange = rowRange(
-                    starts: oldStarts, rows: old, index: oldIndex,
-                    placeholderVisible: placeholderVisible
+                    starts: oldStarts, rows: old, index: oldIndex
                 )
                 let newRange = rowRange(
-                    starts: newStarts, rows: new, index: newIndex,
-                    placeholderVisible: placeholderVisible
+                    starts: newStarts, rows: new, index: newIndex
                 )
                 let row = old[oldIndex]
                 let newRow = new[newIndex]
@@ -343,8 +338,7 @@ public enum ColumnTextDiff {
                 let oldIndex = prefix + i
                 keep(oldIndex, prefix + j)
                 let rowSpan = rowRange(
-                    starts: oldStarts, rows: old, index: oldIndex,
-                    placeholderVisible: placeholderVisible
+                    starts: oldStarts, rows: old, index: oldIndex
                 )
                 anchor = rowSpan.location + rowSpan.length
                 i += 1
@@ -353,8 +347,7 @@ public enum ColumnTextDiff {
                 let oldIndex = prefix + i
                 deleted = extend(deleted, to: oldIndex)
                 let rowSpan = rowRange(
-                    starts: oldStarts, rows: old, index: oldIndex,
-                    placeholderVisible: placeholderVisible
+                    starts: oldStarts, rows: old, index: oldIndex
                 )
                 anchor = rowSpan.location + rowSpan.length
                 i += 1
@@ -367,8 +360,7 @@ public enum ColumnTextDiff {
             let oldIndex = prefix + i
             deleted = extend(deleted, to: oldIndex)
             let rowSpan = rowRange(
-                starts: oldStarts, rows: old, index: oldIndex,
-                placeholderVisible: placeholderVisible
+                starts: oldStarts, rows: old, index: oldIndex
             )
             anchor = rowSpan.location + rowSpan.length
             i += 1
@@ -388,17 +380,10 @@ public enum ColumnTextDiff {
     /// Spanning range of the consecutive rows `first...last`, from
     /// precomputed starts.
     private static func span(
-        starts: [Int], rows: [TaskRow], from first: Int, to last: Int,
-        placeholderVisible: Bool
+        starts: [Int], rows: [TaskRow], from first: Int, to last: Int
     ) -> NSRange {
-        let start = rowRange(
-            starts: starts, rows: rows, index: first,
-            placeholderVisible: placeholderVisible
-        )
-        let end = rowRange(
-            starts: starts, rows: rows, index: last,
-            placeholderVisible: placeholderVisible
-        )
+        let start = rowRange(starts: starts, rows: rows, index: first)
+        let end = rowRange(starts: starts, rows: rows, index: last)
         return NSRange(
             location: start.location,
             length: end.location + end.length - start.location

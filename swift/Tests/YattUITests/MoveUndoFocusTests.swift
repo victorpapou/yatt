@@ -53,9 +53,11 @@ final class MoveUndoFocusTests: XCTestCase {
         try SharedBoardFixture.create(title)
     }
 
-    /// UTF-16 offset of the paragraph start for the row at `index`.
+    /// UTF-16 offset of the paragraph start for the row at `index`. The
+    /// Backlog placeholder is the first paragraph, so rows start after its
+    /// leading newline.
     private func paragraphStart(index: Int, rows: [TaskRow]) -> Int {
-        rows.prefix(index).reduce(0) { $0 + ($1.title as NSString).length + 1 }
+        1 + rows.prefix(index).reduce(0) { $0 + ($1.title as NSString).length + 1 }
     }
 
     /// Move the caret into the row at `index`, `offset` UTF-16 units inside

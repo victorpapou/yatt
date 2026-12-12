@@ -726,13 +726,15 @@ impl Board {
                     let spec = task_spec(title);
                     let before = match after {
                         Some(id) => next_sibling(doc, id)?,
-                        // No anchor with a parent means "first subtask of
-                        // `parent`"; without a parent it appends at the end.
-                        None if parent.is_some() => doc
+                        // No anchor means "first": the first subtask of
+                        // `parent`, or the first top-level task of the
+                        // column. Owner 2026-12-12 (фаза 4d): the Backlog
+                        // placeholder is the column's first line, and a task
+                        // typed into it appears right below it — at the top.
+                        None => doc
                             .children(Some(&list))
                             .first()
                             .map(|section| section.id.clone()),
-                        None => None,
                     };
                     doc.insert_block(Some(&list), before.as_deref(), &spec).map_err(invalid)?;
                 }
@@ -1872,10 +1874,13 @@ mod tests {
                 title: "second".into(),
             })
             .unwrap();
+        // No anchor prepends (owner 2026-12-12: the Backlog placeholder is
+        // the first line, tasks typed into it appear at the top), so the
+        // second create is the first row.
         let rows = board.snapshot(ColumnId::Backlog);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].title, "first");
-        assert_eq!(rows[1].title, "second");
+        assert_eq!(rows[0].title, "second");
+        assert_eq!(rows[1].title, "first");
         assert!(!rows[0].task_id.is_empty());
         assert_ne!(rows[0].task_id, rows[1].task_id);
 
@@ -1960,7 +1965,7 @@ mod tests {
                 column: ColumnId::Backlog,
                 after: None,
                 parent: None,
-                title: "move me".into(),
+                title: "stay".into(),
             })
             .unwrap();
         board
@@ -1968,9 +1973,10 @@ mod tests {
                 column: ColumnId::Backlog,
                 after: None,
                 parent: None,
-                title: "stay".into(),
+                title: "move me".into(),
             })
             .unwrap();
+        // No anchor prepends, so "move me" (created last) is rows[0].
         let rows = board.snapshot(ColumnId::Backlog);
         let task_id = rows[0].task_id.clone();
         let id = rows[0].id.clone();
@@ -2178,11 +2184,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Test helper: append a top-level task at the end of the column. The
+    /// scenarios below are built in call order; the prepend-on-no-anchor
+    /// rule itself (owner 2026-12-12, фаза 4d) is covered by
+    /// `create_snapshot_toggle_delete`.
     fn create(board: &mut Board, column: ColumnId, title: &str) {
+        let after = board
+            .snapshot(column)
+            .iter()
+            .rev()
+            .find(|row| row.depth == 0)
+            .map(|row| row.id.clone());
         board
             .dispatch(Command::Create {
                 column,
-                after: None,
+                after,
                 parent: None,
                 title: title.into(),
             })
