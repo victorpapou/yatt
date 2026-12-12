@@ -48,6 +48,8 @@ final class TaskDrag {
     private let editors: [(ColumnId, ColumnTextView)]
     private var lanes: [Lane] = []
     private var card = NSView()
+    /// Stands over the checkbox; fades in on the lift and out on the landing.
+    private var handle = NSView()
     private var height: CGFloat = 0
     /// Mouse position inside the card, from its top-left corner.
     private var grab = CGPoint.zero
@@ -155,6 +157,7 @@ final class TaskDrag {
             lane.editor.addSubview(lane.stage)
         }
         root.addSubview(card)
+        fadeHandle(to: 1)
         return true
     }
 
@@ -199,15 +202,24 @@ final class TaskDrag {
         face.addSubview(picture)
 
         // Over the task's own checkbox.
-        let handle = DragHandle(frame: NSRect(
+        handle = DragHandle(frame: NSRect(
             x: Layout.listInnerPadX + Layout.rowTextGap,
             y: Layout.rowSpacing / 2 + (Typography.taskLineHeight - Layout.checkboxSize) / 2 - inset.height,
             width: Layout.checkboxSize, height: Layout.checkboxSize
         ))
         handle.wantsLayer = true
         handle.layer?.backgroundColor = face.layer?.backgroundColor
+        handle.alphaValue = 0
         face.addSubview(handle)
         card.addSubview(face)
+    }
+
+    private func fadeHandle(to alpha: CGFloat) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            handle.animator().alphaValue = alpha
+        }
     }
 
     // MARK: - Move
@@ -315,6 +327,7 @@ final class TaskDrag {
                 ids: [rowId], to: lane.column,
                 before: place.index < lane.blocks.count ? lane.blocks[place.index].block.rowId : nil
             )
+        fadeHandle(to: 0)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.duration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
