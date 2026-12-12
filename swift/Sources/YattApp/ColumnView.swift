@@ -1337,9 +1337,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let depth: CGFloat = isPlaceholder ? 0 : CGFloat(rows[rowIndex].depth)
         // The empty line under the caret shows the hint, and its checkbox
         // stays inactive like the placeholder's (owner 2026-12-12).
-        let hinted = !isPlaceholder && isCaretLine(index)
+        let empty = !isPlaceholder
             && (paragraphTitle(at: index) ?? rows[rowIndex].title).isEmpty
-        let state: CheckboxState = isPlaceholder || hinted
+        let hinted = empty && isCaretLine(index)
+        // Any empty line keeps an inactive checkbox; the hint only under the
+        // caret (owner 2026-12-12).
+        let state: CheckboxState = isPlaceholder || empty
             ? .placeholder
             : (rows[rowIndex].done ? .checked : .unchecked)
 
