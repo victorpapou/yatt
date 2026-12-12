@@ -41,8 +41,8 @@ pub struct TaskRow {
     pub done: bool,
     pub depth: u32,
     pub parent: Option<String>,
-    /// First line of the task's description; empty when there is none.
-    pub note: String,
+    /// Local file paths of the task's images, in order.
+    pub images: Vec<String>,
 }
 
 /// Pomodoro durations, cycle rule and the two auto-starts
@@ -103,9 +103,14 @@ pub enum Command {
         parent: Option<String>,
         title: String,
     },
-    SetDescription {
+    /// Imports the image file at `path` and adds it to the task.
+    AddImage {
         id: String,
-        text: String,
+        path: String,
+    },
+    RemoveImage {
+        id: String,
+        asset_id: String,
     },
     Rename {
         id: String,
@@ -318,11 +323,6 @@ impl Core {
         with_board(|board| board.can_redo()).unwrap_or(false)
     }
 
-    /// The task's whole description text (empty when there is none).
-    pub fn description(&self, id: String) -> String {
-        with_board(|board| board.description(&id)).unwrap_or_default()
-    }
-
     pub fn children(&self, id: String) -> Vec<TaskRow> {
         with_board(|board| {
             board
@@ -403,7 +403,7 @@ fn task_row(row: CoreTaskRow) -> TaskRow {
         done: row.done,
         depth: row.depth,
         parent: row.parent,
-        note: row.note,
+        images: row.images,
     }
 }
 
@@ -424,7 +424,8 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             title,
         },
         Command::Rename { id, title } => CoreCommand::Rename { id, title },
-        Command::SetDescription { id, text } => CoreCommand::SetDescription { id, text },
+        Command::AddImage { id, path } => CoreCommand::AddImage { id, path },
+        Command::RemoveImage { id, asset_id } => CoreCommand::RemoveImage { id, asset_id },
         Command::Toggle { id } => CoreCommand::Toggle { id },
         Command::Delete { ids } => CoreCommand::Delete { ids },
         Command::Indent { id } => CoreCommand::Indent { id },

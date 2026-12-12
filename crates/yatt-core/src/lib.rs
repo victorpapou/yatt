@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit_block_editor::{
+    FileMediaStore, MediaAttachment, MediaKind, MediaStore,
     BlockSpec, Document, RICH_DOCUMENT_VERSION, RichDocument, RichNode, RichRun, Section,
     SectionKind,
 };
@@ -107,8 +108,8 @@ pub struct TaskRow {
     pub depth: u32,
     /// Nearest ancestor task's `SectionId`, if any.
     pub parent: Option<String>,
-    /// First line of the task's description; empty when there is none.
-    pub note: String,
+    /// Local file paths of the task's images, in order.
+    pub images: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -135,11 +136,22 @@ pub enum Command {
         id: String,
         title: String,
     },
-    /// Sets the task's description: plain text kept as a `Text` child block of
-    /// the task's section (empty text removes it). Subtasks stay untouched.
-    SetDescription {
+    /// Imports the image file at `path` into `attachments/` and adds it to
+    /// the task (a media block inside the task's section). Not allowed in a
+    /// batch: the import touches the disk.
+    AddImage {
         id: String,
-        text: String,
+        path: String,
+    },
+    /// The already imported attachment (what `AddImage` turns into).
+    InsertMedia {
+        id: String,
+        attachment: MediaAttachment,
+    },
+    /// Removes the image with this asset id from the task.
+    RemoveImage {
+        id: String,
+        asset_id: String,
     },
     Toggle {
         id: String,
@@ -294,7 +306,8 @@ fn is_batch_command(command: &Command) -> bool {
         command,
         Command::Create { .. }
             | Command::Rename { .. }
-            | Command::SetDescription { .. }
+            | Command::InsertMedia { .. }
+            | Command::RemoveImage { .. }
             | Command::Toggle { .. }
             | Command::Delete { .. }
             | Command::Indent { .. }
@@ -307,6 +320,8 @@ fn is_batch_command(command: &Command) -> bool {
 pub struct Board {
     root: PathBuf,
     dir: PathBuf,
+    /// Image files, UUID-named, under `attachments/`.
+    media: FileMediaStore,
     docs: Docs,
     dirty: [bool; 4],
     settings: Settings,
@@ -365,6 +380,7 @@ impl Board {
             docs: Docs { columns },
             root: data_dir.to_path_buf(),
             dir: columns_dir,
+            media: FileMediaStore::new(data_dir.join("attachments")),
             dirty: [false; 4],
             settings,
             timer,
@@ -387,7 +403,7 @@ impl Board {
 
     /// All tasks of a column in display order.
     pub fn snapshot(&self, column: ColumnId) -> Vec<TaskRow> {
-        task_rows(self.docs.get(column))
+        task_rows(self.docs.get(column), &self.media)
     }
 
     /// Whether the shared history stack has something to undo. Timer and
@@ -401,21 +417,11 @@ impl Board {
         !self.redo_ops.is_empty()
     }
 
-    /// The task's description text (its `Text` child block), empty if none.
-    pub fn description(&self, id: &str) -> String {
-        for column in ColumnId::ALL {
-            if let Some(section) = find_section(self.docs.get(column), id) {
-                return description_of(self.docs.get(column), &section.id);
-            }
-        }
-        String::new()
-    }
-
     /// Direct child tasks of `id`, in order. Searches every column.
     pub fn children(&self, id: &str) -> Vec<TaskRow> {
         let mut rows = Vec::new();
         for document in &self.docs.columns {
-            for row in task_rows(document) {
+            for row in task_rows(document, &self.media) {
                 if row.parent.as_deref() == Some(id) {
                     rows.push(row);
                 }
@@ -427,6 +433,16 @@ impl Board {
     /// Apply one command. Returns the command id echoed back in events.
     /// Mutations mark the touched columns dirty; `flush` persists them.
     pub fn dispatch(&mut self, command: Command) -> Result<u64, CoreError> {
+        let command = match command {
+            Command::AddImage { id, path } => {
+                let attachment = self
+                    .media
+                    .import_file(Path::new(&path), Some(MediaKind::Image))
+                    .map_err(invalid)?;
+                Command::InsertMedia { id, attachment }
+            }
+            other => other,
+        };
         let command_id = self.next_id();
         let mut open = Vec::new();
         match &command {
@@ -506,6 +522,8 @@ impl Board {
                 self.timer.settings = settings;
                 self.save_settings()?;
             }
+            // Turned into `InsertMedia` before this match.
+            Command::AddImage { .. } => return Err(CoreError::InvalidCommand),
             Command::TimerStartPause => {
                 let now = self.now();
                 let fx = if self.timer.is_running() {
@@ -546,7 +564,8 @@ impl Board {
             }
             Command::Create { .. }
             | Command::Rename { .. }
-            | Command::SetDescription { .. }
+            | Command::InsertMedia { .. }
+            | Command::RemoveImage { .. }
             | Command::Toggle { .. }
             | Command::Delete { .. }
             | Command::Indent { .. }
@@ -646,7 +665,8 @@ impl Board {
             match command {
                 Command::Create { column, .. } => columns.push(*column),
                 Command::Rename { id, .. }
-                | Command::SetDescription { id, .. }
+                | Command::InsertMedia { id, .. }
+                | Command::RemoveImage { id, .. }
                 | Command::Toggle { id }
                 | Command::Indent { id }
                 | Command::Outdent { id } => {
@@ -669,6 +689,8 @@ impl Board {
                         }
                     }
                 }
+                // The import touches the disk: never inside a batch.
+                Command::AddImage { .. } => return Err(CoreError::InvalidCommand),
                 Command::Delete { ids } => {
                     for id in ids {
                         columns.push(Self::locate(&self.docs, id)?.0);
@@ -787,7 +809,7 @@ impl Board {
                 }
                 Ok(touched)
             }
-            Command::SetDescription { id, text } => {
+            Command::InsertMedia { id, .. } | Command::RemoveImage { id, .. } => {
                 let (column, _) = Self::locate(docs, id)?;
                 let touched = vec![column];
                 {
@@ -798,7 +820,11 @@ impl Board {
                         open.push(column);
                         doc.begin_history_group();
                     }
-                    set_description(doc, id, text)?;
+                    match command {
+                        Command::InsertMedia { attachment, .. } => insert_media(doc, id, attachment)?,
+                        Command::RemoveImage { asset_id, .. } => remove_media(doc, id, asset_id)?,
+                        _ => unreachable!(),
+                    }
                 }
                 Ok(touched)
             }
@@ -1764,55 +1790,52 @@ fn rename(document: &mut Document, id: &str, title: &str) -> Result<(), CoreErro
     document.set_content(id, &content).map_err(invalid)
 }
 
-/// The `Text` child block that holds a task's description.
-fn description_block(document: &Document, id: &str) -> Option<Section> {
+/// The media blocks of a task: its `Text` children whose whole content is one
+/// media atom, in order.
+fn media_children(document: &Document, id: &str) -> Vec<(Section, MediaAttachment)> {
     document
         .children(Some(id))
         .into_iter()
-        .find(|section| matches!(section.kind, SectionKind::Text))
+        .filter(|section| matches!(section.kind, SectionKind::Text))
+        .filter_map(|section| {
+            let attachment = MediaAttachment::from_content(&section.content).ok().flatten()?;
+            Some((section, attachment))
+        })
+        .collect()
 }
 
-fn description_of(document: &Document, id: &str) -> String {
-    description_block(document, id)
-        .map(|section| section.content.plain_text())
-        .unwrap_or_default()
-}
-
-fn description_content(text: &str) -> RichDocument {
-    RichDocument {
-        version: RICH_DOCUMENT_VERSION,
-        blocks: text.split('\n').map(RichNode::paragraph).collect(),
-    }
-}
-
-fn set_description(document: &mut Document, id: &str, text: &str) -> Result<(), CoreError> {
+fn insert_media(
+    document: &mut Document,
+    id: &str,
+    attachment: &MediaAttachment,
+) -> Result<(), CoreError> {
     let task = find_section(document, id).ok_or(CoreError::NotFound)?;
     if !task.kind.is_list_item() {
         return Err(CoreError::InvalidMove);
     }
-    let existing = description_block(document, id);
-    if text.is_empty() {
-        if let Some(block) = existing {
-            document.remove_section(&block.id).map_err(invalid)?;
-        }
-        return Ok(());
-    }
-    let content = description_content(text);
-    match existing {
-        Some(block) => document.set_content(&block.id, &content).map_err(invalid),
-        None => {
-            // Before the subtask list, so the description reads first.
-            let first = document.children(Some(id)).first().map(|s| s.id.clone());
-            document
-                .insert_block(
-                    Some(id),
-                    first.as_deref(),
-                    &BlockSpec { kind: SectionKind::Text, content, children: vec![] },
-                )
-                .map(|_| ())
-                .map_err(invalid)
-        }
-    }
+    let content = attachment.to_content().map_err(invalid)?;
+    // After the earlier images, before the subtask list.
+    let before = document
+        .children(Some(id))
+        .into_iter()
+        .find(|section| matches!(section.kind, SectionKind::List { .. }))
+        .map(|section| section.id);
+    document
+        .insert_block(
+            Some(id),
+            before.as_deref(),
+            &BlockSpec { kind: SectionKind::Text, content, children: vec![] },
+        )
+        .map(|_| ())
+        .map_err(invalid)
+}
+
+fn remove_media(document: &mut Document, id: &str, asset_id: &str) -> Result<(), CoreError> {
+    let found = media_children(document, id)
+        .into_iter()
+        .find(|(_, attachment)| attachment.asset_id == asset_id)
+        .ok_or(CoreError::NotFound)?;
+    document.remove_section(&found.0.id).map_err(invalid)
 }
 
 /// Promote subtasks of a task that are about to be deleted together with it
@@ -1872,7 +1895,7 @@ fn promote_task_children(
 }
 
 /// Flatten a document into task rows with task-ancestor depth and parent.
-fn task_rows(document: &Document) -> Vec<TaskRow> {
+fn task_rows(document: &Document, media: &FileMediaStore) -> Vec<TaskRow> {
     let sections = document.sections();
     let by_id: HashMap<&str, &Section> = sections
         .iter()
@@ -1911,14 +1934,16 @@ fn task_rows(document: &Document) -> Vec<TaskRow> {
             done,
             depth,
             parent,
-            note: sections
+            images: sections
                 .iter()
-                .find(|child| {
+                .filter(|child| {
                     matches!(child.kind, SectionKind::Text)
                         && child.parent.as_deref() == Some(section.id.as_str())
                 })
-                .map(|child| child.content.plain_text().lines().next().unwrap_or("").to_owned())
-                .unwrap_or_default(),
+                .filter_map(|child| MediaAttachment::from_content(&child.content).ok().flatten())
+                .filter_map(|attachment| media.local_path(&attachment).ok())
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
         });
     }
     rows
@@ -2020,54 +2045,75 @@ mod tests {
         assert_eq!(rows[0].title, "renamed");
     }
 
+    /// A valid 1×1 PNG.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
     #[test]
-    fn description_is_a_text_block_beside_subtasks() {
+    fn images_live_in_the_task_beside_subtasks() {
         let (mut board, dir) = temp_board();
-        let create = |board: &mut Board, parent: Option<String>, title: &str| {
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: None,
+                title: "task".into(),
+            })
+            .unwrap();
+        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
+        board
+            .dispatch(Command::Create {
+                column: ColumnId::Backlog,
+                after: None,
+                parent: Some(id.clone()),
+                title: "sub".into(),
+            })
+            .unwrap();
+        assert!(board.snapshot(ColumnId::Backlog)[0].images.is_empty());
+
+        let file = dir.join("pic.png");
+        fs::write(&file, PNG).unwrap();
+        let add = |board: &mut Board| {
             board
-                .dispatch(Command::Create {
-                    column: ColumnId::Backlog,
-                    after: None,
-                    parent,
-                    title: title.into(),
-                })
+                .dispatch(Command::AddImage { id: id.clone(), path: file.to_string_lossy().into() })
                 .unwrap();
         };
-        create(&mut board, None, "task");
-        let id = board.snapshot(ColumnId::Backlog)[0].id.clone();
-        create(&mut board, Some(id.clone()), "sub");
-        assert_eq!(board.description(&id), "");
-
-        board
-            .dispatch(Command::SetDescription { id: id.clone(), text: "line one\nline two".into() })
-            .unwrap();
-        assert_eq!(board.description(&id), "line one\nline two");
-        // The description is not a task row; the subtask is untouched.
+        add(&mut board);
+        add(&mut board);
         let rows = board.snapshot(ColumnId::Backlog);
+        // Images are not task rows; the subtask is untouched.
         assert_eq!(rows.len(), 2);
-        assert_eq!(board.children(&id).len(), 1);
+        assert_eq!(rows[0].images.len(), 2);
+        assert!(rows[1].images.is_empty());
+        assert!(Path::new(&rows[0].images[0]).is_file());
+        assert!(dir.join("attachments").is_dir());
 
         board.dispatch(Command::Undo).unwrap();
-        assert_eq!(board.description(&id), "");
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 1);
         board.dispatch(Command::Redo).unwrap();
-        assert_eq!(board.description(&id), "line one\nline two");
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);
 
-        board
-            .dispatch(Command::SetDescription { id: id.clone(), text: String::new() })
-            .unwrap();
-        assert_eq!(board.description(&id), "");
-        assert_eq!(board.snapshot(ColumnId::Backlog).len(), 2);
-
-        // Survives a restart.
-        board
-            .dispatch(Command::SetDescription { id: id.clone(), text: "kept".into() })
-            .unwrap();
+        // Survives a restart and shows in the readable copy.
         board.flush().unwrap();
         let md = fs::read_to_string(dir.join("columns").join("backlog.md")).unwrap();
-        assert!(md.contains("kept") && md.contains("sub"), "{md}");
+        assert!(md.contains("asset://") && md.contains("sub"), "{md}");
         drop(board);
         let board = Board::open(&dir).unwrap();
-        assert_eq!(board.description(&id), "kept");
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);
+
+        // A file that is not an image is refused and changes nothing.
+        let mut board = board;
+        let junk = dir.join("junk.png");
+        fs::write(&junk, b"not an image").unwrap();
+        assert!(board
+            .dispatch(Command::AddImage { id: id.clone(), path: junk.to_string_lossy().into() })
+            .is_err());
+        assert_eq!(board.snapshot(ColumnId::Backlog)[0].images.len(), 2);
     }
 
     #[test]
