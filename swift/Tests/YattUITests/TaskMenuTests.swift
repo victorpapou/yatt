@@ -245,7 +245,8 @@ final class TaskMenuTests: XCTestCase {
             "owner correction 2026-12-12: the neighbor items are titled by direction"
         )
 
-        // Key equivalents: ⌘⏎, ⇥, ⇧⇥, ⌘⌥←, ⌘⌥→, ⌘⌫ (the separator and the
+        // Key equivalents: none for done (owner 2026-12-12: ⌘⏎ is freed for the
+        // description), ⇥, ⇧⇥, ⌘⌥←, ⌘⌥→, ⌘⌫ (the separator and the
         // checkbox carry no task shortcuts).
         let keys = items.map { $0.keyEquivalent + ":\($0.keyEquivalentModifierMask.rawValue)" }
         let command = NSEvent.ModifierFlags.command.rawValue
@@ -254,7 +255,7 @@ final class TaskMenuTests: XCTestCase {
         XCTAssertEqual(
             keys.prefix(7),
             [
-                "\r:\(command)",
+                ":0",
                 "\t:0",
                 "\t:\(shift)",
                 // The submenu item itself has no shortcut (the default

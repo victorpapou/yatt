@@ -843,10 +843,6 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             performUndo(redo: flags.contains(.shift))
             return
         }
-        if flags.contains(.command), key == 36 || key == 76 {
-            performToggleDone()
-            return
-        }
         if key == 48 {
             performIndent(outdent: flags.contains(.shift))
             return

@@ -29,8 +29,8 @@ enum TaskMenu {
             item(
                 "Отметить выполненной",
                 action: #selector(ColumnTextView.menuToggleDone(_:)),
-                key: "\r",
-                mask: [.command],
+                key: "",
+                mask: [],
                 target: target
             )
         )
