@@ -16,6 +16,12 @@ enum TaskImages {
         paths: [String], at point: CGPoint, background: NSColor, wiggle: Double? = nil,
         in context: CGContext
     ) {
+        // The outer ring is a cut-out, not a colour: everything is drawn in
+        // a transparency layer and the ring clears the images behind it, so
+        // it shows whatever is under the block (window, selection active or
+        // inactive, light theme). Owner 2026-12-12: «пробуй маски».
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer { context.endTransparencyLayer() }
         let pad = Layout.imageStackPad
         if paths.count >= 2 {
             drawStack(Array(paths.prefix(3)), at: point, background: background, wiggle: wiggle, in: context)
@@ -128,7 +134,10 @@ enum TaskImages {
         // Sketch «Картинка»: the rings sit Outside the image (it keeps its
         // whole frame): 2 pt in the window fill, then 0.5 pt #121212 on top,
         // and a 1 pt rim Inside in white 25%.
-        ring(rect, radius: radius, width: Layout.imageBorderWidth, color: background)
+        context.saveGState()
+        context.setBlendMode(.clear)
+        ring(rect, radius: radius, width: Layout.imageBorderWidth, color: .black)
+        context.restoreGState()
         ring(rect, radius: radius, width: Layout.imageHairWidth, color: Palette.imageHair)
         let rim = continuous(
             rect.insetBy(dx: Layout.imageRimWidth / 2, dy: Layout.imageRimWidth / 2),
