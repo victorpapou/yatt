@@ -32,7 +32,7 @@ final class BoardView: NSView {
             .init(
                 content: .symbol(SymbolName.playFill),
                 size: Typography.toolbarPlayIconSize,
-                color: Palette.glyphPrimary60,
+                color: Palette.headerGlyph,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
         ],
@@ -50,7 +50,7 @@ final class BoardView: NSView {
             .init(
                 content: .symbol(SymbolName.chevronDown),
                 size: Typography.chevronSize,
-                color: Palette.glyphPrimary30,
+                color: Palette.headerGlyphMuted,
                 frame: CGRect(x: 36, y: 13, width: 12, height: 10),
                 weight: .semibold
             ),
@@ -63,7 +63,7 @@ final class BoardView: NSView {
             .init(
                 content: .symbol(SymbolName.magnifyingglass),
                 size: Typography.toolbarSearchIconSize,
-                color: Palette.glyphPrimary60,
+                color: Palette.headerGlyph,
                 frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
             ),
         ],
@@ -118,7 +118,7 @@ final class BoardView: NSView {
                 .init(
                     content: .symbol(symbol),
                     size: Typography.toolbarPlayIconSize,
-                    color: Palette.glyphPrimary60,
+                    color: Palette.headerGlyph,
                     frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
                 ),
             ])
@@ -139,7 +139,7 @@ final class BoardView: NSView {
                 .init(
                     content: .symbol(SymbolName.stopFill),
                     size: Typography.toolbarPlayIconSize,
-                    color: Palette.glyphPrimary60,
+                    color: Palette.headerGlyph,
                     frame: CGRect(x: 10, y: 5.5, width: 20, height: 25)
                 ),
                 pomodoroChevronGlyph,
@@ -165,7 +165,7 @@ final class BoardView: NSView {
         .init(
             content: .symbol(SymbolName.chevronDown),
             size: Typography.chevronSize,
-            color: Palette.glyphPrimary30,
+            color: Palette.headerGlyphMuted,
             frame: CGRect(x: 36, y: 13, width: 12, height: 10),
             weight: .semibold
         )

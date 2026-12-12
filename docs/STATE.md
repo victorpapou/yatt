@@ -116,6 +116,23 @@ Swift (`swift/`, SwiftPM):
 
 ## Принятые решения (с коммитами)
 
+- **Фаза 4d (2026-12-12, раунд исправлений по ручной проверке):**
+  - Плейсхолдер «Type new task» — первая строка «Бэклога», а не последняя;
+    задача, напечатанная в нём, появляется сразу под ним, наверху колонки
+    (`Create{after:nil}` теперь prepend) (`f82aaf3`).
+  - Undo/Redo — во всём приложении из единого стека Rust: новые пункты
+    «Правка» с таргетом на AppDelegate (маршрут без таргета перехватил бы
+    `NSWindow`), валидация по новым `Core.canUndo/canRedo` (`0d5722b`).
+  - Режимы таймера: 🍅 = pomodoro, ▶ = секундомер; пока pomodoro идёт, его
+    кнопка — отмена (stop), пауза — у ▶ (`04e4bda`).
+  - Заливка off-чекбоксов как в Sketch (`#121212` / белый), плейсхолдерный —
+    без заливки; разрешённое владельцем исключение из «системных цветов» —
+    динамический `checkboxOffFill` (`52c1026`), см. AGENTS §6.10.
+  - Глифы кнопок шапки на тон светлее (решение владельца 2026-12-12:
+    «на тон светлее»): play/search/stop — `headerGlyph` = `labelColor`
+    (было `secondaryLabelColor`), шеврон 🍅 — `headerGlyphMuted` =
+    `secondaryLabelColor` (было `tertiaryLabelColor`). Инспектор (sidebar/
+    close в `InspectorPane`) не тронут — там остался `glyphPrimary60`.
 - Четыре колонки `Backlog/InProgress/Review/Done`, по одному `Document` и
   `.ydoc` на колонку (`30aea44`; решение 2026-12-08 в technical-spec).
 - `auto_move_done` (по умолчанию true): `Toggle` у задачи верхнего уровня вне

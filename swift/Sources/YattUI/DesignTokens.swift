@@ -69,6 +69,12 @@ public enum Palette {
     public static let glyphPrimary60 = NSColor.secondaryLabelColor
     /// The pomodoro chevron (Sketch: text_primary @ 30 %).
     public static let glyphPrimary30 = NSColor.tertiaryLabelColor
+    /// Header button glyphs (phase 4d, owner 2026-12-12: «на тон светлее» —
+    /// secondary → label, tertiary → secondary). The inspector keeps
+    /// `glyphPrimary60`.
+    public static let headerGlyph = NSColor.labelColor
+    /// The 🍅 chevron — one tone lighter as well (owner 2026-12-12).
+    public static let headerGlyphMuted = NSColor.secondaryLabelColor
 }
 
 /// Geometry from `design/tokens.md` §3–§6.
