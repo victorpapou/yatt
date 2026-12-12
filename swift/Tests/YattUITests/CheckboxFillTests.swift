@@ -1,10 +1,12 @@
 import XCTest
 import YattUI
 
-/// Phase 4d (owner 2026-12-12): the unchecked-checkbox fill is the one
-/// owner-approved custom dynamic color — dark `#121212`, light `#FFFFFF`,
-/// exactly as in the Sketch. The placeholder checkbox stays fill-less
-/// (verified visually; this test pins the token values).
+/// The unchecked-checkbox fill is the one owner-approved custom dynamic
+/// color. Owner 2026-12-12 (later decision, overrides the earlier #121212 /
+/// #FFFFFF one): dark `#333333` — lighter than the column background
+/// `#1E1E1E`; light `#E6E6E6` — visible gray on the white column. The
+/// placeholder checkbox stays fill-less (verified visually; this test pins
+/// the token values).
 final class CheckboxFillTests: XCTestCase {
     private func resolved(_ appearance: NSAppearance) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
         // The dynamic resolution happens at conversion time: convert to RGB
@@ -19,19 +21,37 @@ final class CheckboxFillTests: XCTestCase {
         return result
     }
 
-    func testDarkIsSketch121212() {
+    func testDarkIsLighterThanColumnBackground() {
         let (r, g, b, a) = resolved(NSAppearance(named: .darkAqua)!)
-        XCTAssertEqual(r, 0x12 / 255.0, accuracy: 0.001)
-        XCTAssertEqual(g, 0x12 / 255.0, accuracy: 0.001)
-        XCTAssertEqual(b, 0x12 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(r, 0x33 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(g, 0x33 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(b, 0x33 / 255.0, accuracy: 0.001)
         XCTAssertEqual(a, 1)
+        // Owner requirement: the fill sits *above* the column background
+        // (#1E1E1E, controlBackgroundColor) in dark, not below.
+        var columnBG: CGFloat = 0
+        NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+            if let color = NSColor.controlBackgroundColor.usingColorSpace(.deviceRGB) {
+                columnBG = color.redComponent
+            }
+        }
+        XCTAssertGreaterThan(r, columnBG)
     }
 
-    func testLightIsWhite() {
+    func testLightIsVisibleGray() {
         let (r, g, b, a) = resolved(NSAppearance(named: .aqua)!)
-        XCTAssertEqual(r, 1, accuracy: 0.001)
-        XCTAssertEqual(g, 1, accuracy: 0.001)
-        XCTAssertEqual(b, 1, accuracy: 0.001)
+        XCTAssertEqual(r, 0xE6 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(g, 0xE6 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(b, 0xE6 / 255.0, accuracy: 0.001)
         XCTAssertEqual(a, 1)
+        // Owner requirement: visible on the near-white column background —
+        // not white, and a real step away from it.
+        var columnBG: CGFloat = 0
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+            if let color = NSColor.controlBackgroundColor.usingColorSpace(.deviceRGB) {
+                columnBG = color.redComponent
+            }
+        }
+        XCTAssertLessThan(r, columnBG - 0.05)
     }
 }

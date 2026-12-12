@@ -42,18 +42,26 @@ public enum Palette {
     public static let checkboxOn = NSColor.controlAccentColor
     /// Checkmark on a filled checkbox — as in the system checkbox (white).
     public static let checkmark = NSColor.alternateSelectedControlTextColor
-    /// Interior of an unchecked checkbox. Live Sketch (2026-12-11): `#121212`
-    /// on dark, white on light. Owner-approved exception (2026-12-12,
-    /// фаза 4d) to the «system colors only» rule: a custom dynamic color —
-    /// dark `#121212`, light `#FFFFFF` — because no semantic system color
-    /// matches the mock in both appearances. `Type new task`'s placeholder
-    /// stays fill-less.
+    /// Interior of an unchecked checkbox. Owner-approved exception to the
+    /// «system colors only» rule: a custom dynamic color via
+    /// `NSColor(name:dynamicProvider:)` (the only such token). History:
+    /// 2026-12-11 Sketch had `#121212` on dark / white on light; 2026-12-12
+    /// (фаза 4d) that was pinned as the token. Later on 2026-12-12 the owner
+    /// rejected both Sketch values — dark `#121212` sits *below* the column
+    /// background `#1E1E1E` (must be lighter) and light `#FFFFFF` is invisible
+    /// on the near-white column — and delegated the choice («подбери фон для
+    /// нее пж»). Picked: dark `#333333` — noticeably lighter than the column
+    /// background `#1E1E1E`, the same quiet neutral plate tone the mock uses
+    /// for the header capsule fill; light `#E6E6E6` — clearly visible on the
+    /// white column and ≈ what `NSColor.systemFill` resolves to over white
+    /// (≈228), i.e. the system's own quiet fill, not an accent.
+    /// `Type new task`'s placeholder stays fill-less.
     public static let checkboxOffFill = NSColor(name: nil) { appearance in
         switch appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]) {
         case .darkAqua, .vibrantDark:
-            return NSColor(srgbRed: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1)
+            return NSColor(srgbRed: 0x33 / 255.0, green: 0x33 / 255.0, blue: 0x33 / 255.0, alpha: 1) // rgb(51, 51, 51)
         default:
-            return NSColor.white
+            return NSColor(srgbRed: 0xE6 / 255.0, green: 0xE6 / 255.0, blue: 0xE6 / 255.0, alpha: 1) // rgb(230, 230, 230)
         }
     }
     /// Live Sketch: both Active/False and Inactive/False use `#4D4D4D`
