@@ -70,15 +70,9 @@ final class InspectorViewController: NSViewController {
         toggleButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(content)
         root.addSubview(toggleButton)
         root.addSubview(closeButton)
-        root.addSubview(content)
-
-        let contentTop = content.topAnchor.constraint(
-            equalTo: root.safeAreaLayoutGuide.topAnchor,
-            constant: Layout.paneContentTop
-        )
-        contentTop.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             toggleButton.leadingAnchor.constraint(
@@ -103,26 +97,13 @@ final class InspectorViewController: NSViewController {
             closeButton.widthAnchor.constraint(equalToConstant: Layout.titlebarItemSize),
             closeButton.heightAnchor.constraint(equalToConstant: Layout.titlebarItemSize),
 
-            content.leadingAnchor.constraint(
-                equalTo: root.leadingAnchor,
-                constant: Layout.paneContentX
-            ),
-            content.trailingAnchor.constraint(
-                equalTo: root.trailingAnchor,
-                constant: -Layout.paneContentX
-            ),
-            contentTop,
-            // The detail content starts 20 pt below the titlebar buttons,
-            // exactly as in the mock (window y = 64), whatever the native
-            // titlebar height is.
-            content.topAnchor.constraint(
-                greaterThanOrEqualTo: toggleButton.bottomAnchor,
-                constant: Layout.paneTitlebarClearance
-            ),
-            content.bottomAnchor.constraint(
-                lessThanOrEqualTo: root.bottomAnchor,
-                constant: -Layout.paneContentTop
-            ),
+            // The scroll view fills the whole pane, under the titlebar
+            // buttons; the paddings live inside it, so content scrolls to the
+            // pane's edges instead of being cut at an inset line.
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.topAnchor.constraint(equalTo: root.topAnchor),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
 
         toggleButton.setAction { [weak self] in self?.onToggle?() }

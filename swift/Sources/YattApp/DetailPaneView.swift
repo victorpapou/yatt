@@ -79,9 +79,13 @@ final class DetailPaneView: NSView, NSTextFieldDelegate {
             document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             document.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor),
-            contentStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            // Below the titlebar buttons, as in the mock (y = 64).
+            contentStack.topAnchor.constraint(
+                equalTo: document.topAnchor,
+                constant: Layout.titlebarItemTop + Layout.titlebarItemSize + Layout.paneTitlebarClearance
+            ),
+            contentStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: Layout.paneContentX),
+            contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -Layout.paneContentX),
             contentStack.bottomAnchor.constraint(
                 equalTo: document.bottomAnchor, constant: -Layout.paneContentTop
             ),
