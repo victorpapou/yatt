@@ -322,6 +322,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         redoItem.target = self
         editMenu.addItem(redoItem)
+        // The standard text commands go down the responder chain (target nil):
+        // without them ⌘X/⌘C/⌘V/⌘A never reach the column editor or the
+        // search field, and a pasted image could not reach `paste(_:)`.
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
 
         let viewItem = NSMenuItem()
