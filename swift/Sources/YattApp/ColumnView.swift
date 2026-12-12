@@ -192,6 +192,20 @@ private final class ColumnScrollView: NSScrollView {
     }
 }
 
+/// Paints the checkboxes, tree lines, images and placeholder ABOVE the
+/// text view's own sublayers: TextKit 2 draws the selection highlight in a
+/// view over `NSTextView.draw(_:)`, so decorations painted there vanished
+/// under a selection (owner bug 2026-12-12). Takes no clicks.
+private final class DecorationOverlay: NSView {
+    weak var owner: ColumnTextView?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let owner, let context = NSGraphicsContext.current?.cgContext else { return }
+        owner.paintDecorations(in: dirtyRect, context: context)
+    }
+}
+
 final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerDelegate {
     let column: ColumnId
     private let store: BoardStore
@@ -288,6 +302,12 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         isHorizontallyResizable = false
         autoresizingMask = [.width]
         typingAttributes = attributes(forDepth: 0)
+
+        let overlay = DecorationOverlay(frame: bounds)
+        overlay.owner = self
+        overlay.autoresizingMask = [.width, .height]
+        self.overlay = overlay
+        addSubview(overlay)
     }
 
     // MARK: - TextKit 2 fragment factory
@@ -336,9 +356,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         // Images change neither the text nor the paragraph attributes when
         // their count keeps the same reserved height (1 → 2), so TextKit would
         // not repaint: do it here.
-        let imagesChanged = rows.map(\.images) != effective.map(\.images)
         rows = effective
-        if imagesChanged { needsDisplay = true }
+        // Rows drive the decorations: repaint them with the text, not on a
+        // later pass (checkboxes appeared late after Return).
+        overlay?.needsDisplay = true
         paragraphStarts = computeParagraphStarts(text)
         refreshHeight()
         // The echo of our own `Rename` has landed: nothing left to send.
@@ -756,6 +777,9 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
 
     func textDidChange(_ notification: Notification) {
         guard !isApplyingSnapshot else { return }
+        // Typing on a line that is not a task yet must show its checkbox
+        // now, not when the debounced create lands.
+        overlay?.needsDisplay = true
         paragraphStarts = computeParagraphStarts(string)
         refreshHeight()
         guard !hasMarkedText() else { return }
@@ -1477,13 +1501,88 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // visible paragraphs, then the Backlog placeholder label.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        drawDecorations(in: dirtyRect, context: context)
-        drawPlaceholder(context: context)
+        overlay?.setNeedsDisplay(dirtyRect)
         // Scrolling laid out more fragments: refine the height estimate so
         // the scrollbar thumb approaches its exact size (no forced layout).
         recordStrides()
         refreshHeight()
+    }
+
+    /// Created in `configure()`; `nil` while `NSTextView.init` runs.
+    private var overlay: DecorationOverlay?
+
+    /// Keep the overlay the topmost subview: TextKit adds its own content and
+    /// selection views lazily.
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if let overlay, subview !== overlay, overlay.superview === self {
+            addSubview(overlay, positioned: .above, relativeTo: nil)
+        }
+    }
+
+    override func setNeedsDisplay(_ invalidRect: NSRect) {
+        super.setNeedsDisplay(invalidRect)
+        overlay?.setNeedsDisplay(invalidRect)
+    }
+
+    override var needsDisplay: Bool {
+        didSet { if needsDisplay { overlay?.needsDisplay = true } }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        overlay?.needsDisplay = true
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        overlay?.needsDisplay = true
+        return ok
+    }
+
+    fileprivate func paintDecorations(in dirtyRect: NSRect, context: CGContext) {
+        drawDecorations(in: dirtyRect, context: context)
+        // After Return at the end the caret sits on TextKit's extra line,
+        // which has no paragraph yet: give it a checkbox too.
+        if !string.isEmpty, string.hasSuffix("\n"), window?.firstResponder === self,
+           let layoutManager = textLayoutManager
+        {
+            var last: NSTextLayoutFragment?
+            layoutManager.enumerateTextLayoutFragments(
+                from: layoutManager.documentRange.endLocation, options: [.reverse]
+            ) { fragment in
+                last = fragment
+                return false
+            }
+            if let last {
+                let origin = textContainerOrigin
+                let lineTop: CGFloat
+                if let extra = last.textLineFragments.last, extra.characterRange.length == 0 {
+                    lineTop = last.layoutFragmentFrame.minY + extra.typographicBounds.minY
+                } else {
+                    lineTop = last.layoutFragmentFrame.maxY
+                }
+                let rect = CGRect(
+                    x: origin.x + checkboxLead,
+                    y: origin.y + lineTop + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+                    width: Layout.checkboxSize, height: Layout.checkboxSize
+                )
+                drawCheckbox(rect, state: .unchecked, in: context)
+            }
+        }
+        // An empty column has no layout fragment at all: the caret's line
+        // still gets its checkbox while the column is focused.
+        if string.isEmpty, !showsPlaceholder, window?.firstResponder === self {
+            let origin = textContainerOrigin
+            let rect = CGRect(
+                x: origin.x + checkboxLead,
+                y: origin.y + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+                width: Layout.checkboxSize, height: Layout.checkboxSize
+            )
+            drawCheckbox(rect, state: .unchecked, in: context)
+        }
+        drawPlaceholder(context: context)
     }
 
     private func drawDecorations(in dirtyRect: NSRect, context: CGContext) {
@@ -1516,6 +1615,20 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                     },
                     in: context
                 )
+            } else if frame.maxY >= relativeRect.minY,
+                      let paragraph = self.paragraphIndex(for: fragment.rangeInElement.location),
+                      paragraph >= self.firstRowParagraph,
+                      paragraph - self.firstRowParagraph >= self.rows.count,
+                      self.window?.firstResponder === self
+            {
+                // A line being typed that is not a task yet (the caret in an
+                // empty column): show its checkbox right away.
+                let rect = CGRect(
+                    x: origin.x + self.checkboxLead,
+                    y: origin.y + frame.minY + (Typography.taskLineHeight - Layout.checkboxSize) / 2,
+                    width: Layout.checkboxSize, height: Layout.checkboxSize
+                )
+                self.drawCheckbox(rect, state: .unchecked, in: context)
             }
             return true
         }
