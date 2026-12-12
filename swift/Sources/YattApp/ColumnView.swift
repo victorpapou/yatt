@@ -161,7 +161,7 @@ extension NSAttributedString.Key {
 /// `lineHeight` прижимает текст к низу строки; `.baselineOffset` центрирует,
 /// но ломает межстрочный интервал, поэтому сдвигаем отрисовку фрагмента
 /// целиком: геометрия строк, переносы и интервалы не меняются.
-private final class CenteredTextLayoutFragment: NSTextLayoutFragment {
+final class CenteredTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at renderingOrigin: CGPoint, in context: CGContext) {
         // Shift by where TextKit actually put the baseline, not by a formula
         // of what it should have done: the formula left the text ~0.7 pt

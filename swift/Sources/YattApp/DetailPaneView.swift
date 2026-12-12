@@ -138,7 +138,7 @@ final class DetailPaneView: NSView {
 
 /// The body of a task page: ordinary text with pictures inside it, as in a
 /// markdown document. Saved after a short pause.
-final class PageBodyTextView: NSTextView {
+final class PageBodyTextView: NSTextView, NSTextLayoutManagerDelegate {
     private var store: BoardStore?
     private var taskId = ""
     private var timer: Timer?
@@ -184,7 +184,26 @@ final class PageBodyTextView: NSTextView {
         view.textContainer?.widthTracksTextView = true
         view.insertionPointColor = Palette.textPrimary
         view.typingAttributes = textAttributes
+        view.textLayoutManager?.delegate = view
         return view
+    }
+
+    /// Glyphs centred in their line, as in the column; a picture's line is
+    /// left alone.
+    nonisolated func textLayoutManager(
+        _ textLayoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in textElement: NSTextElement
+    ) -> NSTextLayoutFragment {
+        var hasPicture = false
+        if let text = (textElement as? NSTextParagraph)?.attributedString {
+            text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+                if value is PictureAttachment { hasPicture = true }
+            }
+        }
+        return hasPicture
+            ? NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
+            : CenteredTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
     }
 
     /// The task's row now: its section id changes when the task moves.
@@ -208,7 +227,7 @@ final class PageBodyTextView: NSTextView {
             if block.kind == "image" {
                 result.append(pictureText(PictureAttachment(block: block)))
             } else {
-                result.append(NSAttributedString(string: block.text, attributes: textAttributes))
+                result.append(PageLists.shown(block.text, attributes: textAttributes))
             }
         }
         return result
@@ -252,7 +271,11 @@ final class PageBodyTextView: NSTextView {
             if piece.isEmpty || (afterPicture && beforePicture && piece == "\n") { return }
             if afterPicture, piece.hasPrefix("\n") { piece.removeFirst() }
             if beforePicture, piece.hasSuffix("\n") { piece.removeLast() }
-            result.append(PageItem(block: "", text: piece))
+            let found = text.range(of: piece, options: [], range: NSRange(location: start, length: end - start))
+            let source = piece.isEmpty || found.location == NSNotFound
+                ? piece
+                : textStorage.map { PageLists.markdown($0.attributedSubstring(from: found)) } ?? piece
+            result.append(PageItem(block: "", text: source))
         }
         for (location, picture) in pictures {
             paragraph(to: location, beforePicture: true)
@@ -267,12 +290,14 @@ final class PageBodyTextView: NSTextView {
     /// Takes the stored body, unless an edit is still waiting to be saved.
     func reload() {
         guard timer == nil, !hasMarkedText() else { return }
+        let stored = blocks.map {
+            $0.kind == "image" ? PageItem(block: $0.id, text: "") : PageItem(block: "", text: $0.text)
+        }
+        if items == stored { return }
         let fresh = Self.render(blocks)
-        let shown = pictures.map(\.picture.blockId)
-        let stored = blocks.filter { $0.kind == "image" }.map(\.id)
-        if fresh.string == string, shown == stored { return }
         let selection = selectedRange()
         textStorage?.setAttributedString(fresh)
+        restyle()
         setSelectedRange(NSRange(location: min(selection.location, fresh.length), length: 0))
         needsDisplay = true
         NotificationCenter.default.post(name: NSText.didChangeNotification, object: self)
@@ -298,11 +323,124 @@ final class PageBodyTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        if !hasMarkedText() {
+            formatMarker()
+            restyle()
+        }
         needsDisplay = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.flush() }
         }
+    }
+
+    // MARK: - Lists
+
+    private var caretLine: NSRange {
+        (string as NSString).lineRange(for: NSRange(location: selectedRange().location, length: 0))
+    }
+
+    /// Typing `- `, `[] ` or `[ ] ` at the start of a line turns it into a
+    /// bullet or a checkbox.
+    private func formatMarker() {
+        guard let textStorage, selectedRange().length == 0 else { return }
+        let line = caretLine
+        let typed = (string as NSString).substring(
+            with: NSRange(location: line.location, length: selectedRange().location - line.location)
+        )
+        let replacement: NSAttributedString
+        if typed.range(of: "^(•  |- )?\\[[ xX]?\\] $", options: .regularExpression) != nil {
+            replacement = PageLists.box(checked: typed.lowercased().contains("x"), attributes: Self.textAttributes)
+        } else if typed == "- " || typed == "* " {
+            replacement = NSAttributedString(string: PageLists.bullet, attributes: Self.textAttributes)
+        } else {
+            return
+        }
+        textStorage.replaceCharacters(
+            in: NSRange(location: line.location, length: typed.utf16.count), with: replacement
+        )
+        setSelectedRange(NSRange(location: line.location + replacement.length, length: 0))
+    }
+
+    /// List items hang their wrapped lines under the text and sit closer
+    /// together than paragraphs.
+    private func restyle() {
+        guard let textStorage else { return }
+        let text = textStorage.string as NSString
+        var start = 0
+        textStorage.beginEditing()
+        while start < text.length {
+            let line = text.lineRange(for: NSRange(location: start, length: 0))
+            if !(textStorage.attribute(.attachment, at: start, effectiveRange: nil) is PictureAttachment),
+               let base = Self.textAttributes[.paragraphStyle] as? NSParagraphStyle,
+               let style = base.mutableCopy() as? NSMutableParagraphStyle
+            {
+                if let marker = PageLists.marker(textStorage, at: start) {
+                    style.headIndent = textStorage.attributedSubstring(
+                        from: NSRange(location: start, length: marker.length)
+                    ).size().width
+                    style.paragraphSpacing = 4
+                }
+                textStorage.addAttribute(.paragraphStyle, value: style, range: line)
+            }
+            start = NSMaxRange(line)
+        }
+        textStorage.endEditing()
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard let textStorage, selectedRange().length == 0,
+              let marker = PageLists.marker(textStorage, at: caretLine.location)
+        else {
+            super.insertNewline(sender)
+            return
+        }
+        let line = caretLine
+        let content = (string as NSString).substring(with: line).trimmingCharacters(in: .newlines)
+        // Return on an empty item ends the list.
+        if content.utf16.count <= marker.length {
+            insertText("", replacementRange: NSRange(location: line.location, length: content.utf16.count))
+            return
+        }
+        let next = NSMutableAttributedString(string: "\n", attributes: Self.textAttributes)
+        next.append(marker.next.map { NSAttributedString(string: $0, attributes: Self.textAttributes) }
+            ?? PageLists.box(checked: false, attributes: Self.textAttributes))
+        insertText(next, replacementRange: selectedRange())
+    }
+
+    /// ⌫ right after a marker removes the whole marker.
+    override func deleteBackward(_ sender: Any?) {
+        let caret = selectedRange()
+        let start = caretLine.location
+        if caret.length == 0, let textStorage, let marker = PageLists.marker(textStorage, at: start),
+           caret.location == start + marker.length
+        {
+            insertText("", replacementRange: NSRange(location: start, length: marker.length))
+            return
+        }
+        super.deleteBackward(sender)
+    }
+
+    /// A click on a checkbox ticks it.
+    private func toggleBox(at point: NSPoint) -> Bool {
+        guard let textStorage, textStorage.length > 0 else { return false }
+        let index = characterIndexForInsertion(at: point)
+        let line = (string as NSString).lineRange(for: NSRange(location: min(index, textStorage.length), length: 0))
+        guard line.location < textStorage.length, index - line.location <= 1,
+              let box = textStorage.attribute(.attachment, at: line.location, effectiveRange: nil)
+                as? PageLists.CheckAttachment,
+              let window
+        else { return false }
+        let rect = window.convertFromScreen(firstRect(
+            forCharacterRange: NSRange(location: line.location, length: 1), actualRange: nil
+        ))
+        guard convert(rect, from: nil).insetBy(dx: -3, dy: -3).contains(point) else { return false }
+        let ticked = NSMutableAttributedString(attachment: PageLists.CheckAttachment(checked: !box.checked))
+        ticked.addAttributes(Self.textAttributes, range: NSRange(location: 0, length: 1))
+        textStorage.replaceCharacters(in: NSRange(location: line.location, length: 1), with: ticked)
+        didChangeText()
+        flush()
+        return true
     }
 
     override func resignFirstResponder() -> Bool {
@@ -348,6 +486,7 @@ final class PageBodyTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if toggleBox(at: convert(event.locationInWindow, from: nil)) { return }
         guard let window, let hit = picture(at: convert(event.locationInWindow, from: nil)) else {
             super.mouseDown(with: event)
             return
@@ -457,7 +596,7 @@ final class PageBodyTextView: NSTextView {
                 .font: NSFont.systemFont(ofSize: Typography.taskSize),
                 .foregroundColor: Palette.textPlaceholder,
             ]
-        ).draw(at: NSPoint(x: 0, y: 2))
+        ).draw(at: NSPoint(x: 0, y: 3))
     }
 }
 

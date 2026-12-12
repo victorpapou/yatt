@@ -73,6 +73,34 @@ final class TaskPageTests: XCTestCase {
         XCTAssertEqual(shape(), ["до\nпосле"])
     }
 
+    func test_lists_continue_and_are_stored_as_markdown() throws {
+        defer { SharedBoardFixture.clearBoard() }
+        let editor = try page()
+        let store = SharedBoardFixture.store
+        let taskId = try XCTUnwrap(editor.pageTaskId)
+        let body = PageBodyTextView.make(store: store, taskId: taskId)
+        body.reload()
+        func type(_ text: String) {
+            for character in text {
+                if character == "\n" {
+                    body.insertNewline(nil)
+                } else {
+                    body.insertText(String(character), replacementRange: body.selectedRange())
+                }
+            }
+        }
+        type("- one\ntwo\n\n1. a\nb\n\n- [ ] do\nnext")
+        body.flush()
+        let id = store.snapshot(.inProgress).first { $0.taskId == taskId }!.id
+        XCTAssertEqual(
+            store.core.page(id: id).map(\.text),
+            ["- one\n- two\n1. a\n2. b\n- [ ] do\n- [ ] next"]
+        )
+        let again = PageBodyTextView.make(store: store, taskId: taskId)
+        again.reload()
+        XCTAssertEqual(again.string, body.string)
+    }
+
     func test_return_at_the_title_end_makes_a_first_subtask() throws {
         defer { SharedBoardFixture.clearBoard() }
         let view = try page()
