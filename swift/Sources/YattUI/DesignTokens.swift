@@ -11,6 +11,10 @@ public enum Palette {
     public static let divider = NSColor.separatorColor
     public static let dividerStrong = NSColor.separatorColor
     public static let textPrimary = NSColor.labelColor
+    /// Sketch «Картинка»: the thin dark line just outside the image (#121212).
+    public static let imageHair = NSColor(srgbRed: 0x12 / 255, green: 0x12 / 255, blue: 0x12 / 255, alpha: 1)
+    /// Sketch «Картинка»: the light rim inside the image edge (#ffffff40).
+    public static let imageRim = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0x40 / 255)
     public static let textTitle = NSColor.labelColor
     public static let textSecondary = NSColor.tertiaryLabelColor
     /// Sketch: placeholder "Type new task" (7C85A125, `#8a8a8a`).
@@ -162,7 +166,12 @@ public enum Layout {
     /// Sketch Image: one image 120×56, radius 12, 2 pt border in the card colour.
     public static let imageSingleSize = CGSize(width: 120, height: 56)
     public static let imageRadius: CGFloat = 12
+    /// Sketch «Картинка» (2026-12-12): three borders, bottom to top — 2 pt
+    /// Outside in the window fill (#1e1e1e), 0.5 pt Outside #121212, 1 pt
+    /// Inside white 25% (#ffffff40); all Normal blend.
     public static let imageBorderWidth: CGFloat = 2
+    public static let imageHairWidth: CGFloat = 0.5
+    public static let imageRimWidth: CGFloat = 1
     /// Sketch Image Copy: three and more images as a stack of 82×40, radius 8,
     /// front one straight, the others turned +6° and −5°.
     public static let imageStackSize = CGSize(width: 82, height: 40)

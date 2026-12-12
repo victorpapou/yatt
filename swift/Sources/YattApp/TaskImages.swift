@@ -50,6 +50,18 @@ enum TaskImages {
         }
     }
 
+    /// A ring of `width` just outside `rect` (corner radius grows with it).
+    private static func ring(_ rect: CGRect, radius: CGFloat, width: CGFloat, color: NSColor) {
+        let path = NSBezierPath(
+            roundedRect: rect.insetBy(dx: -width, dy: -width),
+            xRadius: radius + width, yRadius: radius + width
+        )
+        path.append(NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius))
+        path.windingRule = .evenOdd
+        color.setFill()
+        path.fill()
+    }
+
     private static func drawImage(
         _ path: String, in rect: CGRect, radius: CGFloat, background: NSColor, context: CGContext
     ) {
@@ -73,11 +85,19 @@ enum TaskImages {
             NSColor.quaternaryLabelColor.setFill()
             rect.fill()
         }
-        // The 2 pt ring in the card colour: stroke twice as wide, the outer half is clipped away.
-        background.setStroke()
-        shape.lineWidth = Layout.imageBorderWidth * 2
-        shape.stroke()
         NSGraphicsContext.restoreGraphicsState()
+        // Sketch «Картинка»: the rings sit Outside the image (it keeps its
+        // whole frame): 2 pt in the window fill, then 0.5 pt #121212 on top,
+        // and a 1 pt rim Inside in white 25%.
+        ring(rect, radius: radius, width: Layout.imageBorderWidth, color: background)
+        ring(rect, radius: radius, width: Layout.imageHairWidth, color: Palette.imageHair)
+        let rim = NSBezierPath(
+            roundedRect: rect.insetBy(dx: Layout.imageRimWidth / 2, dy: Layout.imageRimWidth / 2),
+            xRadius: radius - Layout.imageRimWidth / 2, yRadius: radius - Layout.imageRimWidth / 2
+        )
+        rim.lineWidth = Layout.imageRimWidth
+        Palette.imageRim.setStroke()
+        rim.stroke()
     }
 
     /// Image files on the pasteboard, or the pasted image bytes written to a

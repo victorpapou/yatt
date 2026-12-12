@@ -1305,7 +1305,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
                     x: origin.x + textLead + depth * Layout.nestingStep,
                     y: origin.y + textHeight + Layout.imageGap
                 ),
-                background: Palette.contentBG,
+                background: Palette.windowBG,
                 in: context
             )
         }
