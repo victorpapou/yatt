@@ -51,7 +51,11 @@ final class TaskDrag {
         var mouse = event.locationInWindow
         var cancelled = false
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic, .keyDown]) {
-            if next.type == .leftMouseUp { break }
+            if next.type == .leftMouseUp {
+                // Where it was let go counts, even with no move in between.
+                follow(next.locationInWindow, root: root)
+                break
+            }
             if next.type == .keyDown {
                 guard next.keyCode == 53 else { continue }
                 cancelled = true
@@ -86,7 +90,7 @@ final class TaskDrag {
                     origin = (lanes.count, views.count)
                     continue
                 }
-                let view = NSImageView(frame: block.frame.offsetBy(dx: 0, dy: -top))
+                let view = NSImageView(frame: block.frame.offsetBy(dx: -1, dy: -top))
                 view.image = image
                 view.imageScaling = .scaleNone
                 views.append((block, view))
@@ -128,7 +132,7 @@ final class TaskDrag {
             let top = lane.editor.blocksTop
             let total = lane.blocks.reduce(height) { $0 + $1.block.frame.height }
             lane.stage.frame = NSRect(
-                x: 0, y: top, width: lane.editor.bounds.width,
+                x: 1, y: top, width: lane.editor.bounds.width - 2,
                 height: max(lane.editor.bounds.height - top, total + 40)
             )
             arrange(index, animated: false)
@@ -148,7 +152,7 @@ final class TaskDrag {
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             for (index, item) in lanes[lane].blocks.enumerated() {
                 if let target, target.lane == lane, target.index == index { y += height }
-                let point = NSPoint(x: 0, y: y)
+                let point = NSPoint(x: -1, y: y)
                 if animated {
                     item.view.animator().setFrameOrigin(point)
                 } else {
