@@ -236,3 +236,26 @@
   колонке (`drawDecorations`), перенести в базу, не дублировать.
 - Резерв высоты под картинки через `paragraphSpacing`: при изменении ширины
   панели высоты картинок меняются → пересчитывать атрибуты на `frame` change.
+
+## 8. Как у других (публичные источники, 2026-12-12)
+
+- **Notion, модель данных** ([блог](https://www.notion.com/blog/data-model-behind-notion)):
+  всё — блок с id и типом; блок хранит массив id детей («указатели вниз»);
+  страница — тоже блок. Правки идут операциями над блоками, не снимками.
+  Их публичный API — JSON, потому что markdown «недостаточно выразителен».
+  → У нас то же: страница = блоки с id, подзадача = задача со своей страницей.
+- **Notion MCP** ([инструменты](https://developers.notion.com/docs/mcp-supported-tools.md),
+  [сервер](https://github.com/makenotion/notion-mcp-server)): чтение страницы
+  отдаётся «расширенным markdown» (своя спецификация как MCP-ресурс), запись —
+  markdown: `replace_content` (вся страница) или `update_content` (найти и
+  заменить). Точечная правка по id блоков есть в сторонних серверах
+  (`include_block_ids`, `update_block`).
+  → Берём: markdown на чтение/запись + описание нашего диалекта как
+  MCP-ресурс (из реестра блоков); `replace_block` по id **и** «найти и
+  заменить» как запасной путь.
+- **Linear** ([Scaling the Linear Sync Engine](https://linear.app/now/scaling-the-linear-sync-engine),
+  [разбор](https://github.com/Aslam97/reverse-linear-sync-engine)):
+  не CRDT, а свой движок: локальный граф объектов в памяти + IndexedDB,
+  сервер — источник порядка транзакций, undo/redo на клиенте.
+  → Нам ближе Yjs: локальный-first без сервера и слияние офлайн-правок;
+  при вебе сервер Yjs лишь пересылает изменения.
