@@ -15,27 +15,8 @@ final class DetailPaneView: NSView {
     /// Esc in the page: the caret goes back to the board.
     var onEscape: (() -> Void)?
 
-    private func send(_ store: BoardStore?, taskId: String, _ command: (String) -> Command) {
-        guard let store, let id = Self.rowId(store, taskId) else { return }
-        do {
-            try store.dispatch([command(id)])
-        } catch {
-            NSSound.beep()
-            store.reloadAll()
-        }
-    }
-
     fileprivate static func rowId(_ store: BoardStore, _ taskId: String) -> String? {
         ColumnId.all.lazy.compactMap { store.snapshot($0).first { $0.taskId == taskId }?.id }.first
-    }
-
-    /// A picture let go at `y` (window coordinates) lands before the first
-    /// other picture whose middle is below it.
-    private func drop(_ image: PaneImageView, at y: CGFloat, store: BoardStore?, taskId: String) {
-        let others = contentStack.arrangedSubviews.compactMap { $0 as? PaneImageView }
-            .filter { $0 !== image }
-        let before = others.first { $0.convert($0.bounds, to: nil).midY < y }?.blockId
-        send(store, taskId: taskId) { .moveBlock(id: $0, block: image.blockId, before: before) }
     }
 
     private func scrollToTop() {
@@ -124,7 +105,7 @@ final class DetailPaneView: NSView {
         }
         host.reload()
 
-        // Plain text of the page, under the subtasks.
+        // The page body (text with pictures), under the subtasks.
         let bodyHost = body ?? PageBodyHost(store: store, taskId: taskId)
         body = bodyHost
         if bodyHost.superview == nil {
@@ -143,46 +124,6 @@ final class DetailPaneView: NSView {
             editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         }
 
-        // Pictures go down the page one under another, full width, after the
-        // text: the newest is always last. Views are kept by block id, so a
-        // reorder slides them to their new places.
-        let blocks = bodyHost.rowId.map { store.core.page(id: $0) }?.filter { $0.kind == "image" } ?? []
-        let old = contentStack.arrangedSubviews.compactMap { $0 as? PaneImageView }
-        let views = blocks.compactMap { block in
-            old.first { $0.blockId == block.id } ?? PaneImageView(block: block)
-        }
-        bodyHost.minLines = views.isEmpty ? 3 : 1
-        if old.map(\.blockId) != views.map(\.blockId) {
-            let animated = sameTask && !old.isEmpty && window != nil
-            if animated { layoutSubtreeIfNeeded() }
-            old.forEach {
-                contentStack.removeArrangedSubview($0)
-                if !views.contains($0) { $0.removeFromSuperview() }
-            }
-            for view in views {
-                view.onDelete = { [weak self, weak store] image in
-                    self?.send(store, taskId: taskId) {
-                        .removeImage(id: $0, assetId: image.assetId)
-                    }
-                }
-                view.onDrop = { [weak self, weak store] image, y in
-                    self?.drop(image, at: y, store: store, taskId: taskId)
-                }
-                view.onEscape = { [weak self] in self?.onEscape?() }
-                contentStack.addArrangedSubview(view)
-                if view.widthConstraint == nil {
-                    view.widthConstraint = view.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
-                }
-                view.widthConstraint?.isActive = true
-            }
-            if animated {
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.25
-                    context.allowsImplicitAnimation = true
-                    layoutSubtreeIfNeeded()
-                }
-            }
-        }
         host.editor.onEscape = { [weak self] in self?.onEscape?() }
         bodyHost.text.onEscape = { [weak self] in self?.onEscape?() }
         if !sameTask { scrollToTop() }
@@ -193,12 +134,38 @@ final class DetailPaneView: NSView {
     var bodyEditor: PageBodyTextView? { body?.text }
 }
 
-/// The ordinary text of a task page: several lines, saved after a short pause.
+/// The body of a task page: ordinary text with pictures inside it, as in a
+/// markdown document. Saved after a short pause.
 final class PageBodyTextView: NSTextView {
     private var store: BoardStore?
     private var taskId = ""
     private var timer: Timer?
     var onMoveUpPastStart: (() -> Void)?
+    var onEscape: (() -> Void)?
+
+    private static let textAttributes: [NSAttributedString.Key: Any] = {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = Typography.taskLineHeight
+        paragraph.maximumLineHeight = Typography.taskLineHeight
+        return [
+            .font: NSFont.systemFont(ofSize: Typography.taskSize),
+            .foregroundColor: Palette.textPrimary,
+            .paragraphStyle: paragraph,
+        ]
+    }()
+
+    /// A picture's line takes the picture's height, not the text's.
+    private static func pictureText(_ picture: PictureAttachment) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacing = 8
+        paragraph.paragraphSpacingBefore = 8
+        let text = NSMutableAttributedString(attachment: picture)
+        text.addAttributes(
+            [.font: NSFont.systemFont(ofSize: Typography.taskSize), .paragraphStyle: paragraph],
+            range: NSRange(location: 0, length: text.length)
+        )
+        return text
+    }
 
     static func make(store: BoardStore, taskId: String) -> PageBodyTextView {
         let view = PageBodyTextView(usingTextLayoutManager: true)
@@ -212,16 +179,7 @@ final class PageBodyTextView: NSTextView {
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
         view.insertionPointColor = Palette.textPrimary
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = Typography.taskLineHeight
-        paragraph.maximumLineHeight = Typography.taskLineHeight
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: Typography.taskSize),
-            .foregroundColor: Palette.textPrimary,
-            .paragraphStyle: paragraph,
-        ]
-        view.typingAttributes = attributes
-        view.defaultParagraphStyle = paragraph
+        view.typingAttributes = textAttributes
         return view
     }
 
@@ -230,60 +188,104 @@ final class PageBodyTextView: NSTextView {
         store.flatMap { DetailPaneView.rowId($0, taskId) }
     }
 
-    var onEscape: (() -> Void)?
-
-    override func cancelOperation(_ sender: Any?) { onEscape?() }
-
-    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(paste(_:)),
-           NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil
-        {
-            return true
-        }
-        return super.validateUserInterfaceItem(item)
+    private var blocks: [PageBlock] {
+        guard let rowId, let store else { return [] }
+        return store.core.page(id: rowId).filter { $0.kind == "paragraph" || $0.kind == "image" }
     }
 
-    /// ⌘V with a picture adds it to the page; text pastes as text.
-    override func paste(_ sender: Any?) {
-        guard !hasMarkedText(), let rowId, let store,
-              let files = TaskImages.pasteboardImageFiles(.general)
-        else {
-            super.paste(sender)
-            return
-        }
-        flush()
-        for path in files.paths {
-            do {
-                try store.dispatch([.addImage(id: rowId, path: path)])
-            } catch {
-                NSSound.beep()
+    // MARK: - Page <-> text
+
+    /// The stored blocks as one text: every block on its own lines, a picture
+    /// as an attachment character.
+    private static func render(_ blocks: [PageBlock]) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for (index, block) in blocks.enumerated() {
+            if index > 0 { result.append(NSAttributedString(string: "\n", attributes: textAttributes)) }
+            if block.kind == "image" {
+                result.append(pictureText(PictureAttachment(block: block)))
+            } else {
+                result.append(NSAttributedString(string: block.text, attributes: textAttributes))
             }
         }
-        files.cleanup()
+        return result
     }
 
-    private var stored: String {
-        guard let rowId, let store else { return "" }
-        return store.core.page(id: rowId).first { $0.kind == "paragraph" }?.text ?? ""
+    private var pictures: [(location: Int, picture: PictureAttachment)] {
+        guard let textStorage else { return [] }
+        var found: [(Int, PictureAttachment)] = []
+        textStorage.enumerateAttribute(
+            .attachment, in: NSRange(location: 0, length: textStorage.length)
+        ) { value, range, _ in
+            if let picture = value as? PictureAttachment { found.append((range.location, picture)) }
+        }
+        return found
     }
 
-    /// Takes the stored text, unless an edit is still waiting to be saved.
+    /// Text typed against a picture goes to its own line.
+    private func separatePictures() {
+        guard let textStorage else { return }
+        let newline = NSAttributedString(string: "\n", attributes: Self.textAttributes)
+        for (location, _) in pictures.reversed() {
+            let text = textStorage.string as NSString
+            if location + 1 < text.length, text.character(at: location + 1) != 10 {
+                textStorage.insert(newline, at: location + 1)
+            }
+            if location > 0, text.character(at: location - 1) != 10 {
+                textStorage.insert(newline, at: location)
+            }
+        }
+    }
+
+    /// The text cut back into page items.
+    private var items: [PageItem] {
+        let text = string as NSString
+        var result: [PageItem] = []
+        var start = 0
+        var afterPicture = false
+        func paragraph(to end: Int, beforePicture: Bool) {
+            var piece = text.substring(with: NSRange(location: start, length: end - start))
+            // Nothing but the separator means there is no paragraph here.
+            if piece.isEmpty || (afterPicture && beforePicture && piece == "\n") { return }
+            if afterPicture, piece.hasPrefix("\n") { piece.removeFirst() }
+            if beforePicture, piece.hasSuffix("\n") { piece.removeLast() }
+            result.append(PageItem(block: "", text: piece))
+        }
+        for (location, picture) in pictures {
+            paragraph(to: location, beforePicture: true)
+            result.append(PageItem(block: picture.blockId, text: ""))
+            start = location + 1
+            afterPicture = true
+        }
+        paragraph(to: text.length, beforePicture: false)
+        return result
+    }
+
+    /// Takes the stored body, unless an edit is still waiting to be saved.
     func reload() {
         guard timer == nil, !hasMarkedText() else { return }
-        let text = stored
-        if text != string {
-            textStorage?.setAttributedString(NSAttributedString(string: text, attributes: typingAttributes))
-            needsDisplay = true
-        }
+        let fresh = Self.render(blocks)
+        let shown = pictures.map(\.picture.blockId)
+        let stored = blocks.filter { $0.kind == "image" }.map(\.id)
+        if fresh.string == string, shown == stored { return }
+        let selection = selectedRange()
+        textStorage?.setAttributedString(fresh)
+        setSelectedRange(NSRange(location: min(selection.location, fresh.length), length: 0))
+        needsDisplay = true
+        NotificationCenter.default.post(name: NSText.didChangeNotification, object: self)
     }
 
     func flush() {
         guard timer != nil else { return }
         timer?.invalidate()
         timer = nil
-        guard let rowId, let store, string != stored else { return }
+        save()
+    }
+
+    private func save() {
+        guard let rowId, let store else { return }
+        separatePictures()
         do {
-            try store.dispatch([.setPageText(id: rowId, text: string)])
+            try store.dispatch([.setPageContent(id: rowId, items: items)])
         } catch {
             NSSound.beep()
             store.reloadAll()
@@ -301,13 +303,145 @@ final class PageBodyTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         flush()
-        return super.resignFirstResponder()
+        let done = super.resignFirstResponder()
+        markPictures(selected: false)
+        return done
     }
+
+    // MARK: - Selection, keys
+
+    override func setSelectedRanges(
+        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool
+    ) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        typingAttributes = Self.textAttributes
+        markPictures(selected: true)
+    }
+
+    /// Selected pictures shake, as in the column.
+    private func markPictures(selected: Bool) {
+        let range = selectedRange()
+        for (location, picture) in pictures {
+            picture.view?.isSelected = selected && NSLocationInRange(location, range)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
 
     override func moveUp(_ sender: Any?) {
         let before = selectedRange()
         super.moveUp(sender)
         if before.location == 0, before.length == 0 { onMoveUpPastStart?() }
+    }
+
+    // MARK: - Pictures: click, drag, paste
+
+    private func picture(at point: NSPoint) -> (location: Int, picture: PictureAttachment)? {
+        pictures.first { entry in
+            guard let view = entry.picture.view, view.window != nil else { return false }
+            return view.convert(view.bounds, to: self).contains(point)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window, let hit = picture(at: convert(event.locationInWindow, from: nil)) else {
+            super.mouseDown(with: event)
+            return
+        }
+        window.makeFirstResponder(self)
+        setSelectedRange(NSRange(location: hit.location, length: 1))
+        var dragged = false
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp {
+                if dragged {
+                    movePicture(at: hit.location, to: characterIndexForInsertion(at: convert(next.locationInWindow, from: nil)))
+                }
+                break
+            }
+            if !dragged, abs(next.locationInWindow.y - event.locationInWindow.y) < 4 { continue }
+            dragged = true
+            NSCursor.closedHand.set()
+            autoscroll(with: next)
+        }
+    }
+
+    /// Moves the picture at `location` to the line boundary nearest `target`.
+    func movePicture(at location: Int, to target: Int) {
+        guard let textStorage, location < textStorage.length else { return }
+        let text = textStorage.string as NSString
+        let line = text.lineRange(for: NSRange(location: min(target, text.length), length: 0))
+        var destination = target - line.location > line.length / 2 ? NSMaxRange(line) : line.location
+        // The picture leaves with one of its separators.
+        var source = NSRange(location: location, length: 1)
+        if NSMaxRange(source) < text.length, text.character(at: NSMaxRange(source)) == 10 {
+            source.length += 1
+        } else if source.location > 0, text.character(at: source.location - 1) == 10 {
+            source = NSRange(location: source.location - 1, length: 2)
+        }
+        if destination >= source.location, destination <= NSMaxRange(source) { return }
+        let moved = NSMutableAttributedString(
+            attributedString: textStorage.attributedSubstring(from: NSRange(location: location, length: 1))
+        )
+        if destination > source.location { destination -= source.length }
+        textStorage.beginEditing()
+        textStorage.deleteCharacters(in: source)
+        let newline = NSAttributedString(string: "\n", attributes: Self.textAttributes)
+        let rest = textStorage.string as NSString
+        if destination == rest.length, rest.length > 0, rest.character(at: rest.length - 1) != 10 {
+            moved.insert(newline, at: 0)
+        } else if destination < rest.length {
+            moved.append(newline)
+        }
+        textStorage.insert(moved, at: destination)
+        textStorage.endEditing()
+        didChangeText()
+        flush()
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)),
+           NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil
+        {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    /// ⌘V with a picture puts it at the caret; text pastes as text.
+    override func paste(_ sender: Any?) {
+        guard !hasMarkedText(), let files = TaskImages.pasteboardImageFiles(.general) else {
+            super.paste(sender)
+            return
+        }
+        insertPictures(paths: files.paths)
+        files.cleanup()
+    }
+
+    func insertPictures(paths: [String]) {
+        guard let store else { return }
+        for path in paths {
+            flush()
+            let caret = selectedRange()
+            let known = Set(blocks.map(\.id))
+            guard let rowId else { return }
+            do {
+                try store.dispatch([.addImage(id: rowId, path: path)])
+            } catch {
+                NSSound.beep()
+                continue
+            }
+            // The core appends it; move it to the caret.
+            guard let added = blocks.first(where: { !known.contains($0.id) }) else { continue }
+            let end = pictures.first { $0.picture.blockId == added.id }?.location
+            setSelectedRange(caret)
+            if let end {
+                // Already shown at the end by the refresh: take it from there.
+                movePicture(at: end, to: caret.location)
+            } else {
+                insertText(Self.pictureText(PictureAttachment(block: added)), replacementRange: caret)
+                flush()
+            }
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -323,14 +457,119 @@ final class PageBodyTextView: NSTextView {
     }
 }
 
+/// A picture inside the page text: the full line width, its own proportions.
+final class PictureAttachment: NSTextAttachment {
+    let blockId: String
+    let pictureView: PictureView?
+    var view: PictureView? { pictureView }
+
+    @MainActor
+    init(block: PageBlock) {
+        blockId = block.id
+        let loaded = TaskImages.thumbnail(block.path)
+        pictureView = loaded.map(PictureView.init)
+        super.init(data: nil, ofType: nil)
+        allowsTextAttachmentView = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewProvider(
+        for parentView: NSView?, location: any NSTextLocation, textContainer: NSTextContainer?
+    ) -> NSTextAttachmentViewProvider? {
+        let provider = PictureProvider(
+            textAttachment: self, parentView: parentView,
+            textLayoutManager: textContainer?.textLayoutManager, location: location
+        )
+        provider.tracksTextAttachmentViewBounds = true
+        return provider
+    }
+}
+
+private final class PictureProvider: NSTextAttachmentViewProvider {
+    override func loadView() {
+        nonisolated(unsafe) let picture = textAttachment as? PictureAttachment
+        nonisolated(unsafe) var result: NSView?
+        MainActor.assumeIsolated { result = picture?.pictureView ?? NSView() }
+        view = result
+    }
+
+    override func attachmentBounds(
+        for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
+        textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint
+    ) -> CGRect {
+        nonisolated(unsafe) let picture = textAttachment as? PictureAttachment
+        let size = MainActor.assumeIsolated {
+            picture?.pictureView?.image.size ?? NSSize(width: 1, height: 1)
+        }
+        let width = max(1, proposedLineFragment.width - position.x)
+        return CGRect(x: 0, y: 0, width: width, height: floor(width * size.height / max(size.width, 1)))
+    }
+}
+
+/// Draws one picture, rounded like the column's; shakes while selected.
+final class PictureView: NSView {
+    let image: NSImage
+    var isSelected = false {
+        didSet {
+            guard isSelected != oldValue else { return }
+            needsDisplay = true
+            shake()
+        }
+    }
+
+    init(image: NSImage) {
+        self.image = image
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private func shake() {
+        layer?.removeAnimation(forKey: "shake")
+        guard isSelected, bounds.width > 0 else { return }
+        let angle = min(0.008, 2 / bounds.width)
+        let values = [-1, 1, -1].map { (sign: CGFloat) -> NSValue in
+            var transform = CATransform3DMakeTranslation(bounds.midX, bounds.midY, 0)
+            transform = CATransform3DRotate(transform, sign * angle, 0, 0, 1)
+            return NSValue(caTransform3D: CATransform3DTranslate(transform, -bounds.midX, -bounds.midY, 0))
+        }
+        let animation = CAKeyframeAnimation(keyPath: "transform")
+        animation.values = values
+        animation.duration = 0.14
+        animation.repeatCount = .infinity
+        layer?.add(animation, forKey: "shake")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        TaskImages.continuous(bounds, Layout.imageRadius).addClip()
+        image.draw(
+            in: bounds, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver,
+            fraction: 1, respectFlipped: true, hints: nil
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        if isSelected {
+            let ring = TaskImages.continuous(bounds.insetBy(dx: 1.5, dy: 1.5), Layout.imageRadius - 1.5)
+            ring.lineWidth = 3
+            NSColor.controlAccentColor.setStroke()
+            ring.stroke()
+        }
+    }
+}
+
 /// Sizes the body text inside the pane's stack: width from the layout, height
 /// from the text.
 private final class PageBodyHost: NSView {
     let text: PageBodyTextView
 
     var rowId: String? { text.rowId }
-    /// Room to click into: less when pictures follow the text.
-    var minLines: CGFloat = 3 { didSet { textChanged() } }
 
     init(store: BoardStore, taskId: String) {
         text = PageBodyTextView.make(store: store, taskId: taskId)
@@ -353,7 +592,7 @@ private final class PageBodyHost: NSView {
         var height = ceil(manager.usageBoundsForTextContainer.maxY)
         // The empty last line has no fragment of its own.
         if text.string.hasSuffix("\n") { height += Typography.taskLineHeight }
-        return max(Typography.taskLineHeight * minLines, height)
+        return max(Typography.taskLineHeight * 3, height)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -420,123 +659,5 @@ private final class PageEditorHost: NSView {
     func reload() {
         editor.apply(rows: editor.fetchRows())
         needsLayout = true
-    }
-}
-
-/// One picture of the page: full width, its own proportions, rounded like the
-/// pictures in the column. A click selects it (it shakes), ⌫ removes it, a
-/// drag moves it among the others.
-private final class PaneImageView: NSView {
-    let blockId: String
-    let assetId: String
-    private let image: NSImage
-    var widthConstraint: NSLayoutConstraint?
-    var onDelete: ((PaneImageView) -> Void)?
-    var onDrop: ((PaneImageView, CGFloat) -> Void)?
-    var onEscape: (() -> Void)?
-    private var dragStart: NSPoint?
-    private var dragged = false
-
-    init?(block: PageBlock) {
-        guard let image = TaskImages.thumbnail(block.path), image.size.width > 0 else { return nil }
-        self.image = image
-        blockId = block.id
-        assetId = block.assetId
-        super.init(frame: .zero)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(
-            equalTo: widthAnchor, multiplier: image.size.height / image.size.width
-        ).isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-
-    override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        shake(true)
-        return true
-    }
-
-    override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        shake(false)
-        return true
-    }
-
-    /// The column's selected pictures shake; here the same, about the centre
-    /// and by fewer degrees because the picture is wide.
-    private func shake(_ on: Bool) {
-        layer?.removeAnimation(forKey: "shake")
-        guard on, bounds.width > 0 else { return }
-        let angle = min(0.008, 2 / bounds.width)
-        let values = [-1, 1, -1].map { (sign: CGFloat) -> NSValue in
-            var transform = CATransform3DMakeTranslation(bounds.midX, bounds.midY, 0)
-            transform = CATransform3DRotate(transform, sign * angle, 0, 0, 1)
-            return NSValue(caTransform3D: CATransform3DTranslate(transform, -bounds.midX, -bounds.midY, 0))
-        }
-        let animation = CAKeyframeAnimation(keyPath: "transform")
-        animation.values = values
-        animation.duration = 0.14
-        animation.repeatCount = .infinity
-        layer?.add(animation, forKey: "shake")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        dragStart = event.locationInWindow
-        dragged = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let dragStart else { return }
-        let offset = event.locationInWindow.y - dragStart.y
-        if !dragged, abs(offset) < 4 { return }
-        if !dragged {
-            dragged = true
-            shake(false)
-            layer?.zPosition = 1
-            alphaValue = 0.85
-        }
-        // Window y grows upwards; the layer follows the view's flipped y.
-        layer?.transform = CATransform3DMakeTranslation(0, superview?.isFlipped == true ? -offset : offset, 0)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        dragStart = nil
-        guard dragged else { return }
-        dragged = false
-        layer?.zPosition = 0
-        layer?.transform = CATransform3DIdentity
-        alphaValue = 1
-        onDrop?(self, event.locationInWindow.y)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 51, 117: onDelete?(self)
-        case 53: onEscape?()
-        default: super.keyDown(with: event)
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSGraphicsContext.saveGraphicsState()
-        TaskImages.continuous(bounds, Layout.imageRadius).addClip()
-        image.draw(
-            in: bounds, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver, fraction: 1,
-            respectFlipped: true, hints: nil
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        if window?.firstResponder === self {
-            let ring = TaskImages.continuous(bounds.insetBy(dx: 1.5, dy: 1.5), Layout.imageRadius - 1.5)
-            ring.lineWidth = 3
-            NSColor.controlAccentColor.setStroke()
-            ring.stroke()
-        }
     }
 }

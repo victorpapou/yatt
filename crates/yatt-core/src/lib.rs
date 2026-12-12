@@ -118,6 +118,14 @@ pub struct TaskRow {
     pub images: Vec<String>,
 }
 
+/// One piece of a page body: a paragraph (`block` empty) or the picture block
+/// with this id.
+#[derive(Clone, Debug)]
+pub struct PageItem {
+    pub block: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum Command {
     /// Reorder a block on the page of task `id`: before `before`, or last.
@@ -126,10 +134,11 @@ pub enum Command {
         block: String,
         before: Option<String>,
     },
-    /// Set the plain text of the page of task `id`; empty removes it.
-    SetPageText {
+    /// Set the body of the page of task `id`: paragraphs and pictures in
+    /// order. A picture left out is removed from the page.
+    SetPageContent {
         id: String,
-        text: String,
+        items: Vec<PageItem>,
     },
     /// Set the done flag; does nothing when it already has this value.
     SetDone {
@@ -835,8 +844,8 @@ impl Board {
             Command::RemoveImage { id, asset_id } => {
                 self.edit_page(command_id, id, |page| remove_media(page, asset_id))?;
             }
-            Command::SetPageText { id, text } => {
-                self.edit_page(command_id, id, |page| set_page_text(page, text))?;
+            Command::SetPageContent { id, items } => {
+                self.edit_page(command_id, id, |page| set_page_content(page, items))?;
             }
             Command::MoveBlock { id, block, before } => {
                 self.edit_page(command_id, id, |page| {
@@ -1058,7 +1067,7 @@ impl Board {
                 | Command::InsertMedia { .. }
                 | Command::RemoveImage { .. }
                 | Command::MoveBlock { .. }
-                | Command::SetPageText { .. }
+                | Command::SetPageContent { .. }
                 | Command::SetDone { .. } => return Err(CoreError::InvalidCommand),
                 Command::Delete { ids } => {
                     for id in ids {
@@ -2215,28 +2224,58 @@ fn insert_media(page: &mut Document, attachment: &MediaAttachment) -> Result<(),
     .map_err(invalid)
 }
 
-/// The page's text lives in one paragraph block; a new one goes first, before
-/// the pictures.
-fn set_page_text(page: &mut Document, text: &str) -> Result<(), CoreError> {
-    let existing = page.children(None).into_iter().find(|section| {
-        section.kind == SectionKind::Text
-            && !matches!(MediaAttachment::from_content(&section.content), Ok(Some(_)))
-            && !section.content.blocks.iter().any(|n| n.attrs.contains_key(blocks::KIND_ATTR))
-    });
-    let content = RichDocument {
-        blocks: text.split('\n').map(RichNode::paragraph).collect(),
-        ..RichDocument::default()
-    };
-    match existing {
-        Some(section) if text.is_empty() => page.remove_section(&section.id).map_err(invalid),
-        Some(section) => page.set_content(&section.id, &content).map_err(invalid),
-        None if text.is_empty() => Ok(()),
-        None => {
-            let first = page.children(None).first().map(|s| s.id.clone());
-            let spec = BlockSpec { kind: SectionKind::Text, content, children: vec![] };
-            page.insert_block(None, first.as_deref(), &spec).map(|_| ()).map_err(invalid)
+fn is_paragraph(section: &Section) -> bool {
+    section.kind == SectionKind::Text
+        && !matches!(MediaAttachment::from_content(&section.content), Ok(Some(_)))
+        && !section.content.blocks.iter().any(|n| n.attrs.contains_key(blocks::KIND_ATTR))
+}
+
+/// Rewrite the page body to `items`: paragraph blocks are reused in order,
+/// pictures keep their blocks and only move.
+fn set_page_content(page: &mut Document, items: &[PageItem]) -> Result<(), CoreError> {
+    let mut paragraphs = page.children(None).into_iter().filter(is_paragraph).collect::<Vec<_>>().into_iter();
+    let pictures = page_media(page);
+    let mut order = Vec::new();
+    for item in items {
+        if !item.block.is_empty() {
+            if !pictures.iter().any(|(section, _)| section.id == item.block) {
+                return Err(CoreError::NotFound);
+            }
+            order.push(item.block.clone());
+            continue;
+        }
+        let content = RichDocument {
+            blocks: item.text.split('\n').map(RichNode::paragraph).collect(),
+            ..RichDocument::default()
+        };
+        match paragraphs.next() {
+            Some(section) => {
+                if section.content.plain_text() != item.text {
+                    page.set_content(&section.id, &content).map_err(invalid)?;
+                }
+                order.push(section.id);
+            }
+            None => {
+                let spec = BlockSpec { kind: SectionKind::Text, content, children: vec![] };
+                order.push(page.insert_block(None, None, &spec).map_err(invalid)?);
+            }
         }
     }
+    let stale = paragraphs
+        .map(|section| section.id)
+        .chain(pictures.iter().map(|(section, _)| section.id.clone()))
+        .filter(|id| !order.contains(id))
+        .collect::<Vec<_>>();
+    for id in stale {
+        page.remove_section(&id).map_err(invalid)?;
+    }
+    let current = page.children(None).into_iter().map(|s| s.id).collect::<Vec<_>>();
+    if !current.ends_with(&order) {
+        for id in &order {
+            page.move_section(id, None).map_err(invalid)?;
+        }
+    }
+    Ok(())
 }
 
 fn remove_media(page: &mut Document, asset_id: &str) -> Result<(), CoreError> {
@@ -2602,15 +2641,34 @@ mod tests {
         let text = |board: &Board| {
             board.page(&id).iter().find(|b| b.kind == "paragraph").map(|b| b.text.clone())
         };
-        for value in ["draft", "one\n\ntwo"] {
-            board.dispatch(Command::SetPageText { id: id.clone(), text: value.into() }).unwrap();
-            assert_eq!(text(&board).as_deref(), Some(value));
-        }
-        assert_eq!(board.page(&id)[0].kind, "paragraph");
+        let shape = |board: &Board| -> Vec<String> {
+            board
+                .page(&id)
+                .iter()
+                .map(|b| if b.kind == "image" { b.name.clone() } else { b.text.clone() })
+                .collect()
+        };
+        let pictures = board.page(&id);
+        let text = |value: &str| PageItem { block: String::new(), text: value.into() };
+        let image = |index: usize| PageItem { block: pictures[index].id.clone(), text: String::new() };
+        let before = shape(&board);
+        board
+            .dispatch(Command::SetPageContent {
+                id: id.clone(),
+                items: vec![text("one\n\ntwo"), image(1), text("tail"), image(0)],
+            })
+            .unwrap();
+        assert_eq!(shape(&board), ["one\n\ntwo", "a.png", "tail", "b.png"]);
         board.dispatch(Command::Undo).unwrap();
-        assert_eq!(text(&board).as_deref(), Some("draft"));
-        board.dispatch(Command::SetPageText { id: id.clone(), text: String::new() }).unwrap();
-        assert_eq!(text(&board), None);
+        assert_eq!(shape(&board), before);
+        board.dispatch(Command::Redo).unwrap();
+        board
+            .dispatch(Command::SetPageContent { id: id.clone(), items: vec![image(1), image(0)] })
+            .unwrap();
+        assert_eq!(shape(&board), ["a.png", "b.png"]);
+        board.dispatch(Command::Undo).unwrap();
+        board.dispatch(Command::Undo).unwrap();
+        assert_eq!(shape(&board), before);
 
         board.flush().unwrap();
         let task_id = board.snapshot(ColumnId::Backlog)[0].task_id.clone();

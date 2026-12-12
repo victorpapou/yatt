@@ -92,6 +92,13 @@ pub struct TimerState {
     pub active_task_ids: Vec<String>,
 }
 
+/// One piece of a page body (mirrors `yatt_core::PageItem`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct PageItem {
+    pub block: String,
+    pub text: String,
+}
+
 /// One block of a task page (mirrors `yatt_core::PageBlock`).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct PageBlock {
@@ -106,9 +113,9 @@ pub struct PageBlock {
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum Command {
     /// Reorder a page block of task `id`: before `before`, or last.
-    SetPageText {
+    SetPageContent {
         id: String,
-        text: String,
+        items: Vec<PageItem>,
     },
     MoveBlock {
         id: String,
@@ -477,7 +484,13 @@ fn to_core_command(cmd: Command) -> CoreCommand {
             parent,
             title,
         },
-        Command::SetPageText { id, text } => CoreCommand::SetPageText { id, text },
+        Command::SetPageContent { id, items } => CoreCommand::SetPageContent {
+            id,
+            items: items
+                .into_iter()
+                .map(|i| yatt_core::PageItem { block: i.block, text: i.text })
+                .collect(),
+        },
         Command::MoveBlock { id, block, before } => CoreCommand::MoveBlock { id, block, before },
         Command::SetDone { id, done } => CoreCommand::SetDone { id, done },
         Command::Rename { id, title } => CoreCommand::Rename { id, title },

@@ -1270,6 +1270,63 @@ public func FfiConverterTypePageBlock_lift(_ buf: RustBuffer) throws -> PageBloc
 }
 
 
+/**
+ * One piece of a page body (mirrors `yatt_core::PageItem`).
+ */
+public struct PageItem: Equatable, Hashable {
+    public var block: String
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(block: String, text: String) {
+        self.block = block
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PageItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePageItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PageItem {
+        return
+            try PageItem(
+                block: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PageItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.block, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageItem_lift(_ buf: RustBuffer) throws -> PageItem {
+    return try FfiConverterTypePageItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePageItem_lower(_ value: PageItem) -> RustBuffer {
+    return FfiConverterTypePageItem.lower(value)
+}
+
+
 public struct Settings: Equatable, Hashable {
     public var autoMoveDone: Bool
     public var workingColumn: ColumnId
@@ -1730,7 +1787,7 @@ public indirect enum Command: Equatable, Hashable {
     /**
      * Reorder a page block of task `id`: before `before`, or last.
      */
-    case setPageText(id: String, text: String
+    case setPageContent(id: String, items: [PageItem]
     )
     case moveBlock(id: String, block: String, before: String?
     )
@@ -1792,7 +1849,7 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .setPageText(id: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 1: return .setPageContent(id: try FfiConverterString.read(from: &buf), items: try FfiConverterSequenceTypePageItem.read(from: &buf)
         )
         
         case 2: return .moveBlock(id: try FfiConverterString.read(from: &buf), block: try FfiConverterString.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
@@ -1860,10 +1917,10 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .setPageText(id,text):
+        case let .setPageContent(id,items):
             writeInt(&buf, Int32(1))
             FfiConverterString.write(id, into: &buf)
-            FfiConverterString.write(text, into: &buf)
+            FfiConverterSequenceTypePageItem.write(items, into: &buf)
             
         
         case let .moveBlock(id,block,before):
@@ -2351,6 +2408,31 @@ fileprivate struct FfiConverterSequenceTypePageBlock: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePageBlock.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePageItem: FfiConverterRustBuffer {
+    typealias SwiftType = [PageItem]
+
+    public static func write(_ value: [PageItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePageItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PageItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PageItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePageItem.read(from: &buf))
         }
         return seq
     }

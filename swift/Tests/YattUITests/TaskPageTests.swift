@@ -41,6 +41,38 @@ final class TaskPageTests: XCTestCase {
         XCTAssertEqual(again.string, "просто текст\nвторая строка")
     }
 
+    func test_a_picture_stays_inside_the_text() throws {
+        defer { SharedBoardFixture.clearBoard() }
+        let editor = try page()
+        let store = SharedBoardFixture.store
+        let taskId = try XCTUnwrap(editor.pageTaskId)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: 10, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+
+        let body = PageBodyTextView.make(store: store, taskId: taskId)
+        body.reload()
+        body.insertText("до\nпосле", replacementRange: NSRange(location: 0, length: 0))
+        body.flush()
+        body.setSelectedRange(NSRange(location: 2, length: 0))
+        body.insertPictures(paths: [url.path])
+
+        func shape() -> [String] {
+            let id = store.snapshot(.inProgress).first { $0.taskId == taskId }!.id
+            return store.core.page(id: id).map { $0.kind == "image" ? "картинка" : $0.text }
+        }
+        XCTAssertEqual(shape(), ["до", "картинка", "после"])
+        body.movePicture(at: 3, to: 0)
+        XCTAssertEqual(shape(), ["картинка", "до\nпосле"])
+        body.insertText("", replacementRange: NSRange(location: 0, length: 2))
+        body.flush()
+        XCTAssertEqual(shape(), ["до\nпосле"])
+    }
+
     func test_return_at_the_title_end_makes_a_first_subtask() throws {
         defer { SharedBoardFixture.clearBoard() }
         let view = try page()
