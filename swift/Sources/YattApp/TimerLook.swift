@@ -101,3 +101,22 @@ struct TimerLookKey: Equatable {
         running = state.isRunning
     }
 }
+
+// MARK: - Header button commands (phase 4d, owner 2026-12-12)
+
+/// The command the ▶ button sends, by the current timer state: a stopwatch
+/// from idle, otherwise pause/resume of whatever runs (FFI semantics).
+func playButtonCommand(_ state: TimerState?) -> Command {
+    state?.phase == .idle ? .timerStopwatch : .timerStartPause
+}
+
+/// The command the 🍅 button sends: while the pomodoro runs, the button
+/// cancels it (stop → Idle, outcome Abandoned) instead of pausing — the
+/// pause of the running phase belongs to ▶. Otherwise it starts the
+/// pomodoro from idle, or pauses/resumes.
+func pomodoroButtonCommand(_ state: TimerState?) -> Command {
+    if state?.mode == .pomodoro, state?.isRunning == true {
+        return .timerStop
+    }
+    return .timerStartPause
+}

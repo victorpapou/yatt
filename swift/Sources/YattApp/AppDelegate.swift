@@ -90,10 +90,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // pauses/resumes; 🍅 starts or pauses the pomodoro; the chevron
         // opens the durations menu.
         scene.board.onPlay = { [weak self] in
-            let idle = self?.engine?.lastState?.phase == .idle
-            self?.dispatchTimer(idle ? .timerStopwatch : .timerStartPause)
+            self?.dispatchTimer(playButtonCommand(self?.engine?.lastState))
         }
-        scene.board.onPomodoro = { [weak self] in self?.dispatchTimer(.timerStartPause) }
+        // Phase 4d (owner 2026-12-12): while the pomodoro runs, its own
+        // button cancels it (stop → Idle, outcome Abandoned) instead of
+        // pausing — the pause of the running phase belongs to ▶.
+        scene.board.onPomodoro = { [weak self] in
+            self?.dispatchTimer(pomodoroButtonCommand(self?.engine?.lastState))
+        }
         scene.board.onPomodoroMenu = { [weak self] in self?.showDurationsMenu() }
 
         durationsMenu.onPreset = { [weak self] work, breakMin in

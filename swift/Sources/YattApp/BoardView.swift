@@ -128,7 +128,47 @@ final class BoardView: NSView {
         playButton.toolTip = running
             ? "Пауза"
             : (state.phase == .idle ? "Секундомер" : "Продолжить")
-        pomodoroButton.toolTip = running ? "Пауза" : "Помидор"
+
+        // Phase 4d (owner 2026-12-12): while the pomodoro runs, its own
+        // button is the cancel (stop), not the pause — the pause of the
+        // running phase belongs to the ▶ button. The tomato keeps the
+        // glyph frame and the tap region of the first glyph.
+        if running && state.mode == .pomodoro {
+            pomodoroButton.toolTip = "Стоп"
+            pomodoroButton.setGlyphs([
+                .init(
+                    content: .symbol(SymbolName.stopFill),
+                    size: Typography.toolbarPlayIconSize,
+                    color: Palette.glyphPrimary60,
+                    frame: CGRect(x: 10, y: 5.5, width: 20, height: 25)
+                ),
+                pomodoroChevronGlyph,
+            ])
+        } else {
+            pomodoroButton.toolTip = running ? "Пауза" : "Помидор"
+            pomodoroButton.setGlyphs([pomodoroTomatoGlyph, pomodoroChevronGlyph])
+        }
+    }
+
+    /// The two glyph sets of the 🍅 pill (with and without the running
+    /// stop state) so `setGlyphs` can diff them.
+    private var pomodoroTomatoGlyph: GlassButton.Glyph {
+        .init(
+            content: .text(SymbolName.tomato),
+            size: Typography.pomodoroSize,
+            color: Palette.textPrimary,
+            frame: CGRect(x: 10, y: 5.5, width: 20, height: 25)
+        )
+    }
+
+    private var pomodoroChevronGlyph: GlassButton.Glyph {
+        .init(
+            content: .symbol(SymbolName.chevronDown),
+            size: Typography.chevronSize,
+            color: Palette.glyphPrimary30,
+            frame: CGRect(x: 36, y: 13, width: 12, height: 10),
+            weight: .semibold
+        )
     }
 
     private var currentPlaySymbol: String = SymbolName.playFill

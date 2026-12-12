@@ -243,3 +243,68 @@ final class TimerLookTests: XCTestCase {
         XCTAssertNotEqual(a, c)
     }
 }
+
+// MARK: - Header button commands (phase 4d, owner 2026-12-12)
+
+final class TimerButtonCommandTests: XCTestCase {
+    private func state(
+        mode: Mode, phase: Phase, running: Bool
+    ) -> TimerState {
+        TimerState(
+            mode: mode, phase: phase, isRunning: running,
+            remainingMs: running && mode == .pomodoro ? 25 * 60_000 : nil,
+            plannedMs: mode == .pomodoro ? 25 * 60_000 : nil,
+            elapsedMs: 0, activeTaskIds: []
+        )
+    }
+
+    // 🍅 = pomodoro: from idle it starts one; while it runs, the button is
+    // the cancel (stop), not the pause.
+    func testPomodoroButtonCancelsARunningPomodoro() {
+        XCTAssertEqual(
+            pomodoroButtonCommand(state(mode: .pomodoro, phase: .idle, running: false)),
+            .timerStartPause,
+            "idle: the 🍅 button starts the pomodoro"
+        )
+        XCTAssertEqual(
+            pomodoroButtonCommand(state(mode: .pomodoro, phase: .work, running: true)),
+            .timerStop,
+            "running pomodoro: the 🍅 button cancels it"
+        )
+        XCTAssertEqual(
+            pomodoroButtonCommand(state(mode: .pomodoro, phase: .shortBreak, running: true)),
+            .timerStop,
+            "a running break of the pomodoro is cancelled the same way"
+        )
+        XCTAssertEqual(
+            pomodoroButtonCommand(state(mode: .pomodoro, phase: .work, running: false)),
+            .timerStartPause,
+            "paused pomodoro: the 🍅 button resumes it"
+        )
+    }
+
+    // ▶ = stopwatch: from idle it starts one; while anything runs, it is
+    // the pause of the running phase (owner: «у секундомера — пауза»).
+    func testPlayButtonPausesWhateverRuns() {
+        XCTAssertEqual(
+            playButtonCommand(state(mode: .stopwatch, phase: .idle, running: false)),
+            .timerStopwatch,
+            "idle: the ▶ button starts a stopwatch"
+        )
+        XCTAssertEqual(
+            playButtonCommand(state(mode: .pomodoro, phase: .work, running: true)),
+            .timerStartPause,
+            "a running pomodoro is paused by ▶, not cancelled"
+        )
+        XCTAssertEqual(
+            playButtonCommand(state(mode: .stopwatch, phase: .work, running: true)),
+            .timerStartPause,
+            "a running stopwatch is paused by ▶"
+        )
+        XCTAssertEqual(
+            playButtonCommand(state(mode: .pomodoro, phase: .work, running: false)),
+            .timerStartPause,
+            "paused: ▶ resumes"
+        )
+    }
+}

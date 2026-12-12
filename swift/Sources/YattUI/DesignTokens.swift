@@ -254,6 +254,11 @@ public enum SymbolName {
     public static let magnifyingglass = "magnifyingglass"
     public static let playFill = "play.fill"
     public static let pauseFill = "pause.fill" // phase 4c: the running state (DESIGN-TODO)
+    /// Phase 4d (owner 2026-12-12): while the pomodoro runs, its own header
+    /// button shows cancel (stop) instead of the pause. DESIGN-TODO: the
+    /// «идёт»/«пауза»/«стоп» states of the header buttons are not in the
+    /// sketch; SF Symbols are the temporary stand-in, like play/pause.
+    public static let stopFill = "stop.fill"
     public static let chevronDown = "chevron.down"
     public static let xmark = "xmark"
     public static let sidebar = "sidebar.left"
