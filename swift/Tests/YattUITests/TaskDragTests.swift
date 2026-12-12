@@ -105,4 +105,35 @@ final class TaskDragTests: XCTestCase {
         XCTAssertEqual(store.snapshot(.review).map(\.title), ["a"])
         XCTAssertEqual(store.snapshot(.inProgress).map(\.title), [])
     }
+
+    func test_command_arrows_throw_the_task_around() throws {
+        SharedBoardFixture.clearBoard()
+        defer { SharedBoardFixture.clearBoard() }
+        SharedBoardFixture.create("a", in: .inProgress)
+        SharedBoardFixture.create("b", in: .inProgress)
+        let store = SharedBoardFixture.store
+        let editor = ColumnTextView(column: .inProgress, store: store)
+        editor.updateSize(width: 300, viewportHeight: 500)
+        editor.apply(rows: editor.fetchRows())
+        editor.setSelectedRange(NSRange(location: 3, length: 0))  // in «b»
+        func press(_ key: UInt16) {
+            editor.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .numericPad, .function],
+                timestamp: 0, windowNumber: 0, context: nil, characters: "",
+                charactersIgnoringModifiers: "", isARepeat: false, keyCode: key
+            )!)
+        }
+        let titles = { store.snapshot(.inProgress).map(\.title) }
+
+        press(126)
+        XCTAssertEqual(titles(), ["b", "a"])
+        XCTAssertEqual(editor.selectedRange().location, 1)
+        press(126)  // already at the top
+        XCTAssertEqual(titles(), ["b", "a"])
+        press(125)
+        XCTAssertEqual(titles(), ["a", "b"])
+        press(124)
+        XCTAssertEqual(store.snapshot(.review).map(\.title), ["b"])
+        XCTAssertEqual(titles(), ["a"])
+    }
 }

@@ -1160,11 +1160,57 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
             performUndo(redo: flags.contains(.shift))
             return
         }
+        // ⌘ with an arrow throws the task around the board (owner
+        // 2026-12-12): up and down in its column, left and right between
+        // columns.
+        if !isPage, flags.contains(.command), flags.isDisjoint(with: [.shift, .option, .control]),
+           (123...126).contains(key)
+        {
+            switch key {
+            case 123, 124:
+                let index = column.index + (key == 123 ? -1 : 1)
+                if ColumnId.all.indices.contains(index) { performMove(to: ColumnId.all[index]) }
+            default:
+                performStep(down: key == 125)
+            }
+            return
+        }
         if key == 48 {
             performIndent(outdent: flags.contains(.shift))
             return
         }
         super.keyDown(with: event)
+    }
+
+    /// The task under the caret, with its subtasks, swaps places with its
+    /// neighbour; the caret stays where it was in the text.
+    private func performStep(down: Bool) {
+        flushPendingRename()
+        let caret = selectedRange().location
+        let paragraph = paragraphIndex(atOffset: caret)
+        let index = paragraph - firstRowParagraph
+        guard rows.indices.contains(index) else { return }
+        let within = caret - paragraphStarts[paragraph]
+        let taskId = rows[index].taskId
+        let roots = rows.filter { $0.depth == 0 }
+        guard let root = rows[...index].lastIndex(where: { $0.depth == 0 }),
+              let place = roots.firstIndex(where: { $0.taskId == rows[root].taskId }),
+              down ? place + 1 < roots.count : place > 0
+        else { return }
+        let before: String? = down
+            ? (place + 2 < roots.count ? roots[place + 2].id : nil)
+            : roots[place - 1].id
+        do {
+            try store.dispatch([.place(ids: [roots[place].id], to: column, before: before)])
+        } catch {
+            NSSound.beep()
+            store.reloadAll()
+            return
+        }
+        apply(rows: fetchRows())
+        guard let row = rows.firstIndex(where: { $0.taskId == taskId }) else { return }
+        setSelectedRange(NSRange(location: paragraphStarts[row + firstRowParagraph] + within, length: 0))
+        scrollRangeToVisible(selectedRange())
     }
 
     private func performIndent(outdent: Bool) {
