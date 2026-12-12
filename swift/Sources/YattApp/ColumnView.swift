@@ -285,8 +285,10 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     // Leading edges inside the text container. The container inset supplies
     // the list/row padding; these are relative to the container origin:
     // checkbox x = 8 + 24·depth, task text x = 32 + 24·depth.
-    private let checkboxLead: CGFloat = 8
-    private let textLead: CGFloat = 32
+    // The pane's subtasks sit as in the Sketch sidebar: checkbox at 3, text
+    // at 27.
+    private var checkboxLead: CGFloat { isPage ? 3 : 8 }
+    private var textLead: CGFloat { isPage ? 27 : 32 }
 
     /// The column's one UI rule besides title and icon (see `ColumnPresentation`).
     private var showsPlaceholder: Bool {
@@ -433,12 +435,13 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
     /// Room under a row: the common gap, its pictures, and under a page's
     /// title the «Подзадачи» header.
     private func spacingAfter(_ index: Int, in list: [TaskRow]) -> CGFloat {
-        Layout.rowSpacing
+        // Sketch sidebar: 20 between subtasks, the column keeps 8.
+        (isPage && index > 0 ? 20 : Layout.rowSpacing)
             + (list[index].images.isEmpty ? 0 : Layout.imageBlockHeight)
             + (isTitleRow(index) && list.count > 1 ? Self.subtasksHeaderHeight : 0)
     }
 
-    private static let subtasksHeaderHeight: CGFloat = 48
+    private static let subtasksHeaderHeight: CGFloat = 66
 
     /// Attributes of the row's paragraph.
     private func rowAttributes(_ index: Int, in list: [TaskRow]) -> [NSAttributedString.Key: Any] {
@@ -1500,20 +1503,23 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         )
     }
 
-    /// «Подзадачи» and its dashed rule in the room under a page's title.
+    /// «Подзадачи» with its dashed rule on the same line (Sketch sidebar):
+    /// 20 under the title, 32 above the first subtask, rule 8 after the word.
     private func drawSubtasksHeader(top: CGFloat, originX: CGFloat) {
-        NSAttributedString(
+        let label = NSAttributedString(
             string: "Подзадачи",
             attributes: [
                 .font: NSFont.systemFont(ofSize: Typography.detailTaskSize),
                 .foregroundColor: Palette.textSecondary,
             ]
-        ).draw(at: CGPoint(x: originX, y: top + 12))
+        )
+        label.draw(at: CGPoint(x: originX, y: top + 14))
         let path = NSBezierPath()
-        let y = top + 40.5
-        path.move(to: NSPoint(x: originX, y: y))
+        let y = top + 23.5
+        path.move(to: NSPoint(x: originX + ceil(label.size().width) + 8, y: y))
         path.line(to: NSPoint(x: bounds.width, y: y))
         path.lineWidth = 1
+        path.lineCapStyle = .round
         path.setLineDash([4, 4], count: 2, phase: 0)
         Palette.divider.setStroke()
         path.stroke()
@@ -1610,7 +1616,7 @@ final class ColumnTextView: NSTextView, NSTextViewDelegate, NSTextLayoutManagerD
         let centerY = origin.y + Typography.taskLineHeight / 2
         // x от края ряда = treeLineXFromRow; край ряда левее контейнера на
         // listInnerPadX, каждый уровень вложенности сдвигает на nestingStep.
-        let parentX = origin.x + Layout.treeLineXFromRow - Layout.listInnerPadX
+        let parentX = origin.x + Layout.treeLineXFromRow - Layout.listInnerPadX + checkboxLead - 8
             + (depth - 1) * Layout.nestingStep
         let endX = origin.x + checkboxLead + depth * Layout.nestingStep - 8
         // Path AB20B530: y=2.5 в Stack 2 (0,24) — 26.5 от верха текста
