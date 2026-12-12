@@ -35,9 +35,9 @@ enum TaskImages {
         let size = Layout.imageStackSize
         // Back to front: −5° (third), +6° (second), straight (first).
         var layers: [(path: String, center: CGPoint, degrees: CGFloat)] = []
-        if paths.count > 2 { layers.append((paths[2], CGPoint(x: 42.6, y: 23.5), -5)) }
-        layers.append((paths[1], CGPoint(x: 86.9, y: 32), 6))
-        layers.append((paths[0], CGPoint(x: 61, y: 40), 0))
+        if paths.count > 2 { layers.append((paths[2], CGPoint(x: 36.5, y: 20.7), -5)) }
+        layers.append((paths[1], CGPoint(x: 74.5, y: 28.0), 6))
+        layers.append((paths[0], CGPoint(x: 52.3, y: 34.9), 0))
         for layer in layers {
             context.saveGState()
             context.translateBy(x: point.x + layer.center.x, y: point.y + layer.center.y)
