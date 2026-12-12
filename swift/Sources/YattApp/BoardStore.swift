@@ -1,6 +1,39 @@
 import Foundation
 import YattFFIBindings
 
+/// The search-as-filter of v1 (yatt-core `board.rs Filter::matches`), on the
+/// Swift snapshot rows: a case-insensitive substring on the title (v2 tasks
+/// carry no notes field). Exposed for the unit tests.
+enum TaskFilter {
+    static func visible(_ rows: [TaskRow], text: String?) -> [TaskRow] {
+        guard let query = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !query.isEmpty
+        else { return rows }
+        let needle = query.lowercased()
+        // The rows are in document order: a top-level match keeps everything
+        // under it until the next top-level row (v1 filters the top-level
+        // tasks of a column; the children ride with their parent).
+        var kept: Set<String> = []
+        for row in rows where row.parent == nil
+            && row.title.lowercased().contains(needle)
+        {
+            kept.insert(row.id)
+        }
+        guard !kept.isEmpty else { return [] }
+        var result: [TaskRow] = []
+        var inside = false
+        for row in rows {
+            if row.parent == nil {
+                inside = kept.contains(row.id)
+            }
+            if inside {
+                result.append(row)
+            }
+        }
+        return result
+    }
+}
+
 /// Snapshot cache between the Rust `Core` and the AppKit board.
 ///
 /// Swift never mutates task data itself: every structural change goes through
@@ -26,6 +59,29 @@ final class BoardStore {
 
     func snapshot(_ column: ColumnId) -> [TaskRow] {
         snapshots[column] ?? []
+    }
+
+    /// The search text narrowing the board (v1 `Filter.text`): `nil` or blank
+    /// shows everything. Set through `setFilter`, applied in `visibleSnapshot`.
+    private(set) var filterText: String?
+
+    /// Replaces the search text; the board re-reads `visibleSnapshot` when it
+    /// changed (the full snapshots stay unfiltered — undo focus and the
+    /// inspector keep seeing every task).
+    func setFilter(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = (trimmed?.isEmpty == false) ? trimmed : nil
+        if next != filterText {
+            filterText = next
+            onChange?(ColumnId.all)
+        }
+    }
+
+    /// The column's snapshot narrowed by the search text (v1 `Board::column`
+    /// with `Filter::matches`): a top-level row matching the query keeps its
+    /// whole subtree; other rows hide, their children ride with them.
+    func visibleSnapshot(_ column: ColumnId) -> [TaskRow] {
+        TaskFilter.visible(snapshots[column] ?? [], text: filterText)
     }
 
     /// Re-read the given columns from Rust (the opening thread is the main

@@ -57,37 +57,9 @@ final class BoardView: NSView {
         ],
         style: .flat(Palette.capsuleFill)
     )
-    private let searchButton = GlassButton(
-        frame: .zero,
-        glyphs: [
-            .init(
-                content: .symbol(SymbolName.magnifyingglass),
-                size: Typography.toolbarSearchIconSize,
-                color: Palette.headerGlyph,
-                frame: CGRect(x: 11.5, y: 11.5, width: 13, height: 13)
-            ),
-        ],
-        style: .glass
-    )
-    private let avatarView = GlassButton(
-        frame: .zero,
-        glyphs: [
-            .init(
-                content: .image(BoardView.loadAvatarImage()),
-                size: Layout.titlebarItemSize,
-                color: Palette.textPrimary,
-                // The mock (§3): the picture fills the 36 × 36 disc edge to
-                // edge, opacity 0.9 (set after init).
-                frame: CGRect(
-                    x: 0,
-                    y: 0,
-                    width: Layout.titlebarItemSize,
-                    height: Layout.titlebarItemSize
-                )
-            ),
-        ],
-        style: .glass
-    )
+    /// The v1 search glass: the folded button that stretches into the field
+    /// (its `onText` narrows the board — the search is the filter, as in v1).
+    private let searchGlass = SearchGlass()
 
     private let titlebarRow = NSStackView()
     private let headerRow = NSStackView()
@@ -96,8 +68,7 @@ final class BoardView: NSView {
     var onTaskTap: (() -> Void)? {
         didSet { columnsContainer.onTaskTap = onTaskTap }
     }
-    var onSearch: (() -> Void)?
-    var onAvatar: (() -> Void)?
+    var onSearchText: ((String) -> Void)?
     var onPlay: (() -> Void)?
     var onPomodoro: (() -> Void)?
     /// Tap on the pill's chevron — the durations popover (phase 4c/4d).
@@ -245,9 +216,8 @@ final class BoardView: NSView {
         }
         applySnapshots(columns: ColumnId.all)
 
-        searchButton.setAction { [weak self] in self?.onSearch?() }
-        avatarView.setAction { [weak self] in self?.onAvatar?() }
-        avatarView.alphaValue = 0.9
+        // Every keystroke of the search field narrows the board.
+        searchGlass.onText = { [weak self] in self?.onSearchText?($0) }
         playButton.setAction { [weak self] in self?.onPlay?() }
         pomodoroButton.setAction { [weak self] in self?.onPomodoro?() }
         // The 🍅 pill has two tap targets (owner phase 4c): the tomato
@@ -273,6 +243,14 @@ final class BoardView: NSView {
     /// 500-row column is expensive).
     func applySnapshots(columns: [ColumnId]) {
         columnsContainer.applySnapshots(columns: columns)
+    }
+
+    // MARK: - Search-as-filter (v1 SetFilter)
+
+    /// The search text narrows the board (trim + blank = no filter live in
+    /// `BoardStore.setFilter`).
+    func setFilter(_ text: String) {
+        store.setFilter(text)
     }
 
     // MARK: - Cross-column focus (фаза 3b)
@@ -341,21 +319,20 @@ final class BoardView: NSView {
     // MARK: - Build
 
     private func configureTitlebarRow() {
-        // Search + avatar live at the top of the titlebar strip, trailing
-        // aligned to the main area (window width − pane): mock §3.
-        searchButton.translatesAutoresizingMaskIntoConstraints = false
-        searchButton.widthAnchor.constraint(equalToConstant: Layout.titlebarItemSize).isActive = true
-        searchButton.heightAnchor.constraint(equalToConstant: Layout.titlebarItemSize).isActive = true
-
-        avatarView.translatesAutoresizingMaskIntoConstraints = false
-        avatarView.widthAnchor.constraint(equalToConstant: Layout.titlebarItemSize).isActive = true
-        avatarView.heightAnchor.constraint(equalToConstant: Layout.titlebarItemSize).isActive = true
+        // The search lives at the top of the titlebar strip, trailing aligned
+        // to the main area (window width − pane): mock §3. Its host is as wide
+        // as the open field, the glass at its right — the v1 toolbar layout,
+        // the reserved space folds with the glass into the right edge.
+        // The avatar of the mock is removed (owner decision 2026-12-12:
+        // «пока что можно вообще убрать аватарку»).
+        searchGlass.host.translatesAutoresizingMaskIntoConstraints = false
+        searchGlass.host.widthAnchor.constraint(equalToConstant: SearchGlass.open).isActive = true
+        searchGlass.host.heightAnchor.constraint(equalToConstant: SearchGlass.height).isActive = true
 
         titlebarRow.orientation = .horizontal
         titlebarRow.alignment = .centerY
         titlebarRow.spacing = Layout.buttonGap
-        titlebarRow.addArrangedSubview(searchButton)
-        titlebarRow.addArrangedSubview(avatarView)
+        titlebarRow.addArrangedSubview(searchGlass.host)
         titlebarRow.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titlebarRow)
 
@@ -459,20 +436,6 @@ final class BoardView: NSView {
         columnsContainer.layoutColumns(width: columnWidth, height: viewport.height)
     }
 
-    /// The account avatar picture for the toolbar button (mock §3).
-    private static func loadAvatarImage() -> NSImage {
-        if let url = Bundle.main.url(forResource: "avatar@2x", withExtension: "png"),
-           let image = NSImage(contentsOf: url) {
-            return image
-        }
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // YattApp
-            .deletingLastPathComponent() // Sources
-            .deletingLastPathComponent() // swift
-            .deletingLastPathComponent() // repo root
-        let url = repoRoot.appendingPathComponent("design/images/avatar@2x.png")
-        return NSImage(contentsOf: url) ?? NSImage()
-    }
 }
 
 /// Flipped container inside the horizontal scroll view: lays out the four
@@ -504,7 +467,8 @@ private final class ColumnsContainerView: NSView {
     func applySnapshots(columns: [ColumnId]) {
         let set = Set(columns)
         for view in columnViews where set.contains(view.column) {
-            view.apply(snapshot: store.snapshot(view.column))
+            // The search narrows the board (v1 SetFilter): the filtered rows.
+            view.apply(snapshot: store.visibleSnapshot(view.column))
         }
     }
 
@@ -558,7 +522,7 @@ private final class ColumnsContainerView: NSView {
         // below the header (tokens §4: x = 299, 599, 899, 1199).
         let hairline = Layout.hairline
         let count = CGFloat(columnViews.count)
-        for index in 1...columnViews.count {
+        for index in 1...Int(count) {
             let x = CGFloat(index) * (bounds.width / count) - hairline / 2
             NSRect(
                 x: x,

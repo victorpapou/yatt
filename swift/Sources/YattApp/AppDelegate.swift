@@ -102,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.dispatchTimer(pomodoroButtonCommand(self?.engine?.lastState))
         }
         scene.board.onPomodoroMenu = { [weak self] in self?.showDurationsPopover() }
+        // The search is the filter (v1 SetFilter): every keystroke narrows
+        // the board, an empty field shows everything again.
+        scene.board.onSearchText = { [weak self] in self?.applySearchFilter($0) }
 
         settingsWindow = SettingsWindow()
         settingsWindow?.onTimerSettings = { [weak self] settings in
@@ -179,6 +182,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var settings = store.settings.timer
         change(&settings)
         dispatchTimer(.setTimerSettings(settings: settings))
+    }
+
+    /// The search text narrows the board (v1 `Filter.text`: trim, blank = no
+    /// filter). The snapshots stay whole — the Swift layer filters the rows.
+    private func applySearchFilter(_ text: String) {
+        scene?.board.setFilter(text)
     }
 
     /// Opens (or closes) the v1 durations popover under the 🍅 pill. The

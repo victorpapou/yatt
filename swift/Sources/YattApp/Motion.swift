@@ -207,4 +207,6 @@ enum Tuning {
     )
     /// Slightly bouncy: a hint of give at the end — the drums' snap and glide.
     static let slight = Spring(mass: 1.0, stiffness: 423.0, damping: 37.0)
+    /// The search field stretching out of its button (v1 `tuning.rs SEARCH`).
+    static let search = Spring(mass: 1.0, stiffness: 661.0, damping: 46.3)
 }
